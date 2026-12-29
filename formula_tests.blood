@@ -351,3 +351,14 @@ test "shift relative refs, keep absolute" {
     assert shift_formula("plain A1", 1, 1) == "plain A1"
     assert shift_formula("=sum(a1, b2)", 1, 0) == "=sum(A2, B3)"
 }
+
+test "references follow inserted and deleted rows and columns" {
+    assert adjust_refs("=A1+B5", 0, 0, "Sheet1", LineShift { rows: true, at: 2, n: 1, del: false }) == "=A1+B6"
+    assert adjust_refs("=SUM($$A$$1:A10)", 0, 0, "Sheet1", LineShift { rows: true, at: 0, n: 1, del: false }) == "=SUM($$A$$2:A11)"
+    assert adjust_refs("=A2+1", 0, 0, "Sheet1", LineShift { rows: true, at: 1, n: 2, del: true }) == "=#REF!+1"
+    assert adjust_refs("=SUM(A1:A5)", 0, 0, "Sheet1", LineShift { rows: true, at: 1, n: 2, del: true }) == "=SUM(A1:A3)"
+    assert adjust_refs("=SUM(A2:A3)", 0, 0, "Sheet1", LineShift { rows: true, at: 1, n: 2, del: true }) == "=SUM(#REF!)"
+    assert adjust_refs("=Data!C3*C3", 1, 0, "Data", LineShift { rows: false, at: 1, n: 2, del: false }) == "=Data!E3*C3"
+    assert adjust_refs("=SUM('My data'!A1:A3)", 2, 0, "My data", LineShift { rows: true, at: 0, n: 1, del: true }) == "=SUM('My data'!A1:A2)"
+    assert adjust_refs("=\"A1\"&B2", 0, 0, "S", LineShift { rows: false, at: 0, n: 1, del: false }) == "=\"A1\"&C2"
+}

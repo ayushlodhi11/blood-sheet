@@ -7,8 +7,9 @@ pub const COL_W: f32 = 96.0
 pub const ROW_H: f32 = 24.0
 pub const HDR_W: f32 = 52.0
 pub const HDR_H: f32 = 24.0
-/// Toolbar above the formula bar.
-pub const TOOL_H: f32 = 36.0
+/// Tool area above the formula bar: a strip of tool tabs, then that tab's tools.
+pub const TOOL_H: f32 = 66.0
+pub const RIBBON_TABS_H: f32 = 28.0
 /// Sheet tab bar under the grid.
 pub const TABS_H: f32 = 28.0
 pub const TAB_W: f32 = 132.0
@@ -33,6 +34,10 @@ pub enum Msg {
     Release
     /// A toolbar command: op ("bold", "fill", "format", ...) and its argument.
     Tool { op: str, arg: str }
+    /// A right-click on the grid at (x, y) relative to the grid, which is (w, h) big.
+    Context { x: f32, y: f32, w: f32, h: f32 }
+    /// A right-click on the sheet tab bar at x.
+    TabContext { x: f32 }
 }
 
 pub struct State {
@@ -73,6 +78,8 @@ pub struct State {
     pub demo_shot: str = ""
     /// Demo mode: text to find after opening (BLOOD_SHEET_FIND).
     pub demo_find: str = ""
+    /// Demo mode: a tool tab and dialog or menu to show (BLOOD_SHEET_UI).
+    pub demo_ui: str = ""
     /// The open toolbar menu: "", "format", "fill", "color" or "border".
     pub menu: str = ""
     /// A column being resized by dragging its header edge: (column, press x, start width).
@@ -92,6 +99,22 @@ pub struct State {
     /// A sheet tab being renamed, and the name typed so far.
     pub renaming: Option<u64> = .None
     pub rename_buf: str = ""
+    /// The tool tab shown: "home", "insert", "formulas", "data" or "view".
+    pub ribbon: str = "home"
+    /// Show raw formulas in the grid instead of their results.
+    pub show_formulas: bool = false
+    pub gridlines: bool = true
+    /// The open dialog ("" or "format"), its tab, and the choices made so far.
+    pub dlg: str = ""
+    pub dlg_tab: str = "number"
+    pub draft: sheet.xlsx.Look = sheet.xlsx.Look {}
+    pub draft_start: sheet.xlsx.Look = sheet.xlsx.Look {}
+    /// A border preset chosen in the dialog ("kind:style"), applied on OK.
+    pub draft_border: str = ""
+    /// What the last copy's cells showed, for Paste values.
+    pub clip_values: str = ""
+    /// The next paste puts values only.
+    pub paste_values: bool = false
 }
 
 /// Number formats in the toolbar menu: (label, code).
@@ -253,7 +276,7 @@ pub fn full_cols(w: f32) -> u64 {
 pub fn handles_key(key: ui.KeyIn, mods: ui.Mods) -> bool {
     if mods.cmd {
         match key {
-            .Char { ch } => ch == 'c' || ch == 'v' || ch == 'x' || ch == 'o' || ch == 's' || ch == 'S' || ch == 'b' || ch == 'i' || ch == 'u' || ch == 'z' || ch == 'Z' || ch == 'y' || ch == 'f' || ch == 'F' || ch == 'h' || ch == 'H' || ch == 'g' || ch == 'G'
+            .Char { ch } => ch == 'c' || ch == 'v' || ch == 'x' || ch == 'o' || ch == 's' || ch == 'S' || ch == 'b' || ch == 'i' || ch == 'u' || ch == 'z' || ch == 'Z' || ch == 'y' || ch == 'f' || ch == 'F' || ch == 'h' || ch == 'H' || ch == 'g' || ch == 'G' || ch == '1' || ch == 'a'
             .Up | .Down | .Left | .Right | .Home | .End => true
             _ => false
         }
@@ -310,6 +333,7 @@ priv fn step(mut s: sheet.input.State, move msg: sheet.input.Msg) {
         .Press { x, y, w, h, shift, clicks } => {
             s.grid_w = w
             s.grid_h = h
+            if !s.dlg.is_empty() { return }
             if !s.menu.is_empty() {
                 s.menu = ""
                 return
@@ -338,6 +362,7 @@ priv fn step(mut s: sheet.input.State, move msg: sheet.input.Msg) {
                     return
                 }
             }
+            if header_press(mut s, x, y, shift) { return }
             if hit(s, x, y) is .Some(a0) {
                 if s.editing { commit(mut s) }
                 let a = snap(s, a0)
@@ -386,7 +411,27 @@ priv fn step(mut s: sheet.input.State, move msg: sheet.input.Msg) {
             s.grid_h = h
             scroll(mut s, dx, dy)
         }
-        .Paste { text } => paste(mut s, text)
+        .Paste { text } => {
+            if s.paste_values {
+                s.paste_values = false
+                paste_vals(mut s, text)
+            } else {
+                paste(mut s, text)
+            }
+        }
+        .Context { x, y, w, h } => {
+            s.grid_w = w
+            s.grid_h = h
+            context_at(mut s, x, y)
+        }
+        .TabContext { x } => {
+            let k = (x / TAB_W).to_u64()
+            if s.renaming is .Some(_) { finish_rename(mut s, true) }
+            if k < s.sheet.tabs.len() { select_tab(mut s, k) }
+            s.menu = "ctx_tab"
+            s.menu_x = std.f32.min(x, s.grid_w - 220.0)
+            s.menu_y = -1.0
+        }
         .Shot { .. } => {}
         .TabClick { x, clicks } => {
             let k = (x / TAB_W).to_u64()
@@ -479,6 +524,7 @@ pub fn tool(mut s: sheet.input.State, op: str, arg: str) {
         return
     }
     s.menu = ""
+    if ui_tool(mut s, op, arg) { return }
     if sheet_tool(mut s, op, arg) { return }
     let e: Option<sheet.xlsx.Edit> = if op == "bold" {
         .Some(.Bold { on: on_off(s, op) })
@@ -559,6 +605,18 @@ priv fn cancel(mut s: sheet.input.State) {
 }
 
 priv fn on_key(mut s: sheet.input.State, key: ui.KeyIn, mods: ui.Mods) {
+    if !s.dlg.is_empty() {
+        match key {
+            .Enter => tool(mut s, "dlg_ok", "")
+            .Escape => tool(mut s, "dlg_cancel", "")
+            _ => {}
+        }
+        return
+    }
+    if !s.menu.is_empty() && key is .Escape {
+        s.menu = ""
+        return
+    }
     if s.renaming is .Some(_) && !mods.cmd {
         match key {
             .Enter => finish_rename(mut s, true)
@@ -602,6 +660,14 @@ priv fn on_key(mut s: sheet.input.State, key: ui.KeyIn, mods: ui.Mods) {
             }
             .Char { ch } if ch == 'g' || ch == 'G' => {
                 find_step(mut s, !(mods.shift || ch == 'G'))
+                return
+            }
+            .Char { ch } if ch == '1' => {
+                tool(mut s, "format_cells", "")
+                return
+            }
+            .Char { ch } if ch == 'a' => {
+                tool(mut s, "select_all", "")
                 return
             }
             _ => {}
@@ -769,6 +835,7 @@ priv fn copy(mut s: sheet.input.State, cut: bool) {
     s.clip_from = sheet.model.Addr { row: r.top, col: r.left }
     s.clip_cut = cut
     s.clip_out = .Some(move text)
+    s.clip_values = values_text(s, r)
     if cut { s.sheet.clear_range(r) }
     s.status = if cut { "Cut ${r.name()}" } else { "Copied ${r.name()}" }
 }
@@ -1017,4 +1084,428 @@ pub fn cell_origin(s: sheet.input.State, a: sheet.model.Addr) -> (f32, f32) {
     } else { false }
     if !found_x || !found_y { return (-1000.0, -1000.0) }
     (x, y)
+}
+
+// ---------- stage 6: tool tabs, header selection, context menus, Format Cells ----------
+
+/// The tool tabs, in order: (id, label).
+pub fn ribbon_tabs() -> Vec<(str, str)> {
+    [("home", "Home"), ("insert", "Insert"), ("formulas", "Formulas"), ("data", "Data"), ("view", "View")]
+}
+
+/// The tools on a tool tab: (key, label, op, width); op "menu:x" opens menu x,
+/// and a key starting with "|" is a divider.
+pub fn ribbon_tools(tab: str) -> Vec<(str, str, str, f32)> {
+    if tab == "insert" {
+        return [
+            ("ir", "Insert rows above", "insert_rows", 128.0), ("ic", "Insert columns left", "insert_cols", 140.0), ("|1", "", "", 9.0),
+            ("dr", "Delete rows", "delete_rows", 92.0), ("dc", "Delete columns", "delete_cols", 112.0), ("|2", "", "", 9.0),
+            ("ns", "New sheet", "sheet_add", 84.0),
+        ]
+    }
+    if tab == "formulas" {
+        return [
+            ("sum", "Σ Sum", "autosum:SUM", 64.0), ("avg", "Average", "autosum:AVERAGE", 70.0), ("cnt", "Count", "autosum:COUNT", 56.0), ("max", "Max", "autosum:MAX", 46.0), ("min", "Min", "autosum:MIN", 44.0), ("|1", "", "", 9.0),
+            ("fn", "Functions ▾", "menu:fn", 98.0), ("|2", "", "", 9.0),
+            ("sf", "Show formulas", "show_formulas", 112.0), ("rc", "Recalculate", "recalc", 96.0),
+        ]
+    }
+    if tab == "data" {
+        return [
+            ("sa", "Sort A→Z", "sort_asc", 78.0), ("sd", "Sort Z→A", "sort_desc", 78.0), ("|1", "", "", 9.0),
+            ("filter", "Filter", "filter_toggle", 58.0), ("|2", "", "", 9.0),
+            ("find", "Find", "find_bar", 50.0), ("repl", "Replace", "replace_bar", 70.0),
+        ]
+    }
+    if tab == "view" {
+        return [
+            ("freeze", "Freeze panes", "freeze", 104.0), ("ft", "Freeze top row", "freeze_top", 112.0), ("fc", "Freeze first column", "freeze_col", 140.0), ("uf", "Unfreeze", "unfreeze", 76.0), ("|1", "", "", 9.0),
+            ("grid", "Gridlines", "gridlines", 80.0), ("sf", "Show formulas", "show_formulas", 112.0),
+        ]
+    }
+    [
+        ("undo", "Undo", "undo", 46.0), ("redo", "Redo", "redo", 46.0), ("|1", "", "", 9.0),
+        ("cut", "Cut", "cut", 38.0), ("copy", "Copy", "copy", 44.0), ("paste", "Paste ▾", "menu:paste", 62.0), ("|2", "", "", 9.0),
+        ("b", "B", "bold", 28.0), ("i", "I", "italic", 28.0), ("u", "U", "underline", 28.0), ("s", "S", "strike", 28.0), ("size", "Size ▾", "menu:size", 58.0),
+        ("fill", "Fill ▾", "menu:fill", 52.0), ("color", "Colour ▾", "menu:color", 66.0), ("border", "Borders ▾", "menu:border", 72.0), ("|3", "", "", 9.0),
+        ("al", "Left", "align:left", 40.0), ("ac", "Centre", "align:center", 52.0), ("ar", "Right", "align:right", 44.0), ("wrap", "Wrap", "wrap", 44.0), ("merge", "Merge", "merge", 50.0), ("|4", "", "", 9.0),
+        ("format", "Format ▾", "menu:format", 100.0), ("cells", "Cells…", "format_cells", 54.0), ("clear", "Clear ▾", "menu:clear", 58.0),
+    ]
+}
+
+/// Where a tool button starts on the current tool tab (for placing its menu).
+pub fn ribbon_x(s: sheet.input.State, key: str) -> f32 {
+    let x = 8.0
+    for b in ribbon_tools(s.ribbon) {
+        if b.0 == key { return x }
+        x += b.3 + 3.0
+    }
+    8.0
+}
+
+/// Font sizes in the size menu.
+pub fn font_sizes() -> Vec<str> { ["8", "9", "10", "11", "12", "14", "16", "18", "20", "24", "28", "36"] }
+
+/// Functions in the Formulas tab's menu.
+pub fn common_functions() -> Vec<str> { ["SUM", "AVERAGE", "COUNT", "COUNTA", "MAX", "MIN", "IF", "IFERROR", "SUMIF", "COUNTIF", "VLOOKUP", "XLOOKUP", "ROUND", "TODAY"] }
+
+/// (label, op, arg) of a list menu: filter values, list picks, tool menus and
+/// context menus. A label of "-" is a divider.
+pub fn menu_list(s: sheet.input.State) -> Vec<(str, str, str)> {
+    let m = s.menu
+    let out: Vec<(str, str, str)> = []
+    if m == "filter" {
+        out.push(("(Show all)", "filter", FILTER_ALL))
+        for t in s.sheet.filter_values(s.menu_col) { out.push((if t.is_empty() { "(Blanks)" } else { t.clone() }, "filter", t.clone())) }
+    } else if m == "list" {
+        for t in s.sheet.list_at(s.cur.row, s.cur.col) ?? [] { out.push((t.clone(), "pick", t.clone())) }
+    } else if m == "format" {
+        for f in formats() { out.push((f.0.clone(), "format", f.1.clone())) }
+    } else if m == "border" {
+        for b in border_presets() { out.push((b.0.clone(), "border", b.1.clone())) }
+    } else if m == "size" {
+        for z in font_sizes() { out.push((z.clone(), "size", z.clone())) }
+    } else if m == "fn" {
+        for f in common_functions() { out.push(("$f( )", "fn_start", f.clone())) }
+    } else if m == "paste" {
+        out.push(("Paste", "paste", ""))
+        out.push(("Paste values", "paste_values", ""))
+    } else if m == "clear" {
+        out.push(("Clear contents", "clear", ""))
+        out.push(("Clear formats", "clear_formats", ""))
+        out.push(("Clear all", "clear_all", ""))
+    } else if m == "ctx_tab" {
+        out = [("Insert sheet", "sheet_add", ""), ("Rename", "sheet_rename", ""), ("Delete", "sheet_delete", ""), ("-", "", ""), ("Move left", "sheet_left", ""), ("Move right", "sheet_right", ""), ("-", "", ""), ("Tab colour…", "menu", "tabcolor")]
+    } else if m == "ctx_cell" || m == "ctx_row" || m == "ctx_col" {
+        out = [("Cut", "cut", ""), ("Copy", "copy", ""), ("Paste", "paste", ""), ("Paste values", "paste_values", ""), ("-", "", "")]
+        if m == "ctx_row" {
+            out.push(("Insert rows above", "insert_rows", ""))
+            out.push(("Delete rows", "delete_rows", ""))
+        } else if m == "ctx_col" {
+            out.push(("Insert columns left", "insert_cols", ""))
+            out.push(("Delete columns", "delete_cols", ""))
+        } else {
+            out.push(("Insert row above", "insert_rows", ""))
+            out.push(("Insert column left", "insert_cols", ""))
+            out.push(("Delete row", "delete_rows", ""))
+            out.push(("Delete column", "delete_cols", ""))
+        }
+        out.push(("Clear contents", "clear", ""))
+        out.push(("-", "", ""))
+        out.push(("Format cells…", "format_cells", ""))
+        if m != "ctx_row" {
+            out.push(("Sort A→Z", "sort_asc", ""))
+            out.push(("Sort Z→A", "sort_desc", ""))
+            out.push(("Filter", "filter_toggle", ""))
+        }
+    }
+    out
+}
+
+/// Border presets: (label, "kind:style").
+pub fn border_presets() -> Vec<(str, str)> {
+    [("All borders", "all:thin"), ("Outline", "outline:thin"), ("Thick outline", "outline:thick"), ("Bottom", "bottom:thin"), ("Double bottom", "bottom:double"), ("Dashed all", "all:dashed"), ("No borders", "none")]
+}
+
+/// The last used row and column of the active sheet (cells with a value or a style).
+pub fn used_extent(s: sheet.input.State) -> sheet.model.Addr {
+    let base = s.sheet.base()
+    let top = base + sheet.formula.STRIDE
+    let r: u64 = 0
+    let c: u64 = 0
+    for a in s.sheet.engine.book.cells.keys_view() {
+        if a.row >= base && a.row < top {
+            r = std.num.max<u64>(r, a.row - base)
+            c = std.num.max<u64>(c, a.col)
+        }
+    }
+    for a in s.sheet.doc.extra.keys_view() {
+        if a.row >= base && a.row < top {
+            r = std.num.max<u64>(r, a.row - base)
+            c = std.num.max<u64>(c, a.col)
+        }
+    }
+    sheet.model.Addr { row: r, col: c }
+}
+
+/// The row under grid y (below the header), or None.
+pub fn row_at(s: sheet.input.State, y: f32) -> Option<u64> {
+    if y < HDR_H { return .None }
+    let yy = HDR_H
+    for r in vis_rows(s, y + 1.0) {
+        let h = row_h(s, r)
+        if y >= yy && y < yy + h { return .Some(r) }
+        yy += h
+    }
+    .None
+}
+
+/// The column under grid x (right of the row headers), or None.
+pub fn col_at(s: sheet.input.State, x: f32) -> Option<u64> {
+    if x < HDR_W { return .None }
+    let xx = HDR_W
+    for c in vis_cols(s, x + 1.0) {
+        let w = col_w(s, c)
+        if x >= xx && x < xx + w { return .Some(c) }
+        xx += w
+    }
+    .None
+}
+
+/// A press on the corner or a header selects all, a column or a row.
+priv fn header_press(mut s: sheet.input.State, x: f32, y: f32, shift: bool) -> bool {
+    if x >= HDR_W && y >= HDR_H { return false }
+    if s.editing { commit(mut s) }
+    let u = used_extent(s)
+    if x < HDR_W && y < HDR_H {
+        s.cur = sheet.model.Addr { row: 0, col: 0 }
+        s.ext = u
+        s.status = "Selected ${s.selection().name()}"
+        return true
+    }
+    if y < HDR_H {
+        let .Some(c) = col_at(s, x) else { return true }
+        if shift {
+            s.cur = sheet.model.Addr { row: 0, col: s.cur.col }
+        } else {
+            s.cur = sheet.model.Addr { row: 0, col: c }
+        }
+        s.ext = sheet.model.Addr { row: u.row, col: c }
+    } else {
+        let .Some(r) = row_at(s, y) else { return true }
+        if shift {
+            s.cur = sheet.model.Addr { row: s.cur.row, col: 0 }
+        } else {
+            s.cur = sheet.model.Addr { row: r, col: 0 }
+        }
+        s.ext = sheet.model.Addr { row: r, col: u.col }
+    }
+    s.status = "Selected ${s.selection().name()}"
+    true
+}
+
+/// A right-click: pick what was clicked, then open its menu at the pointer.
+priv fn context_at(mut s: sheet.input.State, x: f32, y: f32) {
+    if !s.dlg.is_empty() { return }
+    if s.editing { commit(mut s) }
+    if s.renaming is .Some(_) { finish_rename(mut s, true) }
+    let sel = s.selection()
+    if x < HDR_W && y < HDR_H {
+        s.menu = ""
+        return
+    }
+    if y < HDR_H {
+        let .Some(c) = col_at(s, x) else { return }
+        if c < sel.left || c > sel.right || sel.top != 0 { let _ = header_press(mut s, x, y, false) }
+        s.menu = "ctx_col"
+    } else if x < HDR_W {
+        let .Some(r) = row_at(s, y) else { return }
+        if r < sel.top || r > sel.bottom || sel.left != 0 { let _ = header_press(mut s, x, y, false) }
+        s.menu = "ctx_row"
+    } else {
+        let .Some(a) = hit(s, x, y) else { return }
+        if !sel.contains(a.row, a.col) {
+            s.cur = snap(s, a)
+            s.ext = s.cur
+        }
+        s.menu = "ctx_cell"
+    }
+    s.menu_x = x
+    s.menu_y = y
+}
+
+/// The values a range shows (unformatted), as tab-separated text.
+priv fn values_text(s: sheet.input.State, r: sheet.model.Range) -> str {
+    let out = ""
+    for row in r.top..r.bottom + 1 {
+        if row > r.top { out.push("\n") }
+        for col in r.left..r.right + 1 {
+            if col > r.left { out.push("\t") }
+            let v = s.sheet.engine.peek(s.sheet.base() + row, col)
+            let t = if v is .Empty { "" } else { sheet.formula.display(v) }
+            // Text that looks like a formula stays text.
+            out.push(if t.starts_with("=") { "'$t" } else { t })
+        }
+    }
+    out
+}
+
+/// Paste values: our own copy pastes what its cells showed; other text as it is.
+priv fn paste_vals(mut s: sheet.input.State, text: str) {
+    let t = if text.is_empty() || text == s.clip_local { s.clip_values.clone() } else { text.clone() }
+    if t.is_empty() { return }
+    let w = s.sheet.paste_shifted(s.cur.row, s.cur.col, t, 0, 0)
+    s.cur = sheet.model.Addr { row: w.top, col: w.left }
+    s.ext = sheet.model.Addr { row: w.bottom, col: w.right }
+    s.status = "Pasted values ${w.name()}"
+}
+
+/// AutoSum: a formula over the numbers just above the active cell (or, when
+/// there are none, just to its left).
+priv fn autosum(mut s: sheet.input.State, name: str) {
+    let a = s.cur
+    let top = a.row
+    while top > 0 && s.sheet.is_number(top - 1, a.col) { top -= 1 }
+    if top < a.row {
+        s.sheet.set(a.row, a.col, "=$name(${sheet.model.Range { top, left: a.col, bottom: a.row - 1, right: a.col }.name()})")
+    } else {
+        let left = a.col
+        while left > 0 && s.sheet.is_number(a.row, left - 1) { left -= 1 }
+        if left == a.col {
+            begin_edit(mut s, "=$name(")
+            return
+        }
+        s.sheet.set(a.row, a.col, "=$name(${sheet.model.Range { top: a.row, left, bottom: a.row, right: a.col - 1 }.name()})")
+    }
+    s.status = "${sheet.model.addr_name(a.row, a.col)} = ${s.sheet.get(a.row, a.col)[1..]}"
+}
+
+/// Commands added with the tool tabs, context menus and the Format Cells dialog.
+priv fn ui_tool(mut s: sheet.input.State, op: str, arg: str) -> bool {
+    let r = s.selection()
+    if op == "ribbon" {
+        s.ribbon = arg.clone()
+        return true
+    }
+    if op == "cut" || op == "copy" {
+        copy(mut s, op == "cut")
+        return true
+    }
+    if op == "paste" || op == "paste_values" {
+        s.paste_values = op == "paste_values"
+        s.want_paste = true
+        return true
+    }
+    if op == "insert_rows" || op == "insert_cols" || op == "delete_rows" || op == "delete_cols" {
+        let rows = op.ends_with("rows")
+        let del = op.starts_with("delete")
+        let at = if rows { r.top } else { r.left }
+        let n = if rows { r.bottom - r.top + 1 } else { r.right - r.left + 1 }
+        let what = if rows { if n == 1 { "row" } else { "rows" } } else { if n == 1 { "column" } else { "columns" } }
+        s.sheet.begin_whole(if del { "Delete $what" } else { "Insert $what" })
+        if del { s.sheet.delete_lines(rows, at, n) } else { s.sheet.insert_lines(rows, at, n) }
+        s.sheet.fit_rows(.None)
+        let span = if rows { "${at + 1}:${at + n}" } else { "${sheet.model.col_name(at)}:${sheet.model.col_name(at + n - 1)}" }
+        s.status = if del { "Deleted $what $span" } else { "Inserted $n $what at $span" }
+        return true
+    }
+    if op == "clear" || op == "clear_all" {
+        s.sheet.clear_range(r)
+        if op == "clear_all" { clear_formats(mut s, r) }
+        s.status = "Cleared ${r.name()}"
+        return true
+    }
+    if op == "clear_formats" {
+        clear_formats(mut s, r)
+        s.status = "Cleared formats ${r.name()}"
+        return true
+    }
+    if op == "select_all" {
+        s.cur = sheet.model.Addr { row: 0, col: 0 }
+        s.ext = used_extent(s)
+        s.status = "Selected ${s.selection().name()}"
+        return true
+    }
+    if op == "autosum" {
+        autosum(mut s, arg)
+        return true
+    }
+    if op == "fn_start" {
+        begin_edit(mut s, "=$arg(")
+        return true
+    }
+    if op == "show_formulas" {
+        s.show_formulas = !s.show_formulas
+        s.status = if s.show_formulas { "Showing formulas" } else { "Showing results" }
+        return true
+    }
+    if op == "gridlines" {
+        s.gridlines = !s.gridlines
+        return true
+    }
+    if op == "recalc" {
+        s.sheet.engine.recalc_all()
+        s.status = "Recalculated ${s.sheet.engine.book.formulas.len()} formulas"
+        return true
+    }
+    if op == "freeze_top" || op == "freeze_col" || op == "unfreeze" {
+        let fr: u64 = if op == "freeze_top" { 1 } else { 0 }
+        let fc: u64 = if op == "freeze_col" { 1 } else { 0 }
+        s.sheet.tabs[s.sheet.active].freeze_rows = fr
+        s.sheet.tabs[s.sheet.active].freeze_cols = fc
+        s.sheet.tabs[s.sheet.active].panes_dirty = true
+        s.sheet.dirty = true
+        if fr == 0 && fc == 0 {
+            s.top = 0
+            s.left = 0
+        }
+        s.status = if op == "freeze_top" { "Froze the top row" } else if op == "freeze_col" { "Froze the first column" } else { "Unfroze panes" }
+        return true
+    }
+    dialog_tool(mut s, op, arg)
+}
+
+/// Resets the cells of r to the default style.
+priv fn clear_formats(mut s: sheet.input.State, r: sheet.model.Range) {
+    for row in r.top..r.bottom + 1 {
+        for col in r.left..r.right + 1 { s.sheet.set_xf(row, col, 0) }
+    }
+}
+
+/// The Format Cells dialog: open, pick, OK or Cancel.
+priv fn dialog_tool(mut s: sheet.input.State, op: str, arg: str) -> bool {
+    if op == "format_cells" {
+        s.dlg = "format"
+        s.dlg_tab = if arg.is_empty() { "number" } else { arg.clone() }
+        s.draft = s.sheet.look(s.cur.row, s.cur.col)
+        s.draft_start = s.draft.clone()
+        s.draft_border = ""
+        return true
+    }
+    if !op.starts_with("dlg_") && !op.starts_with("d_") { return false }
+    if s.dlg.is_empty() { return true }
+    if op == "dlg_tab" { s.dlg_tab = arg.clone() }
+    else if op == "dlg_cancel" { s.dlg = "" }
+    else if op == "dlg_ok" { apply_draft(mut s) }
+    else if op == "d_fmt" { s.draft.fmt = arg.clone() }
+    else if op == "d_h" { s.draft.h = arg.clone() }
+    else if op == "d_v" { s.draft.v = arg.clone() }
+    else if op == "d_wrap" { s.draft.wrap = !s.draft.wrap }
+    else if op == "d_bold" { s.draft.bold = !s.draft.bold }
+    else if op == "d_italic" { s.draft.italic = !s.draft.italic }
+    else if op == "d_underline" { s.draft.underline = !s.draft.underline }
+    else if op == "d_strike" { s.draft.strike = !s.draft.strike }
+    else if op == "d_size" { s.draft.size = sheet.formula.parse_number(arg) ?? 11.0 }
+    else if op == "d_color" { s.draft.color = arg.clone() }
+    else if op == "d_fill" { s.draft.fill = arg.clone() }
+    else if op == "d_border" { s.draft_border = arg.clone() }
+    true
+}
+
+/// OK: applies to the selection only what the dialog changed.
+priv fn apply_draft(mut s: sheet.input.State) {
+    let d = s.draft.clone()
+    let o = s.draft_start.clone()
+    let r = s.selection()
+    s.dlg = ""
+    let edits: Vec<sheet.xlsx.Edit> = []
+    if d.fmt != o.fmt { edits.push(.Format { code: d.fmt.clone() }) }
+    if d.h != o.h { edits.push(.HAlign { a: d.h.clone() }) }
+    if d.v != o.v { edits.push(.VAlign { a: d.v.clone() }) }
+    if d.wrap != o.wrap { edits.push(.Wrap { on: d.wrap }) }
+    if d.bold != o.bold { edits.push(.Bold { on: d.bold }) }
+    if d.italic != o.italic { edits.push(.Italic { on: d.italic }) }
+    if d.underline != o.underline { edits.push(.Underline { on: d.underline }) }
+    if d.strike != o.strike { edits.push(.Strike { on: d.strike }) }
+    if d.size != o.size { edits.push(.Size { pt: d.size }) }
+    if d.color != o.color { edits.push(.FontColor { argb: d.color.clone() }) }
+    if d.fill != o.fill { edits.push(.Fill { argb: d.fill.clone() }) }
+    let n = edits.len()
+    for e in edits { s.sheet.format_range(r, e) }
+    if !s.draft_border.is_empty() {
+        let parts = s.draft_border.split(":")
+        s.sheet.border_range(r, parts[0].clone(), if parts.len() > 1 { parts[1].clone() } else { "thin" })
+    }
+    s.sheet.fit_rows(.Some(r))
+    s.status = if n == 0 && s.draft_border.is_empty() { "No format changes" } else { "Formatted ${r.name()}" }
 }

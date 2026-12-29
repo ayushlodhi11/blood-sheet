@@ -1,4 +1,40 @@
-# Handoff: stage 5 (sheets, undo, find, sort and filter, conditional formats, lists, functions, app)
+# Handoff: stage 6 (tool tabs, context menus, Format Cells, insert and delete rows and columns)
+
+## Status (stage 6)
+
+Done:
+- Tool area (`input.blood` `ribbon_tabs`/`ribbon_tools`, `view.blood` `toolbar`): Home, Insert,
+  Formulas, Data and View tabs over one row of tools. Home: undo, redo, cut, copy, paste menu
+  (paste, paste values), B I U S, size menu, fill, colour, borders, left/centre/right, wrap, merge,
+  number format menu, Cells… (Format Cells), clear menu (contents, formats, all). Insert: rows
+  above, columns left, delete rows, delete columns, new sheet. Formulas: AutoSum (Sum, Average,
+  Count, Max, Min), Functions menu (starts `=NAME(`), show formulas, recalculate. Data: sort,
+  filter, find, replace. View: freeze panes, top row, first column, unfreeze, gridlines.
+- Insert and delete rows and columns (`sheet_lines.blood`): all formulas on all sheets are
+  rewritten (`adjust_refs` in `formula_parse.blood`, `#REF!` for deleted cells, ranges shrink or
+  grow), then the engine is rebuilt and recalculated. Styles, widths, heights, hidden lines,
+  merges, filter, conditional formats, list validations, defined names (model and workbook XML),
+  and range attributes in the kept sheet XML move with the cells. One undo step.
+- Header clicks: column, row, corner (used range); shift-click extends. Cmd+A selects the used range.
+- Context menus: right-click or Ctrl-click on a cell, row header, column header or sheet tab;
+  Escape or a click elsewhere closes them (`menu_list` in `input.blood`).
+- Format Cells dialog (Cmd+1): Number, Alignment, Font, Border, Fill tabs; preview of the active
+  cell with the pending choices; OK (or Return) applies only what changed to the selection as one
+  undo step; Cancel or Escape changes nothing. The grid ignores presses while it is open.
+- Demo: `BLOOD_SHEET_UI="home:format:font"` opens the dialog after a file opens in screenshot
+  mode; `BLOOD_SHEET_UI="home:context"` opens the cell menu. `docs/stage6.png` is the first.
+
+Checked: `blood test` 72 pass; `blood lint` 0 findings; build and make-app (3.1 MB app, 1.5 MB
+zip); harness all phases on public (8 files) and private (5): 100% wherever comparable, nothing
+lost; openpyxl style check public 301/301 and private 1,558/1,558, edits 8/8 and 5/5.
+
+Blocked:
+- Custom macOS menu bar menus: the Blood mac shell builds a fixed menu bar (app, Edit, View,
+  Window) and nothing installs a `ui.Menu`. The Edit menu items reach the app as key chords.
+
+Open:
+- Right-clicks and dialog clicks by a person were not run; the same messages are tested.
+- Stage 7 next: fill handle, formula autocomplete, hide/unhide rows and columns, autofit, paste special.
 
 ## Status (stage 5)
 

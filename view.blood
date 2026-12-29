@@ -88,7 +88,7 @@ pub fn draw(s: sheet.input.State, mut v: ui.View<sheet.input.Msg>) {
     let boxed = v.style(ui.Style { bg: .Some(rgb(255, 255, 255)), border_w: 1.0, border: .Some(line), radius: 4.0, pad: ui.Insets.xy(8.0, 0.0) })
     let t_ink = v.style(ui.Style { color: .Some(pal.ink), font })
     let t_fx = v.style(ui.Style { color: .Some(pal.muted), font: ui.Font { size_pt: 13.0 } })
-    let lines = v.style(ui.Style { bg: .Some(line), clip_children: true })
+    let lines = v.style(ui.Style { bg: .Some(if s.gridlines { line } else { rgb(255, 255, 255) }), clip_children: true })
     let hdr = v.style(ui.Style { bg: .Some(rgb(243, 244, 246)) })
     let hdr_on = v.style(ui.Style { bg: .Some(rgb(219, 230, 254)) })
     let t_hdr = v.style(ui.Style { color: .Some(pal.muted), font: ui.Font { size_pt: 12.0 } })
@@ -126,7 +126,8 @@ pub fn draw(s: sheet.input.State, mut v: ui.View<sheet.input.Msg>) {
     let tab_on = v.style(ui.Style { bg: .Some(rgb(255, 255, 255)), border_w: 1.0, border: .Some(line), pad: ui.Insets.xy(10.0, 0.0), clip_children: true })
     let tab_off = v.style(ui.Style { bg: .Some(rgb(243, 244, 246)), pad: ui.Insets.xy(10.0, 0.0), clip_children: true })
     // The open menu's rectangle in grid coordinates (presses there go to the menu).
-    let menu_rect = menu_box(s, grid_h)
+    let menu_rect = menu_box(s, grid_w, grid_h)
+    let dlg_rect = dlg_box(s, grid_w, grid_h)
 
     v.col("root", ui.Box { h: .Fill, style: root }) { mut v =>
         toolbar(mut v, s, pal)
@@ -232,15 +233,25 @@ pub fn draw(s: sheet.input.State, mut v: ui.View<sheet.input.Msg>) {
                 }
             }
             if menu_rect is .Some(mr) { menu(mut v, s, pal, mr) }
+            if dlg_rect is .Some(dr) {
+                v.rect("shade", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.srgb(20u8, 24u8, 32u8, 0.18)) }) })
+                format_dialog(mut v, s, pal, dr)
+            }
         }
         v.on_input { move e =>
             let w = e.rect.w
             let h = e.rect.h
             let in_menu = if menu_rect is .Some(mr) { e.x >= mr.0 && e.x < mr.0 + mr.2 && e.y >= mr.1 && e.y < mr.1 + mr.3 } else { false }
+            let in_dlg = if dlg_rect is .Some(dr) { e.x >= dr.0 && e.x < dr.0 + dr.2 && e.y >= dr.1 && e.y < dr.1 + dr.3 } else { false }
+            let modal = dlg_rect is .Some(_)
             match e.kind {
                 .Down { button, clicks } => {
-                    if in_menu {
+                    if in_dlg || (in_menu && !modal) {
                         .Pass
+                    } else if modal {
+                        .Take
+                    } else if button is .Right || (button is .Left && e.mods.ctrl) {
+                        .Send(sheet.input.Msg.Context { x: e.x, y: e.y, w, h })
                     } else if button is .Left {
                         .Send(sheet.input.Msg.Press { x: e.x, y: e.y, w, h, shift: e.mods.shift, clicks })
                     } else {
@@ -288,7 +299,7 @@ pub fn draw(s: sheet.input.State, mut v: ui.View<sheet.input.Msg>) {
         v.on_input { move e =>
             match e.kind {
                 .Down { button, clicks } => {
-                    if e.x - 6.0 >= n_tabs * sheet.input.TAB_W { .Pass } else if button is .Left { .Send(sheet.input.Msg.TabClick { x: e.x - 6.0, clicks }) } else { .Take }
+                    if e.x - 6.0 >= n_tabs * sheet.input.TAB_W { .Pass } else if button is .Right || (button is .Left && e.mods.ctrl) { .Send(sheet.input.Msg.TabContext { x: e.x - 6.0 }) } else if button is .Left { .Send(sheet.input.Msg.TabClick { x: e.x - 6.0, clicks }) } else { .Take }
                 }
                 _ => .Pass
             }
@@ -360,7 +371,7 @@ priv fn cell(mut v: ui.View<sheet.input.Msg>, s: sheet.input.State, pal: sheet.v
     let lk = s.sheet.look(r, c)
     let is_cur = r == s.cur.row && c == s.cur.col
     let editing_here = is_cur && s.editing
-    let shown = if editing_here { sheet.formula.Shown { text: "${s.buf}|" } } else { s.sheet.shown_fmt(r, c) }
+    let shown = if editing_here { sheet.formula.Shown { text: "${s.buf}|" } } else if s.show_formulas && s.sheet.get(r, c).starts_with("=") { sheet.formula.Shown { text: s.sheet.get(r, c) } } else { s.sheet.shown_fmt(r, c) }
     // A matching conditional format overrides the fill, font colour and weight.
     let cf = if editing_here { Option<sheet.xlsx.Dxf>.None } else { s.sheet.cf_at(r, c) }
     let cf_fill = if cf is .Some(d) { d.fill.clone() } else { "" }
@@ -415,46 +426,68 @@ priv fn cell(mut v: ui.View<sheet.input.Msg>, s: sheet.input.State, pal: sheet.v
     }
 }
 
-/// Toolbar button widths, in order, and where each starts (for placing menus).
-priv fn tool_buttons() -> Vec<(str, str, str, f32)> {
-    // (key, label, op, width); op "menu:x" opens menu x.
-    [
-        ("b", "B", "bold", 30.0), ("i", "I", "italic", 30.0), ("u", "U", "underline", 30.0), ("s", "S", "strike", 30.0),
-        ("fill", "Fill ▾", "menu:fill", 58.0), ("color", "Colour ▾", "menu:color", 66.0), ("border", "Borders ▾", "menu:border", 74.0),
-        ("al", "Left", "align:left", 44.0), ("ac", "Centre", "align:center", 56.0), ("ar", "Right", "align:right", 48.0),
-        ("wrap", "Wrap", "wrap", 50.0), ("merge", "Merge", "merge", 58.0), ("format", "Format ▾", "menu:format", 118.0), ("freeze", "Freeze", "freeze", 58.0),
-        ("undo", "Undo", "undo", 48.0), ("redo", "Redo", "redo", 48.0), ("sa", "A→Z", "sort_asc", 46.0), ("sd", "Z→A", "sort_desc", 46.0), ("filter", "Filter", "filter_toggle", 52.0), ("find", "Find", "find_bar", 46.0),
-    ]
-}
-
-priv fn tool_x(key: str) -> f32 {
-    let x = 8.0
-    for b in tool_buttons() {
-        if b.0 == key { return x }
-        x += b.3 + 3.0
-    }
-    8.0
-}
-
+/// The tool area: a strip of tool tabs, then the active tab's tools.
 priv fn toolbar(mut v: ui.View<sheet.input.Msg>, s: sheet.input.State, pal: sheet.view.Pal) {
     let lk = s.sheet.look(s.cur.row, s.cur.col)
-    let bar = v.style(ui.Style { bg: .Some(rgb(248, 249, 250)), pad: ui.Insets.xy(8.0, 5.0) })
+    let strip = v.style(ui.Style { bg: .Some(rgb(238, 241, 245)), pad: ui.Insets { left: 8.0, top: 3.0, right: 8.0, bottom: 0.0, specified: true } })
+    let tab_on = v.style(ui.Style { bg: .Some(rgb(250, 251, 252)), radius: 6.0 })
+    let tab_off = v.style(ui.Style { hover_bg: .Some(rgb(226, 230, 236)), radius: 6.0 })
+    let t_tab = v.style(ui.Style { color: .Some(pal.muted), font: ui.Font { size_pt: 12.0 } })
+    let t_tab_on = v.style(ui.Style { color: .Some(pal.accent), font: ui.Font { size_pt: 12.0, face: ui.FACE_BOLD, explicit_face: true } })
+    let under = v.style(ui.Style { bg: .Some(pal.accent), radius: 1.0 })
+    let bar = v.style(ui.Style { bg: .Some(rgb(250, 251, 252)), pad: ui.Insets.xy(8.0, 5.0) })
     let btn = v.style(ui.Style { bg: .Some(rgb(255, 255, 255)), border_w: 1.0, border: .Some(rgb(218, 220, 224)), radius: 5.0, hover_bg: .Some(rgb(236, 240, 247)) })
     let btn_on = v.style(ui.Style { bg: .Some(rgb(219, 230, 254)), border_w: 1.0, border: .Some(pal.accent), radius: 5.0 })
+    let sep = v.style(ui.Style { bg: .Some(rgb(214, 218, 224)) })
     let t = v.style(ui.Style { color: .Some(pal.ink), font: ui.Font { size_pt: 12.0 } })
     let tb = v.style(ui.Style { color: .Some(pal.ink), font: ui.Font { size_pt: 13.0, face: ui.FACE_BOLD, explicit_face: true } })
     let ti = v.style(ui.Style { color: .Some(pal.ink), font: ui.Font { size_pt: 13.0, face: FACE_ITALIC, explicit_face: true } })
-    v.row("tools", ui.Box { h: .Fixed(sheet.input.TOOL_H), gap: 3.0, align: .Center, style: bar }) { mut v =>
-        for b in tool_buttons() {
-            let op_arg = b.2.split(":")
-            let op = op_arg[0].clone()
-            let arg = if op_arg.len() > 1 { op_arg[1].clone() } else { "" }
-            let on = (op == "bold" && lk.bold) || (op == "italic" && lk.italic) || (op == "underline" && lk.underline) || (op == "strike" && lk.strike) || (op == "wrap" && lk.wrap) || (op == "align" && lk.h == arg) || (op == "menu" && s.menu == arg) || (op == "merge" && s.sheet.merge_at(s.cur.row, s.cur.col) is .Some(_)) || (op == "freeze" && (s.sheet.tabs[s.sheet.active].freeze_rows > 0 || s.sheet.tabs[s.sheet.active].freeze_cols > 0)) || (op == "filter_toggle" && s.sheet.tabs[s.sheet.active].filter is .Some(_)) || (op == "find_bar" && s.find)
-            let label = if b.0 == "format" { "${format_name(lk.fmt)} ▾" } else { b.1.clone() }
-            put(mut v, b.0, label, .Fixed(b.3), .Fixed(26.0), if on { btn_on } else { btn }, if op == "bold" { tb } else if op == "italic" { ti } else { t }, .Center)
-            v.on_click(sheet.input.Msg.Tool { op, arg })
+    v.col("toolarea", ui.Box { h: .Fixed(sheet.input.TOOL_H) }) { mut v =>
+        v.row("rtabs", ui.Box { h: .Fixed(sheet.input.RIBBON_TABS_H), gap: 2.0, align: .End, style: strip }) { mut v =>
+            for rt in sheet.input.ribbon_tabs() {
+                let on = s.ribbon == rt.0
+                v.col("rt_${rt.0}", ui.Box { w: .Fixed(84.0), h: .Fixed(sheet.input.RIBBON_TABS_H - 3.0), align: .Center, justify: .Center, style: if on { tab_on } else { tab_off } }) { mut v =>
+                    put(mut v, "l", rt.1, .Fill, .Fixed(20.0), ui.StyleId.none(), if on { t_tab_on } else { t_tab }, .Center)
+                    v.rect("u", ui.Box { w: .Fixed(if on { 40.0 } else { 0.0 }), h: .Fixed(2.0), style: if on { under } else { ui.StyleId.none() } })
+                }
+                v.on_click(sheet.input.Msg.Tool { op: "ribbon", arg: rt.0.clone() })
+            }
+        }
+        v.row("tools", ui.Box { h: .Fixed(sheet.input.TOOL_H - sheet.input.RIBBON_TABS_H), gap: 3.0, align: .Center, style: bar }) { mut v =>
+            for b in sheet.input.ribbon_tools(s.ribbon) {
+                if b.0.starts_with("|") {
+                    v.row(b.0, ui.Box { w: .Fixed(b.3), h: .Fixed(22.0), justify: .Center }) { mut v =>
+                        v.rect("l", ui.Box { w: .Fixed(1.0), h: .Fill, style: sep })
+                    }
+                    continue
+                }
+                let op_arg = b.2.split(":")
+                let op = op_arg[0].clone()
+                let arg = if op_arg.len() > 1 { op_arg[1].clone() } else { "" }
+                let tab = s.sheet.tabs[s.sheet.active]
+                let frozen = tab.freeze_rows > 0 || tab.freeze_cols > 0
+                let on = (op == "bold" && lk.bold) || (op == "italic" && lk.italic) || (op == "underline" && lk.underline) || (op == "strike" && lk.strike) || (op == "wrap" && lk.wrap) || (op == "align" && lk.h == arg) || (op == "menu" && s.menu == arg) || (op == "merge" && s.sheet.merge_at(s.cur.row, s.cur.col) is .Some(_)) || (op == "freeze" && frozen) || (op == "freeze_top" && tab.freeze_rows == 1 && tab.freeze_cols == 0) || (op == "freeze_col" && tab.freeze_cols == 1 && tab.freeze_rows == 0) || (op == "filter_toggle" && tab.filter is .Some(_)) || (op == "find_bar" && s.find) || (op == "show_formulas" && s.show_formulas) || (op == "gridlines" && s.gridlines)
+                let label = if b.0 == "format" { "${short(format_name(lk.fmt), 10)} ▾" } else if b.0 == "size" { "${sheet.formula.num_raw(lk.size)} ▾" } else { b.1.clone() }
+                put(mut v, b.0, label, .Fixed(b.3), .Fixed(26.0), if on { btn_on } else { btn }, if op == "bold" { tb } else if op == "italic" { ti } else { t }, .Center)
+                v.on_click(sheet.input.Msg.Tool { op, arg })
+            }
         }
     }
+}
+
+/// The first n characters of t, with "…" when cut.
+priv fn short(t: str, n: u64) -> str {
+    let out = ""
+    let k: u64 = 0
+    for i in 0..t.len() {
+        if !t.is_char_boundary(i) { continue }
+        if k == n { return "$out…" }
+        let end = i + 1
+        while end < t.len() && !t.is_char_boundary(end) { end += 1 }
+        out.push(t[i..end].clone())
+        k += 1
+    }
+    out
 }
 
 /// The menu label for a format code (the code itself when it is not in the menu).
@@ -465,58 +498,80 @@ priv fn format_name(code: str) -> str {
     code.clone()
 }
 
+priv fn is_swatch_menu(m: str) -> bool { m == "fill" || m == "color" || m == "tabcolor" }
+
+priv fn is_pointer_menu(m: str) -> bool { m == "filter" || m == "list" || m.starts_with("ctx_") }
+
+/// Items a list menu shows at most.
+priv fn menu_cap(m: str) -> u64 { if m == "filter" || m == "list" { 14 } else { 24 } }
+
+priv fn menu_height(items: Vec<(str, str, str)>, cap: u64) -> f32 {
+    let h = 8.0
+    for k in 0..std.num.min<u64>(items.len(), cap) { h += if items[k].0 == "-" { 9.0 } else { 24.0 } }
+    h
+}
+
 /// The open menu's rectangle (x, y, w, h) in grid coordinates.
-priv fn menu_box(s: sheet.input.State, grid_h: f32) -> Option<(f32, f32, f32, f32)> {
+priv fn menu_box(s: sheet.input.State, grid_w: f32, grid_h: f32) -> Option<(f32, f32, f32, f32)> {
     if s.menu.is_empty() { return .None }
-    if s.menu == "filter" || s.menu == "list" {
-        let n = menu_items(s).len()
-        let h = std.num.min<u64>(n, 14).to_f32() * 24.0 + 8.0
-        let y = if s.menu_y + h > grid_h { std.f32.max(2.0, grid_h - h) } else { s.menu_y }
-        return .Some((std.f32.max(2.0, s.menu_x), y, 200.0, h))
+    let sw = 4.0 * 30.0 + 12.0
+    if s.menu == "tabcolor" { return .Some((std.f32.min(s.sheet.tabs.len().to_f32() * sheet.input.TAB_W + 200.0, 900.0), grid_h - (sw + 2.0), sw, sw)) }
+    if is_swatch_menu(s.menu) { return .Some((sheet.input.ribbon_x(s, s.menu), 2.0, sw, sw)) }
+    let items = sheet.input.menu_list(s)
+    let h = menu_height(items, menu_cap(s.menu))
+    let w = if s.menu == "format" { 220.0 } else if s.menu.starts_with("ctx_") { 210.0 } else if s.menu == "border" { 170.0 } else { 200.0 }
+    if is_pointer_menu(s.menu) {
+        let x = std.f32.max(2.0, std.f32.min(s.menu_x, grid_w - w - 2.0))
+        let y = if s.menu_y < 0.0 { std.f32.max(2.0, grid_h - h - 2.0) } else if s.menu_y + h > grid_h { std.f32.max(2.0, grid_h - h) } else { s.menu_y }
+        return .Some((x, y, w, h))
     }
-    if s.menu == "tabcolor" { return .Some((std.f32.min(s.sheet.tabs.len().to_f32() * sheet.input.TAB_W + 200.0, 900.0), grid_h - (4.0 * 30.0 + 14.0), 4.0 * 30.0 + 12.0, 4.0 * 30.0 + 12.0)) }
-    if s.menu == "format" { return .Some((tool_x("format"), 2.0, 220.0, sheet.input.formats().len().to_f32() * 24.0 + 8.0)) }
-    if s.menu == "border" { return .Some((tool_x("border"), 2.0, 170.0, 7.0 * 24.0 + 8.0)) }
-    .Some((tool_x(s.menu), 2.0, 4.0 * 30.0 + 12.0, 4.0 * 30.0 + 12.0))
+    .Some((sheet.input.ribbon_x(s, s.menu), 2.0, w, h))
 }
 
 priv fn menu(mut v: ui.View<sheet.input.Msg>, s: sheet.input.State, pal: sheet.view.Pal, mr: (f32, f32, f32, f32)) {
     let panel = v.style(ui.Style { bg: .Some(rgb(255, 255, 255)), border_w: 1.0, border: .Some(rgb(200, 204, 210)), radius: 6.0, pad: ui.Insets.xy(4.0, 4.0), shadow_blur: 12.0, shadow_dy: 3.0, shadow_alpha: 0.18 })
     let item = v.style(ui.Style { hover_bg: .Some(rgb(232, 240, 254)), radius: 4.0, pad: ui.Insets.xy(8.0, 0.0) })
+    let sep = v.style(ui.Style { bg: .Some(rgb(226, 229, 234)) })
     let t = v.style(ui.Style { color: .Some(pal.ink), font: ui.Font { size_pt: 12.0 } })
     v.col("menu", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: mr.0, top: mr.1, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
-        if s.menu == "format" || s.menu == "border" || s.menu == "filter" || s.menu == "list" {
-            let opts: Vec<(str, str, str)> = []
-            if s.menu == "filter" || s.menu == "list" {
-                opts = menu_items(s)
-            } else if s.menu == "format" {
-                for f in sheet.input.formats() { opts.push((f.0.clone(), "format", f.1.clone())) }
-            } else {
-                opts = [("All borders", "border", "all:thin"), ("Outline", "border", "outline:thin"), ("Thick outline", "border", "outline:thick"), ("Bottom", "border", "bottom:thin"), ("Double bottom", "border", "bottom:double"), ("Dashed all", "border", "all:dashed"), ("No borders", "border", "none")]
-            }
+        if !is_swatch_menu(s.menu) {
+            let opts = sheet.input.menu_list(s)
             v.col("list", ui.Box { w: .Fixed(mr.2), h: .Fixed(mr.3), style: panel }) { mut v =>
-                for k in 0..std.num.min<u64>(opts.len(), 14) {
+                for k in 0..std.num.min<u64>(opts.len(), menu_cap(s.menu)) {
+                    if opts[k].0 == "-" {
+                        v.row("o$k", ui.Box { w: .Fill, h: .Fixed(9.0), align: .Center }) { mut v =>
+                            v.rect("l", ui.Box { w: .Fill, h: .Fixed(1.0), style: sep })
+                        }
+                        continue
+                    }
                     put(mut v, "o$k", opts[k].0, .Fill, .Fixed(24.0), item, t, .Start)
                     v.on_click(sheet.input.Msg.Tool { op: opts[k].1.clone(), arg: opts[k].2.clone() })
                 }
             }
         } else {
-            // Colour swatches, 4 by 4; the first is "none / automatic".
-            let pal_c = sheet.input.palette()
-            v.col("sw", ui.Box { w: .Fixed(mr.2), h: .Fixed(mr.3), gap: 2.0, style: panel }) { mut v =>
-                for row in 0..4u64 {
-                    v.row_ix(row, ui.Box { w: .Hug, gap: 2.0 }) { mut v =>
-                        for k in row * 4..row * 4 + 4 {
-                            let c = pal_c[k].clone()
-                            let sw = if c.is_empty() {
-                                v.style(ui.Style { bg: .Some(rgb(255, 255, 255)), border_w: 1.0, border: .Some(rgb(200, 40, 40)), radius: 3.0 })
-                            } else {
-                                v.style(ui.Style { bg: .Some(hex_color(c, (0, 0, 0), 0.0)), border_w: 1.0, border: .Some(rgb(210, 212, 216)), radius: 3.0 })
-                            }
-                            v.rect("k$k", ui.Box { w: .Fixed(28.0), h: .Fixed(28.0), style: sw })
-                            v.on_click(sheet.input.Msg.Tool { op: s.menu.clone(), arg: c })
-                        }
+            swatches(mut v, "sw", s.menu, "", mr.2, mr.3, panel, 4)
+        }
+    }
+}
+
+/// A grid of colour swatches that send `op` with the colour; the first is
+/// "none / automatic"; `chosen` gets a thicker ring.
+priv fn swatches(mut v: ui.View<sheet.input.Msg>, key: str, op: str, chosen: str, w: f32, h: f32, panel: ui.StyleId, per_row: u64) {
+    let pal_c = sheet.input.palette()
+    let rows = (pal_c.len() + per_row - 1) / per_row
+    v.col(key, ui.Box { w: .Fixed(w), h: .Fixed(h), gap: 2.0, style: panel }) { mut v =>
+        for row in 0..rows {
+            v.row_ix(row, ui.Box { w: .Hug, gap: 2.0 }) { mut v =>
+                for k in row * per_row..std.num.min<u64>(row * per_row + per_row, pal_c.len()) {
+                    let c = pal_c[k].clone()
+                    let ring = if c == chosen { 3.0 } else { 1.0 }
+                    let sw = if c.is_empty() {
+                        v.style(ui.Style { bg: .Some(rgb(255, 255, 255)), border_w: ring, border: .Some(rgb(200, 40, 40)), radius: 3.0 })
+                    } else {
+                        v.style(ui.Style { bg: .Some(hex_color(c, (0, 0, 0), 0.0)), border_w: ring, border: .Some(if c == chosen { rgb(37, 99, 235) } else { rgb(210, 212, 216) }), radius: 3.0 })
                     }
+                    v.rect("k$k", ui.Box { w: .Fixed(28.0), h: .Fixed(28.0), style: sw })
+                    v.on_click(sheet.input.Msg.Tool { op: op.clone(), arg: c })
                 }
             }
         }
@@ -530,16 +585,171 @@ priv fn put(mut v: ui.View<sheet.input.Msg>, key: str, text: str, w: ui.Sizing, 
     }
 }
 
-/// (label, op, arg) of the filter or list menu.
-priv fn menu_items(s: sheet.input.State) -> Vec<(str, str, str)> {
-    let out: Vec<(str, str, str)> = []
-    if s.menu == "filter" {
-        out.push(("(Show all)", "filter", sheet.input.FILTER_ALL))
-        for t in s.sheet.filter_values(s.menu_col) { out.push((if t.is_empty() { "(Blanks)" } else { t.clone() }, "filter", t.clone())) }
-    } else {
-        for t in s.sheet.list_at(s.cur.row, s.cur.col) ?? [] { out.push((t.clone(), "pick", t.clone())) }
+pub const DLG_W: f32 = 600.0
+pub const DLG_H: f32 = 372.0
+
+/// The open dialog's rectangle in grid coordinates.
+priv fn dlg_box(s: sheet.input.State, grid_w: f32, grid_h: f32) -> Option<(f32, f32, f32, f32)> {
+    if s.dlg.is_empty() { return .None }
+    .Some((std.f32.max(8.0, (grid_w - DLG_W) / 2.0), std.f32.max(8.0, (grid_h - DLG_H) / 2.0 - 20.0), DLG_W, DLG_H))
+}
+
+/// The Format Cells dialog: tabs, the tab's choices, a preview, OK and Cancel.
+priv fn format_dialog(mut v: ui.View<sheet.input.Msg>, s: sheet.input.State, pal: sheet.view.Pal, dr: (f32, f32, f32, f32)) {
+    let panel = v.style(ui.Style { bg: .Some(rgb(255, 255, 255)), border_w: 1.0, border: .Some(rgb(196, 200, 208)), radius: 10.0, pad: ui.Insets.xy(16.0, 12.0), shadow_blur: 24.0, shadow_dy: 6.0, shadow_alpha: 0.25 })
+    let t = v.style(ui.Style { color: .Some(pal.ink), font: ui.Font { size_pt: 12.0 } })
+    let tm = v.style(ui.Style { color: .Some(pal.muted), font: ui.Font { size_pt: 12.0 } })
+    let title = v.style(ui.Style { color: .Some(pal.ink), font: ui.Font { size_pt: 15.0, face: ui.FACE_BOLD, explicit_face: true } })
+    let btn = v.style(ui.Style { bg: .Some(rgb(255, 255, 255)), border_w: 1.0, border: .Some(rgb(218, 220, 224)), radius: 5.0, hover_bg: .Some(rgb(236, 240, 247)) })
+    let btn_on = v.style(ui.Style { bg: .Some(rgb(219, 230, 254)), border_w: 1.0, border: .Some(pal.accent), radius: 5.0 })
+    let ok = v.style(ui.Style { bg: .Some(pal.accent), radius: 5.0 })
+    let t_ok = v.style(ui.Style { color: .Some(rgb(255, 255, 255)), font: ui.Font { size_pt: 12.0, face: ui.FACE_BOLD, explicit_face: true } })
+    let well = v.style(ui.Style { bg: .Some(rgb(247, 248, 250)), border_w: 1.0, border: .Some(rgb(228, 231, 236)), radius: 6.0, pad: ui.Insets.xy(10.0, 8.0) })
+    let d = s.draft
+    v.col("dlg", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: dr.0, top: dr.1, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
+        v.col("panel", ui.Box { w: .Fixed(dr.2), h: .Fixed(dr.3), gap: 10.0, style: panel }) { mut v =>
+            put(mut v, "title", "Format cells", .Fill, .Fixed(22.0), ui.StyleId.none(), title, .Start)
+            v.row("tabs", ui.Box { w: .Fill, h: .Fixed(28.0), gap: 4.0 }) { mut v =>
+                for dt in [("number", "Number"), ("alignment", "Alignment"), ("font", "Font"), ("border", "Border"), ("fill", "Fill")] {
+                    put(mut v, "t_${dt.0}", dt.1, .Fixed(92.0), .Fixed(26.0), if s.dlg_tab == dt.0 { btn_on } else { btn }, t, .Center)
+                    v.on_click(sheet.input.Msg.Tool { op: "dlg_tab", arg: dt.0.clone() })
+                }
+            }
+            v.row("body", ui.Box { w: .Fill, h: .Fixed(236.0), gap: 12.0 }) { mut v =>
+                v.col("choices", ui.Box { w: .Fixed(DLG_W - 32.0 - 196.0), h: .Fill, gap: 6.0, style: well }) { mut v =>
+                    dialog_tab(mut v, s, t, tm, btn, btn_on)
+                }
+                v.col("prev", ui.Box { w: .Fixed(184.0), h: .Fill, gap: 8.0, style: well }) { mut v =>
+                    put(mut v, "pl", "Preview", .Fill, .Fixed(18.0), ui.StyleId.none(), tm, .Start)
+                    preview(mut v, s, pal)
+                    put(mut v, "pf", short(format_name(d.fmt), 22), .Fill, .Fixed(18.0), ui.StyleId.none(), tm, .Start)
+                    let bl = if s.draft_border.is_empty() { "Borders unchanged" } else { "Borders: ${border_label(s.draft_border)}" }
+                    put(mut v, "pb", bl, .Fill, .Fixed(18.0), ui.StyleId.none(), tm, .Start)
+                }
+            }
+            v.row("foot", ui.Box { w: .Fill, h: .Fixed(30.0), gap: 8.0, justify: .End }) { mut v =>
+                put(mut v, "cancel", "Cancel", .Fixed(84.0), .Fixed(28.0), btn, t, .Center)
+                v.on_click(sheet.input.Msg.Tool { op: "dlg_cancel", arg: "" })
+                put(mut v, "ok", "OK", .Fixed(84.0), .Fixed(28.0), ok, t_ok, .Center)
+                v.on_click(sheet.input.Msg.Tool { op: "dlg_ok", arg: "" })
+            }
+        }
     }
-    out
+}
+
+priv fn border_label(code: str) -> str {
+    for b in sheet.input.border_presets() {
+        if b.1 == code { return b.0.clone() }
+    }
+    code.clone()
+}
+
+/// The choices on the dialog's current tab.
+priv fn dialog_tab(mut v: ui.View<sheet.input.Msg>, s: sheet.input.State, t: ui.StyleId, tm: ui.StyleId, btn: ui.StyleId, btn_on: ui.StyleId) {
+    let d = s.draft
+    let plain = v.style(ui.Style { pad: ui.Insets.xy(0.0, 0.0) })
+    if s.dlg_tab == "number" {
+        let fs = sheet.input.formats()
+        let half = (fs.len() + 1) / 2
+        v.row("cols", ui.Box { w: .Fill, h: .Fill, gap: 6.0 }) { mut v =>
+            for side in 0..2u64 {
+                v.col_ix(side, ui.Box { w: .Fill, h: .Fill, gap: 2.0 }) { mut v =>
+                    for k in side * half..std.num.min<u64>(side * half + half, fs.len()) {
+                        put(mut v, "f$k", short(fs[k].0, 21), .Fill, .Fixed(22.0), if d.fmt == fs[k].1 { btn_on } else { btn }, t, .Start)
+                        v.on_click(sheet.input.Msg.Tool { op: "d_fmt", arg: fs[k].1.clone() })
+                    }
+                }
+            }
+        }
+        return
+    }
+    if s.dlg_tab == "alignment" {
+        put(mut v, "hl", "Horizontal", .Fill, .Fixed(18.0), plain, tm, .Start)
+        v.row("h", ui.Box { w: .Fill, h: .Fixed(28.0), gap: 4.0 }) { mut v =>
+            for a in [("", "General"), ("left", "Left"), ("center", "Centre"), ("right", "Right")] {
+                put(mut v, "h_${a.1}", a.1, .Fixed(80.0), .Fixed(26.0), if d.h == a.0 { btn_on } else { btn }, t, .Center)
+                v.on_click(sheet.input.Msg.Tool { op: "d_h", arg: a.0.clone() })
+            }
+        }
+        put(mut v, "vl", "Vertical", .Fill, .Fixed(18.0), plain, tm, .Start)
+        v.row("v", ui.Box { w: .Fill, h: .Fixed(28.0), gap: 4.0 }) { mut v =>
+            for a in [("top", "Top"), ("center", "Middle"), ("", "Bottom")] {
+                let on = d.v == a.0 || (a.0.is_empty() && d.v == "bottom")
+                put(mut v, "v_${a.1}", a.1, .Fixed(80.0), .Fixed(26.0), if on { btn_on } else { btn }, t, .Center)
+                v.on_click(sheet.input.Msg.Tool { op: "d_v", arg: a.0.clone() })
+            }
+        }
+        put(mut v, "ol", "Text control", .Fill, .Fixed(18.0), plain, tm, .Start)
+        put(mut v, "wrap", if d.wrap { "☑ Wrap text" } else { "☐ Wrap text" }, .Fixed(120.0), .Fixed(26.0), if d.wrap { btn_on } else { btn }, t, .Center)
+        v.on_click(sheet.input.Msg.Tool { op: "d_wrap", arg: "" })
+        return
+    }
+    if s.dlg_tab == "font" {
+        put(mut v, "sl", "Style", .Fill, .Fixed(18.0), plain, tm, .Start)
+        v.row("st", ui.Box { w: .Fill, h: .Fixed(28.0), gap: 4.0 }) { mut v =>
+            for a in [("d_bold", "Bold", d.bold), ("d_italic", "Italic", d.italic), ("d_underline", "Underline", d.underline), ("d_strike", "Strike", d.strike)] {
+                put(mut v, a.0, a.1, .Fixed(80.0), .Fixed(26.0), if a.2 { btn_on } else { btn }, t, .Center)
+                v.on_click(sheet.input.Msg.Tool { op: a.0.clone(), arg: "" })
+            }
+        }
+        put(mut v, "zl", "Size", .Fill, .Fixed(18.0), plain, tm, .Start)
+        let zs = sheet.input.font_sizes()
+        for row in 0..2u64 {
+            v.row_ix(row, ui.Box { w: .Fill, h: .Fixed(26.0), gap: 3.0 }) { mut v =>
+                for k in row * 6..row * 6 + 6 {
+                    let on = sheet.formula.num_raw(d.size) == zs[k]
+                    put(mut v, "z$k", zs[k], .Fixed(42.0), .Fixed(24.0), if on { btn_on } else { btn }, t, .Center)
+                    v.on_click(sheet.input.Msg.Tool { op: "d_size", arg: zs[k].clone() })
+                }
+            }
+        }
+        put(mut v, "cl", "Colour", .Fill, .Fixed(18.0), plain, tm, .Start)
+        swatches(mut v, "sw", "d_color", d.color, 8.0 * 30.0, 2.0 * 30.0, plain, 8)
+        return
+    }
+    if s.dlg_tab == "border" {
+        put(mut v, "bl", "Apply to the selection", .Fill, .Fixed(18.0), plain, tm, .Start)
+        let bs = sheet.input.border_presets()
+        for row in 0..4u64 {
+            v.row_ix(row, ui.Box { w: .Fill, h: .Fixed(28.0), gap: 4.0 }) { mut v =>
+                for k in row * 2..std.num.min<u64>(row * 2 + 2, bs.len()) {
+                    put(mut v, "b$k", bs[k].0, .Fixed(150.0), .Fixed(26.0), if s.draft_border == bs[k].1 { btn_on } else { btn }, t, .Center)
+                    v.on_click(sheet.input.Msg.Tool { op: "d_border", arg: bs[k].1.clone() })
+                }
+            }
+        }
+        return
+    }
+    put(mut v, "fl", "Background colour", .Fill, .Fixed(18.0), plain, tm, .Start)
+    swatches(mut v, "sw", "d_fill", d.fill, 8.0 * 30.0, 2.0 * 30.0, plain, 8)
+}
+
+/// The active cell drawn with the dialog's pending choices.
+priv fn preview(mut v: ui.View<sheet.input.Msg>, s: sheet.input.State, pal: sheet.view.Pal) {
+    let d = s.draft
+    let val = s.sheet.engine.peek(s.sheet.base() + s.cur.row, s.cur.col)
+    let sample: sheet.formula.Value = if val is .Empty { .Num(1234.5) } else { val }
+    let shown = sheet.formula.format_value(sample, d.fmt)
+    let is_num = sample is .Num(_)
+    let fill = if d.fill.is_empty() { "FFFFFFFF" } else { d.fill.clone() }
+    let edge = if s.draft_border.is_empty() || s.draft_border == "none" { 1.0 } else if s.draft_border.ends_with("thick") { 3.0 } else if s.draft_border.ends_with("double") { 2.0 } else { 1.0 }
+    let ring = if s.draft_border.is_empty() || s.draft_border == "none" { rgb(214, 218, 224) } else { rgb(32, 33, 36) }
+    let box = v.style(ui.Style { bg: .Some(hex_color(fill, (0, 0, 0), 0.0)), border_w: edge, border: .Some(ring), pad: ui.Insets.xy(6.0, 4.0), clip_children: true })
+    let ink = if !shown.color.is_empty() { hex_color(shown.color, (0, 0, 0), 0.0) } else if !d.color.is_empty() { hex_color(d.color, (0, 0, 0), 0.0) } else { pal.ink }
+    let face = if d.bold && d.italic { FACE_BOLD_ITALIC } else if d.italic { FACE_ITALIC } else if d.bold { ui.FACE_BOLD } else { ui.FACE_REGULAR }
+    let font = ui.Font { size_pt: sheet.model.ui_size(d.size), face, explicit_face: face != ui.FACE_REGULAR }
+    let t_st = v.style(ui.Style { color: .Some(ink), font })
+    let justify: ui.Justify = if d.h == "center" { .Center } else if d.h == "right" { .End } else if d.h == "left" { .Start } else if is_num { .End } else { .Start }
+    let align: ui.Align = if d.v == "top" { .Start } else if d.v == "center" { .Center } else { .End }
+    v.row("cell", ui.Box { w: .Fill, h: .Fixed(72.0), align, justify, style: box }) { mut v =>
+        v.text("t", shown.text, t_st)
+    }
+    let notes = ""
+    if d.underline { notes.push("underlined ") }
+    if d.strike { notes.push("struck ") }
+    if d.wrap { notes.push("wrapped") }
+    let tm = v.style(ui.Style { color: .Some(pal.muted), font: ui.Font { size_pt: 11.0 } })
+    if !notes.is_empty() { put(mut v, "nt", notes, .Fill, .Fixed(16.0), ui.StyleId.none(), tm, .Start) }
 }
 
 /// The find and replace bar under the formula bar.

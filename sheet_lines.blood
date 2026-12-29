@@ -1,0 +1,301 @@
+/// Inserting and deleting whole rows and columns: cells move, formulas on every
+/// sheet follow (deleted references become #REF!), and the sheet's merges,
+/// sizes, filter, conditional formats, list validations, defined names and the
+/// file's own range attributes move with them.
+namespace sheet.model
+
+/// A range after inserting or deleting n lines at `at` (rows when `rows`);
+/// None when all of it was deleted.
+priv fn moved_range(r: sheet.model.Range, rows: bool, at: u64, n: u64, del: bool) -> Option<sheet.model.Range> {
+    if rows {
+        let sp = sheet.formula.moved_span(r.top, r.bottom, at, n, del) ?? return .None
+        .Some(Range { top: sp.0, left: r.left, bottom: sp.1, right: r.right })
+    } else {
+        let sp = sheet.formula.moved_span(r.left, r.right, at, n, del) ?? return .None
+        .Some(Range { top: r.top, left: sp.0, bottom: r.bottom, right: sp.1 })
+    }
+}
+
+priv fn moved_ranges(rs: Vec<sheet.model.Range>, rows: bool, at: u64, n: u64, del: bool) -> Vec<sheet.model.Range> {
+    let out: Vec<sheet.model.Range> = []
+    for r in rs {
+        if moved_range(r, rows, at, n, del) is .Some(m) { out.push(m) }
+    }
+    out
+}
+
+/// A map keyed by row or column index, moved.
+priv fn moved_keys<T>(mut m: Map<u64, T>, at: u64, n: u64, del: bool) -> Map<u64, T> {
+    let out: Map<u64, T> = Map.new()
+    let ks: Vec<u64> = []
+    for k in m.keys_view() { ks.push(k) }
+    for k in ks {
+        let .Some(v) = m.remove(k) else { continue }
+        if sheet.formula.moved_index(k, at, n, del) is .Some(j) { out.insert(j, move v) }
+    }
+    out
+}
+
+/// A formula without its "=" (as stored in files and rules), adjusted.
+priv fn adjust_bare(text: str, home: u64, k: u64, name: str, rows: bool, at: u64, n: u64, del: bool) -> str {
+    if text.is_empty() { return "" }
+    let out = sheet.formula.adjust_refs("=$text", home, k, name, sheet.formula.LineShift { rows, at, n, del })
+    out[1..].clone()
+}
+
+/// Inserts n empty rows (or columns) before line `at` of the active sheet.
+pub fn Sheet.insert_lines(mut s: sheet.model.Sheet, rows: bool, at: u64, n: u64) {
+    s.move_lines(rows, at, n, false)
+}
+
+/// Deletes n rows (or columns) starting at line `at` of the active sheet.
+pub fn Sheet.delete_lines(mut s: sheet.model.Sheet, rows: bool, at: u64, n: u64) {
+    s.move_lines(rows, at, n, true)
+}
+
+priv fn Sheet.move_lines(mut s: sheet.model.Sheet, rows: bool, at: u64, n: u64, del: bool) {
+    if n == 0 { return }
+    let k = s.active
+    let name = s.tabs[k].name.clone()
+    let base = k * sheet.formula.STRIDE
+    let top = base + sheet.formula.STRIDE
+    // Cells: every formula is rewritten; cells of this sheet move.
+    let cells: Vec<(sheet.model.Addr, str)> = []
+    for a in s.engine.book.cells.keys_view() { cells.push((a, s.engine.raw(a.row, a.col))) }
+    let now = s.engine.cache.now
+    s.engine.clear()
+    s.engine.cache.now = now
+    for c in cells {
+        let a = c.0
+        let home = a.row / sheet.formula.STRIDE
+        let text = if c.1.starts_with("=") { sheet.formula.adjust_refs(c.1, home, k, name, sheet.formula.LineShift { rows, at, n, del }) } else { c.1.clone() }
+        let dest = if a.row >= base && a.row < top { moved_addr(a, base, rows, at, n, del) } else { Option<sheet.model.Addr>.Some(a) }
+        if dest is .Some(d) { s.engine.load(d.row, d.col, text, .None) }
+    }
+    // Defined names.
+    let names: Vec<(str, str)> = []
+    for d in s.engine.ctx.names { names.push((d.0.clone(), adjust_bare(d.1, sheet.formula.STRIDE, k, name, rows, at, n, del))) }
+    s.engine.ctx.names = names
+    s.engine.recalc_all()
+    // Styles and other per-cell extras of this sheet move; kept formula XML is dropped.
+    let moved: Map<sheet.model.Addr, sheet.xlsx.CellExtra> = Map.new()
+    let keys: Vec<sheet.model.Addr> = []
+    for a in s.doc.extra.keys_view() { keys.push(a) }
+    for a in keys {
+        let .Some(x) = s.doc.extra.remove(a) else { continue }
+        if a.row >= base && a.row < top {
+            let .Some(d) = moved_addr(a, base, rows, at, n, del) else { continue }
+            x.f_xml = ""
+            x.f_si = ""
+            x.f_master = false
+            moved.insert(d, move x)
+        } else {
+            moved.insert(a, move x)
+        }
+    }
+    s.doc.extra = moved
+    // The sheet's layout.
+    let t = s.tabs[k].clone()
+    if rows {
+        t.heights = moved_keys(mut t.heights, at, n, del)
+        t.hidden_rows = moved_keys(mut t.hidden_rows, at, n, del)
+        t.row_styles = moved_keys(mut t.row_styles, at, n, del)
+        t.auto_heights = moved_keys(mut t.auto_heights, at, n, del)
+        t.rows_dirty = true
+    } else {
+        t.widths = moved_keys(mut t.widths, at, n, del)
+        t.hidden = moved_keys(mut t.hidden, at, n, del)
+        t.col_styles = moved_keys(mut t.col_styles, at, n, del)
+        t.cols_dirty = true
+    }
+    let ms: Vec<sheet.model.Range> = []
+    for m in moved_ranges(t.merges, rows, at, n, del) {
+        if m.top != m.bottom || m.left != m.right { ms.push(m) }
+    }
+    t.merges = ms
+    t.merges_dirty = true
+    if t.filter is .Some(f) { t.filter = moved_range(f, rows, at, n, del) }
+    let cf: Vec<sheet.model.CfRule> = []
+    for r in t.cf {
+        let rs = moved_ranges(r.ranges, rows, at, n, del)
+        if rs.is_empty() { continue }
+        cf.push(CfRule { ranges: rs, op: r.op.clone(), f1: adjust_bare(r.f1, k, k, name, rows, at, n, del), f2: adjust_bare(r.f2, k, k, name, rows, at, n, del), dxf: r.dxf })
+    }
+    t.cf = cf
+    let lists: Vec<sheet.model.ListRule> = []
+    for r in t.lists {
+        let rs = moved_ranges(r.ranges, rows, at, n, del)
+        if rs.is_empty() { continue }
+        lists.push(ListRule { ranges: rs, source: adjust_bare(r.source, k, k, name, rows, at, n, del) })
+    }
+    t.lists = lists
+    s.tabs[k] = t
+    // Other sheets' rules may point here too.
+    for j in 0..s.tabs.len() {
+        if j == k { continue }
+        for i in 0..s.tabs[j].lists.len() {
+            s.tabs[j].lists[i].source = adjust_bare(s.tabs[j].lists[i].source, j, k, name, rows, at, n, del)
+        }
+    }
+    // The file's own parts: row attributes, range attributes and rule formulas.
+    if s.doc.loaded {
+        for j in 0..s.doc.sheets.len() {
+            if j == k {
+                if rows { s.doc.sheets[k].rows = moved_keys(mut s.doc.sheets[k].rows, at, n, del) }
+                s.doc.sheets[k].xml = shift_sheet_xml(s.doc.sheets[k].xml, k, name, rows, at, n, del)
+            } else {
+                s.doc.sheets[j].xml = shift_rule_formulas(s.doc.sheets[j].xml, j, k, name, rows, at, n, del)
+            }
+        }
+        for p in 0..s.doc.parts.len() {
+            if s.doc.parts[p].name == s.doc.workbook_path {
+                let wb = std.text.from_utf8_lossy(s.doc.parts[p].data.view_of())
+                s.doc.parts[p].data = std.bytes.of_str(shift_defined_names(wb, k, name, rows, at, n, del))
+            }
+        }
+    }
+    s.dirty = true
+}
+
+priv fn moved_addr(a: sheet.model.Addr, base: u64, rows: bool, at: u64, n: u64, del: bool) -> Option<sheet.model.Addr> {
+    if rows {
+        let r = sheet.formula.moved_index(a.row - base, at, n, del) ?? return .None
+        .Some(Addr { row: base + r, col: a.col })
+    } else {
+        let c = sheet.formula.moved_index(a.col, at, n, del) ?? return .None
+        .Some(Addr { row: a.row, col: c })
+    }
+}
+
+/// A space-separated list of ranges, moved ("" when all were deleted).
+priv fn moved_sqref(sq: str, rows: bool, at: u64, n: u64, del: bool) -> str {
+    let out = ""
+    for part in sq.split(" ") {
+        if part.is_empty() { continue }
+        let .Some(r) = sheet.xlsx.range_pos(part) else {
+            // Not a plain range: keep it.
+            if !out.is_empty() { out.push(" ") }
+            out.push(part)
+            continue
+        }
+        let .Some(m) = moved_range(r, rows, at, n, del) else { continue }
+        if !out.is_empty() { out.push(" ") }
+        out.push(m.name())
+    }
+    out
+}
+
+/// The worksheet XML (outside `<sheetData>`) with ref and sqref attributes,
+/// `<xm:sqref>` lists and rule formulas moved. Elements whose whole range was
+/// deleted are removed.
+priv fn shift_sheet_xml(xml: str, k: u64, name: str, rows: bool, at: u64, n: u64, del: bool) -> str {
+    let a = pos_of(xml, "<sheetData") ?? 0
+    let b = match pos_of(xml, "</sheetData>") {
+        .Some(e) => e + 12
+        .None => match pos_of(xml, "<sheetData/>") { .Some(e) => e + 12, .None => a }
+    }
+    let head = shift_attrs(xml[0..a].clone(), rows, at, n, del)
+    let tail = shift_attrs(xml[b..].clone(), rows, at, n, del)
+    tail = shift_rule_formulas(tail, k, k, name, rows, at, n, del)
+    "$head${xml[a..b]}$tail"
+}
+
+priv fn shift_attrs(xml: str, rows: bool, at: u64, n: u64, del: bool) -> str {
+    let out = xml.clone()
+    for key in [" ref=\"", " sqref=\""] {
+        let pos: u64 = 0
+        loop {
+            let rest = out[pos..].clone()
+            let .Some(f) = pos_of(rest, key) else { break }
+            let vs = pos + f + key.len()
+            let .Some(ve) = pos_of(out[vs..].clone(), "\"") else { break }
+            let old = out[vs..vs + ve].clone()
+            let new = moved_sqref(sheet.xlsx.unescape(old), rows, at, n, del)
+            if new.is_empty() && del {
+                let (es, ee) = element_around(out, vs)
+                out = "${out[0..es]}${out[ee..]}"
+                pos = es
+            } else {
+                out = "${out[0..vs]}${sheet.xlsx.escape(new)}${out[vs + ve..]}"
+                pos = vs + new.len()
+            }
+        }
+    }
+    // Lists in x14 extensions: <xm:sqref>A1:B2</xm:sqref>.
+    let pos: u64 = 0
+    loop {
+        let rest = out[pos..].clone()
+        let .Some(f) = pos_of(rest, "<xm:sqref>") else { break }
+        let vs = pos + f + 10
+        let .Some(ve) = pos_of(out[vs..].clone(), "</xm:sqref>") else { break }
+        let new = moved_sqref(out[vs..vs + ve].clone(), rows, at, n, del)
+        out = "${out[0..vs]}$new${out[vs + ve..]}"
+        pos = vs + new.len()
+    }
+    out
+}
+
+/// The element (start, end) holding byte position p: from its `<` to the end
+/// of its `/>` or its closing tag.
+priv fn element_around(xml: str, p: u64) -> (u64, u64) {
+    let s = (try std.text.rfind(xml[0..p].clone(), "<")).ok() ?? 0
+    let name_end = s + 1 + (pos_of(xml[s + 1..].clone(), " ") ?? 0)
+    let tag = xml[s + 1..name_end].clone()
+    let gt = p + (pos_of(xml[p..].clone(), ">") ?? 0)
+    if gt > 0 && xml.byte(gt - 1) == '/' { return (s, gt + 1) }
+    let close = "</$tag>"
+    match pos_of(xml[gt..].clone(), close) {
+        .Some(c) => (s, gt + c + close.len())
+        .None => (s, gt + 1)
+    }
+}
+
+/// Rule formulas (`<formula>`, `<formula1>`, `<formula2>`, `<xm:f>`) in a
+/// worksheet on sheet `home`, adjusted for a change on sheet k.
+priv fn shift_rule_formulas(xml: str, home: u64, k: u64, name: str, rows: bool, at: u64, n: u64, del: bool) -> str {
+    let out = xml.clone()
+    for tag in ["formula", "formula1", "formula2", "xm:f"] {
+        let open = "<$tag>"
+        let close = "</$tag>"
+        let pos: u64 = 0
+        loop {
+            let rest = out[pos..].clone()
+            let .Some(f) = pos_of(rest, open) else { break }
+            let vs = pos + f + open.len()
+            let .Some(ve) = pos_of(out[vs..].clone(), close) else { break }
+            let old = sheet.xlsx.unescape(out[vs..vs + ve].clone())
+            let new = sheet.xlsx.escape_text(adjust_bare(old, home, k, name, rows, at, n, del))
+            out = "${out[0..vs]}$new${out[vs + ve..]}"
+            pos = vs + new.len()
+        }
+    }
+    out
+}
+
+/// The workbook part with each `<definedName>` formula adjusted.
+priv fn shift_defined_names(xml: str, k: u64, name: str, rows: bool, at: u64, n: u64, del: bool) -> str {
+    let out = xml.clone()
+    let pos: u64 = 0
+    loop {
+        let rest = out[pos..].clone()
+        let .Some(f) = pos_of(rest, "<definedName ") else { break }
+        let .Some(gt) = pos_of(out[pos + f..].clone(), ">") else { break }
+        let vs = pos + f + gt + 1
+        if out.byte(vs - 2) == '/' {
+            pos = vs
+            continue
+        }
+        let .Some(ve) = pos_of(out[vs..].clone(), "</definedName>") else { break }
+        let old = sheet.xlsx.unescape(out[vs..vs + ve].clone())
+        let new = sheet.xlsx.escape_text(adjust_bare(old, sheet.formula.STRIDE, k, name, rows, at, n, del))
+        out = "${out[0..vs]}$new${out[vs + ve..]}"
+        pos = vs + new.len()
+    }
+    out
+}
+
+/// Where pat first occurs in t, or None.
+priv fn pos_of(t: str, pat: str) -> Option<u64> {
+    let i = t.find(pat) ?? return Option<u64>.None
+    Option<u64>.Some(i)
+}

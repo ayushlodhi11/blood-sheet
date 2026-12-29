@@ -1,4 +1,4 @@
-# Fidelity scorecard: stage 5 (sheets, undo, find, sort and filter, conditional formats, lists, functions, app)
+# Fidelity scorecard: stage 6 (tool tabs, context menus, Format Cells, insert and delete rows and columns)
 
 Made with `BLOOD_SHEET_ENGINE="$PWD/sheet --headless" python3 -I scripts/real_xlsx_check.py <folder> --phase all`
 (definitions in [SPEC.md](./SPEC.md)) and the openpyxl style check
@@ -12,7 +12,7 @@ Made with `BLOOD_SHEET_ENGINE="$PWD/sheet --headless" python3 -I scripts/real_xl
 | formats.xlsx | 100.0% (24/24) | 100.0% (1/1) | 100.0% (2/2) | written | 100.0% | 100.0% | 100.0% | equal | none |
 | functions.xlsx | 100.0% (35/35) | 100.0% (20/20) | 100.0% (3/3), 21 dependents UNPROVEN* | written | 100.0% | 100.0% | n/a | equal | none |
 | layout.xlsx | 100.0% (34/34) | 100.0% (9/9) | 100.0% (6/6) | written | 100.0% | 100.0% | 100.0% | equal | none |
-| sheets.xlsx (new) | 100.0% (58/58) | 100.0% (5/5) | 100.0% (6/6) | written | 100.0% | 100.0% | 100.0% | equal | none |
+| sheets.xlsx | 100.0% (58/58) | 100.0% (5/5) | 100.0% (6/6) | written | 100.0% | 100.0% | 100.0% | equal | none |
 | styles.xlsx | 100.0% (71/71) | 100.0% (1/1) | 100.0% (6/6) | written | 100.0% | 100.0% | 100.0% | equal | none |
 | types_inline.xlsx | 100.0% (12/12) | n/a | n/a | written | 100.0% | n/a | 100.0% | equal | none |
 | types_shared.xlsx | 100.0% (12/12) | n/a | n/a | written | 100.0% | n/a | 100.0% | equal | none |
@@ -41,7 +41,24 @@ The new functions are checked by `formula_more_tests.blood` against documented e
 - openpyxl style check: 1,558 of 1,558 cell styles equal (100%); layout equal in 5 of 5; edits 5 of 5
 - none of these files contains formulas, so FORMULA and EDIT are n/a for them
 
-## Stage 5 checks (`blood test`, 65 tests)
+## Stage 6 checks (`blood test`, 72 tests)
+
+| SPEC | What | How it is checked | Result |
+|---|---|---|---|
+| S6-1 | five tool tabs; every earlier toolbar command still on a tab | `ui_tests.blood` lists the ops of all tabs; `docs/stage6.png` | pass |
+| S6-2 | Home: undo, redo, cut, copy, paste, paste values, B I U S, size, fill, colour, borders, alignment, wrap, merge, number format, Format Cells, clear | `ui_tests.blood` drives the same `tool` ops the buttons send | pass |
+| S6-3 | insert and delete rows and columns; formulas on every sheet follow, `#REF!` for deleted cells; merges, widths, filter, conditional formats, lists and defined names move; one undo step; round-trip | `ui_tests.blood`, `formula_tests.blood` (reference rules), `xlsx_tests.blood` (`sheets.xlsx`: insert 2 rows, delete a column, save, reopen, check formulas, rules, widths, autofilter, defined name) | pass |
+| S6-4 | AutoSum (Sum, Average, Count, Max, Min), insert function, show formulas, recalculate | `ui_tests.blood` | pass |
+| S6-5 | Data tab: sort, filter, find, replace | stage 5 tests through the same ops | pass |
+| S6-6 | View tab: freeze panes, top row, first column, unfreeze, gridlines | `ui_tests.blood` | pass |
+| S6-7 | header clicks select a column, a row or the used range; shift extends | `ui_tests.blood` | pass |
+| S6-8 | right-click menus on cells, row headers, column headers, sheet tabs; Escape closes | `ui_tests.blood` (Context and TabContext messages); menu checked in a screenshot | pass |
+| S6-9 | Format Cells: five tabs, preview, OK applies only changes as one undo step, Cancel and Escape change nothing | `ui_tests.blood`; `docs/stage6.png` | pass |
+| S6-10 | paste values | `ui_tests.blood` | pass |
+| S6-11 | macOS menu bar | the shell's Edit menu sends Undo, Redo, Cut, Copy, Paste and Select All as key chords, which the app handles (Cmd+A added) | partial: custom menus BLOCKED (see below) |
+| S6-12 | no regressions | all 72 tests; harness and style check at 100% on public and private | pass |
+
+## Stage 5 checks
 
 | SPEC | What | How it is checked | Result |
 |---|---|---|---|
@@ -60,15 +77,16 @@ The new functions are checked by `formula_more_tests.blood` against documented e
 
 ## Size and speed
 
-Measured on the Mac Studio (Apple silicon) with `/usr/bin/time -l`, release build of Blood 0.0.26.
+Sizes are for the stage 6 build; times and memory were measured at stage 5 on the Mac Studio
+(Apple silicon) with `/usr/bin/time -l`, release build of Blood 0.0.26.
 The 100k-cell file is 10,000 rows by 10 columns: 9 numbers and one `=SUM(A1:I1)` per row
 (10,000 formulas), saved by openpyxl without cached values, so opening computes every formula.
 
 | What | Value |
 |---|---|
-| `Blood Sheet.app` on disk | 3.0 MB |
+| `Blood Sheet.app` on disk | 3.1 MB |
 | Zip to share (`dist/Blood-Sheet-macOS.zip`) | 1.5 MB |
-| Binary (`Contents/MacOS/blood-sheet`) | 2.95 MB (2,952,016 bytes) |
+| Binary (`Contents/MacOS/blood-sheet`) | 3.07 MB (3,068,466 bytes) |
 | Startup to first frame | about 0.3 s (screenshot mode exits after 1.08 s, of which 0.8 s is a fixed wait before the capture) |
 | Startup with the 100k-cell file | about 0.5 s to first frame (1.28 s in screenshot mode) |
 | Memory (max RSS), app with an empty sheet | 136 MB |
@@ -82,18 +100,28 @@ The 100k-cell file is 10,000 rows by 10 columns: 9 numbers and one `=SUM(A1:I1)`
 
 | Module | Files | Lines |
 |---|---|---|
-| Formula engine (parse, evaluate, 301 functions, engine) | formula_parse, formula_eval, formula_more, formula_value, formula_engine | 3,739 |
+| Formula engine (parse, evaluate, 301 functions, engine) | formula_parse, formula_eval, formula_more, formula_value, formula_engine | 3,842 |
 | Number formats | number_format | 877 |
-| Workbook model, sheet operations, undo, find, sort, filter | model, sheet_ops | 1,129 |
+| Workbook model, sheet operations, undo, find, sort, filter, insert and delete lines | model, sheet_ops, sheet_lines | 1,430 |
 | xlsx read and write (zip, XML, styles, sheets) | xlsx_zip, xlsx_xml, xlsx_read, xlsx_write, xlsx_sheets, styles | 2,330 |
-| UI (input, view, app entry) | input, view, main | 1,850 |
+| UI (input, view, tool tabs, menus, dialog, app entry) | input, view, main | 2,569 |
 | Headless harness entry | headless | 213 |
-| Tests | *_tests | 1,325 |
-| Total | 27 files | 11,469 |
+| Tests | *_tests | 1,587 |
+| Total | 29 files | 12,854 |
 
 Scripts (Python and shell, harness, fixtures, icon, bundle): 1,237 lines.
 
 ## Not proven here
+
+- **Custom macOS menu bar menus (BLOCKED).** The Blood mac shell builds a fixed menu bar (app,
+  Edit, View, Window) itself. `ui.Menu` in the ui package is only a menu builder and wire codec;
+  nothing in the shell or `ui.app` installs one, so File, Format or Data menus cannot be added from
+  Blood. The Edit menu works: its items arrive as the same key chords the app handles.
+- Right-clicks and dialog clicks by a person: the menus and the dialog are tested through the
+  messages the view sends (`Context`, `TabContext`, `Tool`), and the screenshots show them drawn.
+- Inserting or deleting lines rewrites ranges in the sheet's own XML (merges, conditional formats,
+  validations, hyperlinks, autofilter, x14 `xm:sqref`) and formulas in rules and defined names; a
+  pivot table or chart that points at the moved cells is not adjusted (none are supported yet).
 
 - **Double-clicking an `.xlsx` in Finder.** The Blood UI shell has no handler for the macOS "open
   documents" event, so the bundle is an AppleScript droplet (`scripts/launcher.applescript`) that

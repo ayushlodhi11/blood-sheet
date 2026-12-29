@@ -155,6 +155,22 @@ priv fn file_demo(mut s: sheet.input.State) {
         sheet.input.update(mut s, sheet.input.Msg.Text { text: s.demo_find.clone(), w: 1180.0, h: 600.0 })
         sheet.input.update(mut s, sheet.input.Msg.Tool { op: "find_next", arg: "" })
     }
+    // BLOOD_SHEET_UI="tab[:format[:dialog tab]]" or "tab:context": show a tool tab,
+    // then the Format Cells dialog or the cell menu.
+    if !s.demo_ui.is_empty() {
+        let parts = s.demo_ui.split(":")
+        sheet.input.update(mut s, sheet.input.Msg.Tool { op: "ribbon", arg: parts[0].clone() })
+        if parts.len() > 1 && parts[1] == "format" {
+            s.ext = sheet.model.Addr { row: s.cur.row + 2, col: s.cur.col }
+            sheet.input.update(mut s, sheet.input.Msg.Tool { op: "format_cells", arg: if parts.len() > 2 { parts[2].clone() } else { "" } })
+            sheet.input.update(mut s, sheet.input.Msg.Tool { op: "d_bold", arg: "" })
+            sheet.input.update(mut s, sheet.input.Msg.Tool { op: "d_fill", arg: "FFDDEBF7" })
+            sheet.input.update(mut s, sheet.input.Msg.Tool { op: "d_border", arg: "outline:thin" })
+        } else if parts.len() > 1 && parts[1] == "context" {
+            let (x, y) = sheet.input.cell_origin(s, s.cur)
+            sheet.input.update(mut s, sheet.input.Msg.Context { x: x + 40.0, y: y + 12.0, w: 1180.0, h: 560.0 })
+        }
+    }
 }
 
 /// Demo mode: types a few rows through the same messages real keys send.
@@ -211,6 +227,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Proc
     }
     let shot = std.sys.Env.var("BLOOD_SHEET_SHOT") ?? ""
     let find = std.sys.Env.var("BLOOD_SHEET_FIND") ?? ""
+    let ui_demo = std.sys.Env.var("BLOOD_SHEET_UI") ?? ""
     let now = now_serial()
     // `sheet some.xlsx` opens the file.
     let file = ""
@@ -218,7 +235,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Proc
         let a = std.sys.Env.arg(i) ?? ""
         if std.text.lower(a).ends_with(".xlsx") { file = a }
     }
-    provide { ui.WindowHost } { run(shot, now, file, find) }
+    provide { ui.WindowHost } { run(shot, now, file, find, ui_demo) }
 }
 
 /// The local date and time as a date serial, for TODAY() and NOW().
@@ -230,12 +247,13 @@ priv fn now_serial() -> f64 needs { std.sys.Clock } {
     day.to_f64() + secs.to_f64() / 86400.0
 }
 
-priv fn run(shot: str, now: f64, file: str, find: str) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Process } {
+priv fn run(shot: str, now: f64, file: str, find: str, ui_demo: str) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Process } {
     let r = ui.app.Runner.open<ui.app.Main, sheet.input.Msg>()
     defer r.close()
     let s = sheet.input.State.new()
     s.demo_shot = shot.clone()
     s.demo_find = find.clone()
+    s.demo_ui = ui_demo.clone()
     s.sheet.engine.set_now(now)
     if !file.is_empty() { open_file(mut s, file) }
     let started = false

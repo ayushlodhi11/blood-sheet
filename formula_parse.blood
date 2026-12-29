@@ -526,3 +526,106 @@ pub fn shift_formula(text: str, dr: i64, dc: i64) -> str {
     out.push(text[last..].clone())
     out
 }
+
+/// One row or column index after inserting (or deleting) n lines at `at`;
+/// None when a deleted line held it.
+pub fn moved_index(i: u64, at: u64, n: u64, del: bool) -> Option<u64> {
+    if !del { return .Some(if i >= at { i + n } else { i }) }
+    if i < at { return .Some(i) }
+    if i < at + n { return .None }
+    .Some(i - n)
+}
+
+/// The span lo..hi after inserting or deleting n lines at `at`; None when
+/// every line of it was deleted. An insert inside the span grows it.
+pub fn moved_span(lo: u64, hi: u64, at: u64, n: u64, del: bool) -> Option<(u64, u64)> {
+    if !del {
+        let a = if lo >= at { lo + n } else { lo }
+        let b = if hi >= at { hi + n } else { hi }
+        return .Some((a, b))
+    }
+    if lo >= at && hi < at + n { return .None }
+    let a = if lo < at { lo } else if lo < at + n { at } else { lo - n }
+    let b = if hi < at { hi } else if hi < at + n { at - 1 } else { hi - n }
+    .Some((a, b))
+}
+
+priv fn moved_ref(r: sheet.formula.CellRef, rows: bool, at: u64, n: u64, del: bool) -> Option<sheet.formula.CellRef> {
+    let i = if rows { r.row } else { r.col }
+    let j = moved_index(i, at, n, del) ?? return .None
+    if rows { .Some(CellRef { row: j, col: r.col, abs_row: r.abs_row, abs_col: r.abs_col }) } else { .Some(CellRef { row: r.row, col: j, abs_row: r.abs_row, abs_col: r.abs_col }) }
+}
+
+/// n rows (or columns) inserted, or deleted, at line `at`.
+@derive(Copy)
+pub struct LineShift {
+    pub rows: bool
+    pub at: u64
+    pub n: u64
+    pub del: bool
+}
+
+/// Rewrites a formula on sheet `home` after n rows (or columns) were inserted
+/// or deleted at `at` on sheet `target` (named `target_name`). References into
+/// that sheet move, absolute or not; a reference to a deleted cell becomes
+/// #REF!, and a range loses only its deleted lines.
+pub fn adjust_refs(text: str, home: u64, target: u64, target_name: str, m: sheet.formula.LineShift) -> str {
+    if !text.starts_with("=") { return text.clone() }
+    let rows = m.rows
+    let at = m.at
+    let n = m.n
+    let del = m.del
+    let toks = lex(text, 1)
+    let out = "="
+    let last: u64 = 1
+    let low = std.text.lower(target_name)
+    let i: u64 = 0
+    while i < toks.len() {
+        let t = toks[i]
+        if t.kind != Tk.Ref {
+            i += 1
+            continue
+        }
+        let applies = if t.has_sheet { std.text.lower(t.sheet_name) == low } else { home == target }
+        let pair = i + 2 < toks.len() && toks[i + 1].kind == Tk.Colon && toks[i + 2].kind == Tk.Ref && !toks[i + 2].has_sheet
+        if !applies {
+            i += if pair { 3 } else { 1 }
+            continue
+        }
+        let a = parse_ref(t.text) ?? CellRef { row: 0, col: 0 }
+        if pair {
+            let b = parse_ref(toks[i + 2].text) ?? CellRef { row: 0, col: 0 }
+            let lo = if rows { std.num.min<u64>(a.row, b.row) } else { std.num.min<u64>(a.col, b.col) }
+            let hi = if rows { std.num.max<u64>(a.row, b.row) } else { std.num.max<u64>(a.col, b.col) }
+            match moved_span(lo, hi, at, n, del) {
+                .Some(sp) => {
+                    out.push(text[last..t.ref_start].clone())
+                    let na = if rows { CellRef { row: sp.0, col: a.col, abs_row: a.abs_row, abs_col: a.abs_col } } else { CellRef { row: a.row, col: sp.0, abs_row: a.abs_row, abs_col: a.abs_col } }
+                    let nb = if rows { CellRef { row: sp.1, col: b.col, abs_row: b.abs_row, abs_col: b.abs_col } } else { CellRef { row: b.row, col: sp.1, abs_row: b.abs_row, abs_col: b.abs_col } }
+                    out.push("${ref_text(na)}:${ref_text(nb)}")
+                }
+                .None => {
+                    out.push(text[last..t.start].clone())
+                    out.push("#REF!")
+                }
+            }
+            last = toks[i + 2].end
+            i += 3
+            continue
+        }
+        match moved_ref(a, rows, at, n, del) {
+            .Some(r) => {
+                out.push(text[last..t.ref_start].clone())
+                out.push(ref_text(r))
+            }
+            .None => {
+                out.push(text[last..t.start].clone())
+                out.push("#REF!")
+            }
+        }
+        last = t.end
+        i += 1
+    }
+    out.push(text[last..].clone())
+    out
+}
