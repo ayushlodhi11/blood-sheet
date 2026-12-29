@@ -1,0 +1,356 @@
+/// Stage 10: charts. A chart sits on a sheet between two cell anchors and draws series whose
+/// values come from cell ranges (formula references), so recalculation updates it.
+namespace sheet.model
+
+/// EMU (the file format's unit) per UI point across (columns) and down (rows).
+pub const X_EMU: f64 = 6350.0
+pub const Y_EMU: f64 = 7937.5
+
+/// One data series: its name and the references to its categories and values (without "="),
+/// plus the values cached in the file, used when a reference cannot be read.
+@derive(Eq)
+pub struct Series {
+    pub name: str = ""
+    pub name_ref: str = ""
+    pub cat_ref: str = ""
+    pub val_ref: str = ""
+    pub cats: Vec<str> = []
+    pub vals: Vec<f64> = []
+}
+
+/// A corner of a chart: a cell and an offset into it, in EMU.
+@derive(Eq, Copy)
+pub struct ChartPt {
+    pub col: u64 = 0
+    pub row: u64 = 0
+    pub dx: u64 = 0
+    pub dy: u64 = 0
+}
+
+/// A chart on a sheet.
+@derive(Eq)
+pub struct Chart {
+    /// "col", "bar", "line", "pie", or "other" (a type that is kept but not drawn).
+    pub kind: str = "col"
+    pub stacked: bool = false
+    pub title: str = ""
+    pub x_title: str = ""
+    pub y_title: str = ""
+    pub legend: bool = true
+    /// "r", "b", "t" or "l".
+    pub legend_pos: str = "r"
+    pub series: Vec<sheet.model.Series> = []
+    pub from: sheet.model.ChartPt = ChartPt {}
+    pub to: sheet.model.ChartPt = ChartPt {}
+    /// What an "other" chart is ("area chart", ...).
+    pub label: str = ""
+    /// The chart part as read and its name; kept while the chart's content is not edited.
+    pub raw: str = ""
+    pub path: str = ""
+    /// The content was edited in the app: the chart part is written from these fields.
+    pub edited: bool = false
+    /// The frame's name in the drawing ("Chart 1").
+    pub name: str = ""
+}
+
+/// What a chart draws, worked out from the cells now.
+pub struct ChartData {
+    pub cats: Vec<str> = []
+    pub names: Vec<str> = []
+    pub vals: Vec<Vec<f64>> = []
+    pub has: Vec<Vec<bool>> = []
+}
+
+/// The six chart types the Insert Chart dialog offers: (id, label).
+pub fn chart_types() -> Vec<(str, str)> {
+    [("col", "Column"), ("col_stacked", "Stacked column"), ("bar", "Bar"), ("bar_stacked", "Stacked bar"), ("line", "Line"), ("pie", "Pie")]
+}
+
+/// A chart's type id as `chart_types` lists it.
+pub fn chart_type_id(c: sheet.model.Chart) -> str {
+    if c.stacked && (c.kind == "col" || c.kind == "bar") { "${c.kind}_stacked" } else { c.kind.clone() }
+}
+
+// ---------- references ----------
+
+/// Reads "Sheet1!$B$2:$B$5" (or "'My sheet'!B2:B5", or "B2:B5" on sheet `home`) into a sheet
+/// index and a range.
+pub fn Sheet.ref_range(s: sheet.model.Sheet, text: str, home: u64) -> Option<(u64, sheet.model.Range)> {
+    let p = std.text.trim(if text.starts_with("=") { text[1..] } else { text })
+    if p.is_empty() { return .None }
+    let k = home
+    let cells = p.clone()
+    let bang = for i in 0..p.len() {
+        if p.byte(p.len() - 1 - i) == '!' { break Option<u64>.Some(p.len() - 1 - i) }
+    } else { Option<u64>.None }
+    if bang is .Some(i) {
+        let name = p[0..i].clone()
+        if name.starts_with("'") && name.ends_with("'") && name.len() >= 2 {
+            let inner = name[1..name.len() - 1].clone().replace("''", "'")
+            name = inner
+        }
+        k = s.sheet_index(name) ?? return .None
+        cells = p[i + 1..].clone()
+    }
+    let parts = cells.replace("$$", "").split(":")
+    let a = sheet.formula.parse_ref(parts[0]) ?? return .None
+    let b = if parts.len() > 1 { sheet.formula.parse_ref(parts[1]) ?? return .None } else { a }
+    .Some((k, Range.span(Addr { row: a.row, col: a.col }, Addr { row: b.row, col: b.col })))
+}
+
+/// A reference to a range on sheet k, as charts write them: Sheet1!$B$2:$B$5.
+pub fn Sheet.abs_ref(s: sheet.model.Sheet, k: u64, r: sheet.model.Range) -> str {
+    let a = "$$${col_name(r.left)}$$${r.top + 1}"
+    let b = "$$${col_name(r.right)}$$${r.bottom + 1}"
+    "${quote_sheet(s.tabs[k].name)}!${if a == b { a } else { "$a:$b" }}"
+}
+
+priv fn cells_of(r: sheet.model.Range) -> Vec<sheet.model.Addr> {
+    let out: Vec<sheet.model.Addr> = []
+    for row in r.top..r.bottom + 1 {
+        for col in r.left..r.right + 1 {
+            out.push(Addr { row, col })
+            if out.len() >= 4000 { return out }
+        }
+    }
+    out
+}
+
+/// The values a chart draws, read from its references now (cached values where a reference
+/// cannot be read).
+pub fn Sheet.chart_data(s: sheet.model.Sheet, c: sheet.model.Chart, home: u64) -> sheet.model.ChartData {
+    let d = ChartData {}
+    for se in c.series {
+        let vals: Vec<f64> = []
+        let has: Vec<bool> = []
+        match s.ref_range(se.val_ref, home) {
+            .Some(kr) => {
+                for a in cells_of(kr.1) {
+                    match s.engine.peek(kr.0 * sheet.formula.STRIDE + a.row, a.col) {
+                        .Num(x) => {
+                            vals.push(x)
+                            has.push(true)
+                        }
+                        _ => {
+                            vals.push(0.0)
+                            has.push(false)
+                        }
+                    }
+                }
+            }
+            .None => {
+                for x in se.vals {
+                    vals.push(x)
+                    has.push(true)
+                }
+            }
+        }
+        let name = se.name.clone()
+        if s.ref_range(se.name_ref, home) is .Some(kr) {
+            name = sheet.formula.display(s.engine.peek(kr.0 * sheet.formula.STRIDE + kr.1.top, kr.1.left))
+        }
+        if name.is_empty() { name = "Series ${d.names.len() + 1}" }
+        d.names.push(name)
+        if d.cats.is_empty() {
+            match s.ref_range(se.cat_ref, home) {
+                .Some(kr) => {
+                    for a in cells_of(kr.1) { d.cats.push(sheet.model.shown_on(s, kr.0, a.row, a.col)) }
+                }
+                .None => {
+                    for t in se.cats { d.cats.push(t.clone()) }
+                }
+            }
+        }
+        d.vals.push(vals)
+        d.has.push(has)
+    }
+    let n: u64 = 0
+    for v in d.vals { n = std.num.max<u64>(n, v.len()) }
+    while d.cats.len() < n { d.cats.push("${d.cats.len() + 1}") }
+    d
+}
+
+/// A cell's shown text on sheet k (formatted on the active sheet, plain elsewhere).
+pub fn shown_on(s: sheet.model.Sheet, k: u64, row: u64, col: u64) -> str {
+    if k == s.active { return s.shown(row, col) }
+    sheet.formula.display(s.engine.peek(k * sheet.formula.STRIDE + row, col))
+}
+
+// ---------- making charts ----------
+
+priv fn is_text(s: sheet.model.Sheet, row: u64, col: u64) -> bool { s.engine.peek(s.base() + row, col) is .Str(_) }
+priv fn is_blank(s: sheet.model.Sheet, row: u64, col: u64) -> bool { s.engine.peek(s.base() + row, col) is .Empty }
+
+/// A chart of the range on the active sheet: series by column; a first row with text gives the
+/// series names, a first column with text gives the categories. Placed to the right of the range.
+pub fn Sheet.chart_from(s: sheet.model.Sheet, r: sheet.model.Range, type_id: str) -> sheet.model.Chart {
+    let base = s.base()
+    // A text first column (below any header) is the categories.
+    let label_col = false
+    if r.right > r.left {
+        let start = if r.bottom > r.top { r.top + 1 } else { r.top }
+        label_col = true
+        for row in start..r.bottom + 1 {
+            if !is_text(s, row, r.left) && !is_blank(s, row, r.left) { label_col = false }
+        }
+    }
+    let first_data = if label_col { r.left + 1 } else { r.left }
+    let header = false
+    if r.bottom > r.top {
+        for col in first_data..r.right + 1 {
+            if is_text(s, r.top, col) { header = true }
+        }
+        if label_col && is_blank(s, r.top, r.left) { header = true }
+    }
+    let top = if header { r.top + 1 } else { r.top }
+    let k = s.active
+    let c = Chart {}
+    c.kind = if type_id.starts_with("bar") { "bar" } else if type_id.starts_with("line") { "line" } else if type_id.starts_with("pie") { "pie" } else { "col" }
+    c.stacked = type_id.ends_with("_stacked")
+    for col in first_data..r.right + 1 {
+        let se = Series {}
+        if header { se.name_ref = s.abs_ref(k, Range { top: r.top, left: col, bottom: r.top, right: col }) }
+        if label_col { se.cat_ref = s.abs_ref(k, Range { top, left: r.left, bottom: r.bottom, right: r.left }) }
+        se.val_ref = s.abs_ref(k, Range { top, left: col, bottom: r.bottom, right: col })
+        c.series.push(se)
+        if c.kind == "pie" { break }
+    }
+    c.legend = c.series.len() > 1 || c.kind == "pie"
+    if c.series.len() == 1 && header {
+        c.title = sheet.formula.display(s.engine.peek(base + r.top, first_data))
+    }
+    c.from = ChartPt { col: r.right + 2, row: r.top }
+    c.to = ChartPt { col: r.right + 9, row: r.top + 15 }
+    c.edited = true
+    c
+}
+
+/// Adds a chart to the active sheet and returns its index.
+pub fn Sheet.add_chart(mut s: sheet.model.Sheet, move c: sheet.model.Chart) -> u64 {
+    let k = s.active
+    let n = s.tabs[k].charts.len()
+    if c.name.is_empty() {
+        let used: u64 = 0
+        for t in s.tabs { used += t.charts.len() }
+        c.name = "Chart ${used + 1}"
+    }
+    s.tabs[k].charts.push(move c)
+    s.tabs[k].charts_dirty = true
+    s.dirty = true
+    n
+}
+
+/// Deletes chart i of the active sheet.
+pub fn Sheet.delete_chart(mut s: sheet.model.Sheet, i: u64) {
+    let k = s.active
+    if i >= s.tabs[k].charts.len() { return }
+    let kept: Vec<sheet.model.Chart> = []
+    for j in 0..s.tabs[k].charts.len() {
+        if j != i { kept.push(s.tabs[k].charts[j].clone()) }
+    }
+    s.tabs[k].charts = kept
+    s.tabs[k].charts_dirty = true
+    s.dirty = true
+}
+
+/// Replaces chart i of the active sheet (an edit from the dialog, a move or a resize).
+pub fn Sheet.set_chart(mut s: sheet.model.Sheet, i: u64, move c: sheet.model.Chart) {
+    let k = s.active
+    if i >= s.tabs[k].charts.len() { return }
+    if s.tabs[k].charts[i] == c { return }
+    s.tabs[k].charts[i] = move c
+    s.tabs[k].charts_dirty = true
+    s.dirty = true
+}
+
+// ---------- where charts are ----------
+
+/// A column's left edge (plus an offset in EMU) in UI points from the sheet's left edge.
+pub fn Sheet.abs_x(s: sheet.model.Sheet, p: sheet.model.ChartPt) -> f32 {
+    let x: f32 = 0.0
+    for c in 0..std.num.min<u64>(p.col, COLS) { x += s.col_pt(c) }
+    x + std.f32.min((p.dx.to_f64() / X_EMU).to_f32(), s.col_pt(p.col))
+}
+
+pub fn Sheet.abs_y(s: sheet.model.Sheet, p: sheet.model.ChartPt) -> f32 {
+    let y: f32 = 0.0
+    for r in 0..std.num.min<u64>(p.row, ROWS) { y += s.row_pt(r) }
+    y + std.f32.min((p.dy.to_f64() / Y_EMU).to_f32(), s.row_pt(p.row))
+}
+
+/// The anchor at (x, y) UI points from the sheet's top-left corner.
+pub fn Sheet.pt_at(s: sheet.model.Sheet, x: f32, y: f32) -> sheet.model.ChartPt {
+    let p = ChartPt {}
+    let left = std.f32.max(x, 0.0)
+    let c: u64 = 0
+    loop {
+        let w = s.col_pt(c)
+        if left < w || c + 1 >= COLS { break }
+        left -= w
+        c += 1
+    }
+    let up = std.f32.max(y, 0.0)
+    let r: u64 = 0
+    loop {
+        let h = s.row_pt(r)
+        if up < h || r + 1 >= ROWS { break }
+        up -= h
+        r += 1
+    }
+    p.col = c
+    p.row = r
+    p.dx = std.f64.round(left.to_f64() * X_EMU).to_u64()
+    p.dy = std.f64.round(up.to_f64() * Y_EMU).to_u64()
+    p
+}
+
+/// Moves (resize false) or resizes chart i of the active sheet to a box given in sheet points.
+pub fn Sheet.place_chart(mut s: sheet.model.Sheet, i: u64, x: f32, y: f32, w: f32, h: f32) {
+    let k = s.active
+    if i >= s.tabs[k].charts.len() { return }
+    let c = s.tabs[k].charts[i].clone()
+    c.from = s.pt_at(x, y)
+    c.to = s.pt_at(x + std.f32.max(w, 40.0), y + std.f32.max(h, 30.0))
+    s.set_chart(i, c)
+}
+
+// ---------- following edits ----------
+
+/// A chart's references with `f` applied to each; whether any changed.
+pub fn map_refs(mut c: sheet.model.Chart, f: str -> str) -> bool {
+    let changed = false
+    for i in 0..c.series.len() {
+        let se = c.series[i].clone()
+        let a = f(se.name_ref)
+        let b = f(se.cat_ref)
+        let v = f(se.val_ref)
+        if a != se.name_ref || b != se.cat_ref || v != se.val_ref {
+            changed = true
+            c.series[i].name_ref = a
+            c.series[i].cat_ref = b
+            c.series[i].val_ref = v
+        }
+    }
+    changed
+}
+
+/// A chart corner after inserting (del false) or deleting n lines at `at`.
+priv fn moved_pt(p: sheet.model.ChartPt, rows: bool, at: u64, n: u64, del: bool) -> sheet.model.ChartPt {
+    let q = p
+    let v = if rows { p.row } else { p.col }
+    let nv = if !del {
+        if v >= at { v + n } else { v }
+    } else if v >= at + n {
+        v - n
+    } else if v >= at {
+        at
+    } else { v }
+    if rows {
+        if del && p.row >= at && p.row < at + n { q.dy = 0 }
+        q.row = nv
+    } else {
+        if del && p.col >= at && p.col < at + n { q.dx = 0 }
+        q.col = nv
+    }
+    q
+}

@@ -90,35 +90,35 @@ pub fn comment_text(raw: str) -> str {
 
 // ---------- writing ----------
 
-priv struct Rel {
-    id: str
-    kind: str
-    target: str
-    mode: str = ""
+pub struct Rel {
+    pub id: str
+    pub kind: str
+    pub target: str
+    pub mode: str = ""
 }
 
-priv fn entry_ix(out: Vec<sheet.xlsx.ZipEntry>, name: str) -> Option<u64> {
+pub fn entry_ix(out: Vec<sheet.xlsx.ZipEntry>, name: str) -> Option<u64> {
     for i in 0..out.len() {
         if out[i].name == name { return Option<u64>.Some(i) }
     }
     .None
 }
 
-priv fn entry_text(out: Vec<sheet.xlsx.ZipEntry>, name: str) -> str {
+pub fn entry_text(out: Vec<sheet.xlsx.ZipEntry>, name: str) -> str {
     match entry_ix(out, name) {
         .Some(i) => std.text.from_utf8_lossy(out[i].data.view_of())
         .None => ""
     }
 }
 
-priv fn put_entry(mut out: Vec<sheet.xlsx.ZipEntry>, name: str, text: str) {
+pub fn put_entry(mut out: Vec<sheet.xlsx.ZipEntry>, name: str, text: str) {
     match entry_ix(out, name) {
         .Some(i) => out[i].data = std.bytes.of_str(text)
         .None => out.push(ZipEntry { name: name.clone(), data: std.bytes.of_str(text) })
     }
 }
 
-priv fn drop_entries(out: Vec<sheet.xlsx.ZipEntry>, names: Vec<str>) -> Vec<sheet.xlsx.ZipEntry> {
+pub fn drop_entries(out: Vec<sheet.xlsx.ZipEntry>, names: Vec<str>) -> Vec<sheet.xlsx.ZipEntry> {
     let kept: Vec<sheet.xlsx.ZipEntry> = []
     for e in out {
         if !names.contains(e.name) { kept.push(e.clone()) }
@@ -126,7 +126,7 @@ priv fn drop_entries(out: Vec<sheet.xlsx.ZipEntry>, names: Vec<str>) -> Vec<shee
     kept
 }
 
-priv fn folder(path: str) -> str {
+pub fn folder(path: str) -> str {
     let i = path.len()
     while i > 0 {
         i -= 1
@@ -141,7 +141,7 @@ pub fn rels_path_for(part: str) -> str {
     if dir.is_empty() { "_rels/$part.rels" } else { "$dir/_rels/${part[dir.len() + 1..]}.rels" }
 }
 
-priv fn parse_rels(xml: str) -> Vec<sheet.xlsx.Rel> {
+pub fn parse_rels(xml: str) -> Vec<sheet.xlsx.Rel> {
     let out: Vec<sheet.xlsx.Rel> = []
     let r = XReader.new(xml)
     loop {
@@ -154,7 +154,7 @@ priv fn parse_rels(xml: str) -> Vec<sheet.xlsx.Rel> {
     out
 }
 
-priv fn rels_xml(rels: Vec<sheet.xlsx.Rel>) -> str {
+pub fn rels_xml(rels: Vec<sheet.xlsx.Rel>) -> str {
     let out = XML_HEAD.clone()
     out.push("<Relationships xmlns=\"$NS_PKG_REL\">")
     for r in rels {
@@ -164,7 +164,7 @@ priv fn rels_xml(rels: Vec<sheet.xlsx.Rel>) -> str {
     out
 }
 
-priv fn fresh_id(rels: Vec<sheet.xlsx.Rel>, prefix: str) -> str {
+pub fn fresh_id(rels: Vec<sheet.xlsx.Rel>, prefix: str) -> str {
     let n: u64 = 1
     loop {
         let id = "$prefix$n"
@@ -174,7 +174,7 @@ priv fn fresh_id(rels: Vec<sheet.xlsx.Rel>, prefix: str) -> str {
     }
 }
 
-priv fn free_path(out: Vec<sheet.xlsx.ZipEntry>, stem: str, ext: str) -> str {
+pub fn free_path(out: Vec<sheet.xlsx.ZipEntry>, stem: str, ext: str) -> str {
     let n: u64 = 1
     loop {
         let p = "$stem$n$ext"
@@ -192,7 +192,7 @@ priv fn after_legacy() -> Vec<str> {
     ["legacyDrawingHF", "drawingHF", "picture", "oleObjects", "controls", "webPublishItems", "tableParts", "extLst"]
 }
 
-priv fn with_rel_ns(xml: str) -> str {
+pub fn with_rel_ns(xml: str) -> str {
     if xml.contains("xmlns:r=") { return xml.clone() }
     xml.replace("<worksheet ", "<worksheet xmlns:r=\"$NS_REL\" ")
 }

@@ -52,6 +52,14 @@ pub struct Tab {
     pub links: Map<sheet.model.Addr, sheet.model.Link> = Map.new()
     pub notes_dirty: bool = false
     pub links_dirty: bool = false
+    /// Charts on the sheet; changed in the app: the drawing is rewritten on save.
+    pub charts: Vec<sheet.model.Chart> = []
+    pub charts_dirty: bool = false
+    /// The sheet's drawing part as read, and its other anchors (pictures, shapes), kept verbatim.
+    pub drawing_path: str = ""
+    pub drawing_keep: Vec<str> = []
+    /// The drawing part's root start tag as read (its namespace declarations).
+    pub drawing_head: str = ""
 }
 
 /// UI points of a column `chars` characters wide (the .xlsx width unit is

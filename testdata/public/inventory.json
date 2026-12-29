@@ -303,6 +303,400 @@
    "externalLinks": false
   }
  },
+ "charts.xlsx": {
+  "summary": {
+   "sheets": 2,
+   "cells": 43,
+   "formulas": 9,
+   "shared_formula_cells": 0,
+   "array_formulas": 0,
+   "cross_sheet_formulas": 3,
+   "formulas_with_abs_refs": 0,
+   "error_cells": 0,
+   "functions": {
+    "SUM": 9
+   },
+   "numFmts": {
+    "builtin:0": 7
+   },
+   "bold_cells": 7,
+   "filled_cells": 0,
+   "bordered_cells": 0,
+   "wrapped_cells": 0,
+   "merged_ranges": 0,
+   "sheets_with_col_widths": 2,
+   "sheets_frozen": 0,
+   "cf_blocks": 0,
+   "dv_blocks": 0,
+   "tables": 0,
+   "charts": 7,
+   "images": 0,
+   "defined_names": 0,
+   "autofilter_sheets": 0,
+   "hyperlinks": 0,
+   "comments_sheets": 0,
+   "hidden_rows": 0,
+   "custom_row_heights": 0,
+   "pivot": false,
+   "vba": false,
+   "external_links": false
+  },
+  "parse": {
+   "sheets": [
+    {
+     "index": 0,
+     "name": "Sales",
+     "part": "xl/worksheets/sheet1.xml",
+     "cells": {
+      "A1": {
+       "v": "Month",
+       "t": "s",
+       "style": {
+        "numFmt": "builtin:0",
+        "font": "<ns0:font xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:b /><ns0:sz val=\"11\" /><ns0:name val=\"Calibri\" /></ns0:font>",
+        "fill": "<ns0:fill xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:patternFill patternType=\"none\" /></ns0:fill>",
+        "border": "<ns0:border xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:left /><ns0:right /><ns0:top /><ns0:bottom /><ns0:diagonal /></ns0:border>",
+        "align": {}
+       }
+      },
+      "B1": {
+       "v": "North",
+       "t": "s",
+       "style": {
+        "numFmt": "builtin:0",
+        "font": "<ns0:font xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:b /><ns0:sz val=\"11\" /><ns0:name val=\"Calibri\" /></ns0:font>",
+        "fill": "<ns0:fill xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:patternFill patternType=\"none\" /></ns0:fill>",
+        "border": "<ns0:border xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:left /><ns0:right /><ns0:top /><ns0:bottom /><ns0:diagonal /></ns0:border>",
+        "align": {}
+       }
+      },
+      "C1": {
+       "v": "South",
+       "t": "s",
+       "style": {
+        "numFmt": "builtin:0",
+        "font": "<ns0:font xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:b /><ns0:sz val=\"11\" /><ns0:name val=\"Calibri\" /></ns0:font>",
+        "fill": "<ns0:fill xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:patternFill patternType=\"none\" /></ns0:fill>",
+        "border": "<ns0:border xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:left /><ns0:right /><ns0:top /><ns0:bottom /><ns0:diagonal /></ns0:border>",
+        "align": {}
+       }
+      },
+      "D1": {
+       "v": "East",
+       "t": "s",
+       "style": {
+        "numFmt": "builtin:0",
+        "font": "<ns0:font xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:b /><ns0:sz val=\"11\" /><ns0:name val=\"Calibri\" /></ns0:font>",
+        "fill": "<ns0:fill xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:patternFill patternType=\"none\" /></ns0:fill>",
+        "border": "<ns0:border xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:left /><ns0:right /><ns0:top /><ns0:bottom /><ns0:diagonal /></ns0:border>",
+        "align": {}
+       }
+      },
+      "E1": {
+       "v": "Total",
+       "t": "s",
+       "style": {
+        "numFmt": "builtin:0",
+        "font": "<ns0:font xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:b /><ns0:sz val=\"11\" /><ns0:name val=\"Calibri\" /></ns0:font>",
+        "fill": "<ns0:fill xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:patternFill patternType=\"none\" /></ns0:fill>",
+        "border": "<ns0:border xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:left /><ns0:right /><ns0:top /><ns0:bottom /><ns0:diagonal /></ns0:border>",
+        "align": {}
+       }
+      },
+      "A2": {
+       "v": "Jan",
+       "t": "s"
+      },
+      "B2": {
+       "v": 42.0,
+       "t": "n"
+      },
+      "C2": {
+       "v": 30.0,
+       "t": "n"
+      },
+      "D2": {
+       "v": 18.0,
+       "t": "n"
+      },
+      "E2": {
+       "v": 90.0,
+       "t": "n",
+       "f": "SUM(B2:D2)"
+      },
+      "A3": {
+       "v": "Feb",
+       "t": "s"
+      },
+      "B3": {
+       "v": 51.0,
+       "t": "n"
+      },
+      "C3": {
+       "v": 28.0,
+       "t": "n"
+      },
+      "D3": {
+       "v": 25.0,
+       "t": "n"
+      },
+      "E3": {
+       "v": 104.0,
+       "t": "n",
+       "f": "SUM(B3:D3)"
+      },
+      "A4": {
+       "v": "Mar",
+       "t": "s"
+      },
+      "B4": {
+       "v": 38.0,
+       "t": "n"
+      },
+      "C4": {
+       "v": 41.0,
+       "t": "n"
+      },
+      "D4": {
+       "v": 22.0,
+       "t": "n"
+      },
+      "E4": {
+       "v": 101.0,
+       "t": "n",
+       "f": "SUM(B4:D4)"
+      },
+      "A5": {
+       "v": "Apr",
+       "t": "s"
+      },
+      "B5": {
+       "v": 60.0,
+       "t": "n"
+      },
+      "C5": {
+       "v": 45.0,
+       "t": "n"
+      },
+      "D5": {
+       "v": 31.0,
+       "t": "n"
+      },
+      "E5": {
+       "v": 136.0,
+       "t": "n",
+       "f": "SUM(B5:D5)"
+      },
+      "A6": {
+       "v": "May",
+       "t": "s"
+      },
+      "B6": {
+       "v": 72.0,
+       "t": "n"
+      },
+      "C6": {
+       "v": 39.0,
+       "t": "n"
+      },
+      "D6": {
+       "v": 29.0,
+       "t": "n"
+      },
+      "E6": {
+       "v": 140.0,
+       "t": "n",
+       "f": "SUM(B6:D6)"
+      },
+      "A7": {
+       "v": "Jun",
+       "t": "s"
+      },
+      "B7": {
+       "v": 66.0,
+       "t": "n"
+      },
+      "C7": {
+       "v": 52.0,
+       "t": "n"
+      },
+      "D7": {
+       "v": 35.0,
+       "t": "n"
+      },
+      "E7": {
+       "v": 153.0,
+       "t": "n",
+       "f": "SUM(B7:D7)"
+      }
+     },
+     "merges": [],
+     "cols": [
+      {
+       "min": 1,
+       "max": 1,
+       "width": "10",
+       "hidden": false
+      },
+      {
+       "min": 2,
+       "max": 5,
+       "width": "9",
+       "hidden": false
+      }
+     ],
+     "rows_custom_height": 0,
+     "freeze": null,
+     "cf": [],
+     "dv": [],
+     "hyperlinks": 0,
+     "tables": 0,
+     "drawings": 1,
+     "charts": 0,
+     "images": 0,
+     "comments": false,
+     "autofilter": false,
+     "protection": false,
+     "tabColor": false,
+     "rows_hidden": 0
+    },
+    {
+     "index": 1,
+     "name": "Summary",
+     "part": "xl/worksheets/sheet2.xml",
+     "cells": {
+      "A1": {
+       "v": "Region",
+       "t": "s",
+       "style": {
+        "numFmt": "builtin:0",
+        "font": "<ns0:font xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:b /><ns0:sz val=\"11\" /><ns0:name val=\"Calibri\" /></ns0:font>",
+        "fill": "<ns0:fill xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:patternFill patternType=\"none\" /></ns0:fill>",
+        "border": "<ns0:border xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:left /><ns0:right /><ns0:top /><ns0:bottom /><ns0:diagonal /></ns0:border>",
+        "align": {}
+       }
+      },
+      "B1": {
+       "v": "Units",
+       "t": "s",
+       "style": {
+        "numFmt": "builtin:0",
+        "font": "<ns0:font xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:b /><ns0:sz val=\"11\" /><ns0:name val=\"Calibri\" /></ns0:font>",
+        "fill": "<ns0:fill xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:patternFill patternType=\"none\" /></ns0:fill>",
+        "border": "<ns0:border xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:left /><ns0:right /><ns0:top /><ns0:bottom /><ns0:diagonal /></ns0:border>",
+        "align": {}
+       }
+      },
+      "A2": {
+       "v": "North",
+       "t": "s"
+      },
+      "B2": {
+       "v": 329.0,
+       "t": "n",
+       "f": "SUM(Sales!B2:B7)"
+      },
+      "A3": {
+       "v": "South",
+       "t": "s"
+      },
+      "B3": {
+       "v": 235.0,
+       "t": "n",
+       "f": "SUM(Sales!C2:C7)"
+      },
+      "A4": {
+       "v": "East",
+       "t": "s"
+      },
+      "B4": {
+       "v": 160.0,
+       "t": "n",
+       "f": "SUM(Sales!D2:D7)"
+      }
+     },
+     "merges": [],
+     "cols": [
+      {
+       "min": 1,
+       "max": 2,
+       "width": "10",
+       "hidden": false
+      }
+     ],
+     "rows_custom_height": 0,
+     "freeze": null,
+     "cf": [],
+     "dv": [],
+     "hyperlinks": 0,
+     "tables": 0,
+     "drawings": 1,
+     "charts": 0,
+     "images": 0,
+     "comments": false,
+     "autofilter": false,
+     "protection": false,
+     "tabColor": false,
+     "rows_hidden": 0
+    }
+   ],
+   "defined_names": [],
+   "charts": 7,
+   "images": 0,
+   "parts": [
+    "[Content_Types].xml",
+    "_rels/.rels",
+    "xl/_rels/workbook.xml.rels",
+    "xl/charts/chart1.xml",
+    "xl/charts/chart2.xml",
+    "xl/charts/chart3.xml",
+    "xl/charts/chart4.xml",
+    "xl/charts/chart5.xml",
+    "xl/charts/chart6.xml",
+    "xl/charts/chart7.xml",
+    "xl/drawings/_rels/drawing1.xml.rels",
+    "xl/drawings/_rels/drawing2.xml.rels",
+    "xl/drawings/drawing1.xml",
+    "xl/drawings/drawing2.xml",
+    "xl/sharedStrings.xml",
+    "xl/styles.xml",
+    "xl/workbook.xml",
+    "xl/worksheets/_rels/sheet1.xml.rels",
+    "xl/worksheets/_rels/sheet2.xml.rels",
+    "xl/worksheets/sheet1.xml",
+    "xl/worksheets/sheet2.xml"
+   ],
+   "part_sizes": {
+    "[Content_Types].xml": 2059,
+    "_rels/.rels": 295,
+    "xl/workbook.xml": 373,
+    "xl/_rels/workbook.xml.rels": 705,
+    "xl/styles.xml": 993,
+    "xl/sharedStrings.xml": 694,
+    "xl/charts/chart1.xml": 5530,
+    "xl/charts/chart2.xml": 5261,
+    "xl/charts/chart3.xml": 3984,
+    "xl/charts/chart4.xml": 4977,
+    "xl/charts/chart5.xml": 5422,
+    "xl/drawings/drawing1.xml": 4214,
+    "xl/drawings/_rels/drawing1.xml.rels": 836,
+    "xl/worksheets/sheet1.xml": 1703,
+    "xl/worksheets/_rels/sheet1.xml.rels": 297,
+    "xl/charts/chart6.xml": 1730,
+    "xl/charts/chart7.xml": 4830,
+    "xl/drawings/drawing2.xml": 1816,
+    "xl/drawings/_rels/drawing2.xml.rels": 428,
+    "xl/worksheets/sheet2.xml": 885,
+    "xl/worksheets/_rels/sheet2.xml.rels": 297
+   },
+   "numFmts": [],
+   "styles_xf_count": 2,
+   "calcChain": false,
+   "pivot": false,
+   "vba": false,
+   "externalLinks": false
+  }
+ },
  "conditional.xlsx": {
   "summary": {
    "sheets": 1,

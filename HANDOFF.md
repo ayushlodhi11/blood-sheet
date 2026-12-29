@@ -1,4 +1,48 @@
-# Handoff: stage 9 (notes, links, CSV, remove duplicates, text to columns, freeze menu)
+# Handoff: stage 10 (basic charts)
+
+## Status (stage 10)
+
+Done:
+- Charts (`charts.blood`, `xlsx_charts.blood`, `input_charts.blood`, stage 10 section of
+  `view.blood`): clustered and stacked column and bar charts, line charts and pie charts are read
+  from the drawing and chart parts, drawn over the grid (title, gridlines, value and category
+  labels, axis titles, legend) and saved. The frame covers the cells under it and cell borders do
+  not show through it. A chart scrolled partly under the headers is clipped at the headers.
+- Insert ▸ Chart… on the selection or the data around one cell: six types, title, both axis
+  titles, legend. Series come from columns: a text first row names them and a text first column
+  gives the categories.
+- Click selects a chart; drag moves it; the bottom-right handle resizes it; Delete removes it;
+  double-click or the chart's menu opens Edit chart…. Each of these is one undo step.
+- Recalc redraws the chart (values are read from the cells on every frame). Inserting or deleting
+  rows and columns moves anchors and references; renaming a sheet renames the references.
+- Round-trip: untouched files keep their drawing and chart parts byte for byte. A moved chart
+  changes only its anchor. An unedited chart keeps its part, with only references patched. Charts
+  made in the app are written from their fields, in a loaded file, a new sheet or a new workbook.
+- Unknown types (area, scatter, doughnut, 3-D, combined, 100% stacked) show as a labelled frame,
+  can be moved, resized and deleted, and are written back verbatim.
+- Canvas caps (256 strokes, 128 triangles a canvas): bars are boxes; line segments go 240 to a
+  canvas and pie triangles 120 to a canvas. No chart type is blocked.
+- Fixture `testdata/public/charts.xlsx` (one chart of each type plus an area chart); demos
+  `BLOOD_SHEET_UI="insert:chart|charts|stacked|pie"`; `docs/stage10.png`. Version 0.10.0.
+- Size and speed re-measured into `docs/SCORECARD.md`.
+
+Checked:
+- `blood test`: 106 pass. `blood lint`: 0 findings. Build and make-app 0.10.0 (3.7 MB app, 1.9 MB
+  zip).
+- Harness: public 11 files, 610/610; private 5 files, 1,558/1,558. Nothing lost.
+- openpyxl style check: public 624/624, private 1,558/1,558; edits 11/11 and 5/5.
+- An edited file and a new workbook with all six types read back in openpyxl with the right types,
+  titles, anchors and series, and pass a package check.
+
+Open:
+- Series always come from columns. Data labels, trendlines, axis number formats and fixed axis
+  limits are not drawn.
+- Editing a chart that came from a file rewrites its part from the app's fields, so its own
+  colours are lost. Moving or resizing keeps them.
+- Line and pie shapes hide while a menu or dialog covers the chart, and while it is scrolled
+  partly under the headers.
+- One-cell and absolute anchors are kept but not shown.
+- Charts were not dragged by hand: the same messages are tested.
 
 ## Status (stage 9)
 
@@ -253,8 +297,8 @@ formulas keep their form; once a shared group's master changes, its children are
 Shared strings are rebuilt. A new workbook gets a complete package of its own (content types,
 rels, workbook, minimal styles, shared strings, sheets with widths, heights, freeze, merges).
 
-Allowed loss (SPEC S3-10): `calcChain.xml`. Charts, images, pivots and similar parts are not
-shown, but they are kept; on open the status bar lists them, and the first Cmd+S over that same
+Allowed loss (SPEC S3-10): `calcChain.xml`. Images, pivots, chart types other than the four drawn
+(stage 10) and similar parts are not shown, but they are kept; on open the status bar lists them, and the first Cmd+S over that same
 file says so and asks for a second Cmd+S.
 
 ## Limits (stage 3)

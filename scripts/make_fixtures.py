@@ -67,8 +67,8 @@ def write_xlsx(path, sheets, st, inline=False, names=(), theme=None):
     for i, sh in enumerate(sheets, 1):
         rows = {}
         for ref in sorted(sh.cells, key=key): rows.setdefault(key(ref)[0], []).append(ref)
-        links = getattr(sh, "links", []); notes = getattr(sh, "notes", [])
-        rns = ' xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"' if (links or notes) else ''
+        links = getattr(sh, "links", []); notes = getattr(sh, "notes", []); charts = getattr(sh, "charts", [])
+        rns = ' xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"' if (links or notes or charts) else ''
         x = ['<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"%s>' % rns]
         if sh.tab: x.append('<sheetPr><tabColor rgb="%s"/></sheetPr>' % sh.tab)
         x.append('<sheetViews><sheetView workbookViewId="0"%s>' % (' tabSelected="1"' if i == 1 else ''))
@@ -115,7 +115,21 @@ def write_xlsx(path, sheets, st, inline=False, names=(), theme=None):
                 if tip: a += ' tooltip="%s"' % escape(tip, {'"': "&quot;"})
                 hl.append(a + '/>')
             x.append('<hyperlinks>%s</hyperlinks>' % ''.join(hl))
-        if links or notes: x.append('<pageMargins left="0.7" right="0.7" top="0.75" bottom="0.75" header="0.3" footer="0.3"/>')
+        if links or notes or charts: x.append('<pageMargins left="0.7" right="0.7" top="0.75" bottom="0.75" header="0.3" footer="0.3"/>')
+        if charts:
+            srels.append('<Relationship Id="rId%d" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing" Target="../drawings/drawing%d.xml"/>' % (len(srels) + 1, i))
+            x.append('<drawing r:id="rId%d"/>' % len(srels))
+            anchors = []; drels = []
+            for n, ((c1, r1, c2, r2), cxml) in enumerate(charts, 1):
+                cn = len([k for k in parts if k.startswith('xl/charts/chart')]) + 1
+                parts['xl/charts/chart%d.xml' % cn] = cxml
+                drels.append('<Relationship Id="rId%d" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart" Target="../charts/chart%d.xml"/>' % (n, cn))
+                anchors.append('<xdr:twoCellAnchor editAs="oneCell"><xdr:from><xdr:col>%d</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>%d</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from><xdr:to><xdr:col>%d</xdr:col><xdr:colOff>304800</xdr:colOff><xdr:row>%d</xdr:row><xdr:rowOff>95250</xdr:rowOff></xdr:to>'
+                               '<xdr:graphicFrame macro=""><xdr:nvGraphicFramePr><xdr:cNvPr id="%d" name="Chart %d"/><xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr><xdr:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></xdr:xfrm>'
+                               '<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:id="rId%d"/></a:graphicData></a:graphic></xdr:graphicFrame><xdr:clientData/></xdr:twoCellAnchor>'
+                               % (c1, r1, c2, r2, n + 1, n, n))
+            parts['xl/drawings/drawing%d.xml' % i] = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">%s</xdr:wsDr>' % ''.join(anchors)
+            parts['xl/drawings/_rels/drawing%d.xml.rels' % i] = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">%s</Relationships>' % ''.join(drels)
         if notes:
             srels.append('<Relationship Id="rId%d" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments" Target="../comments%d.xml"/>' % (len(srels) + 1, i))
             srels.append('<Relationship Id="rId%d" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/vmlDrawing" Target="../drawings/vmlDrawing%d.vml"/>' % (len(srels) + 1, i))
@@ -144,6 +158,7 @@ def write_xlsx(path, sheets, st, inline=False, names=(), theme=None):
           + ''.join('<Override PartName="/xl/worksheets/sheet%d.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>' % i for i in range(1, len(sheets) + 1))
           + ('<Default Extension="vml" ContentType="application/vnd.openxmlformats-officedocument.vmlDrawing"/>' if any(getattr(s, "notes", []) for s in sheets) else '')
           + ''.join('<Override PartName="/xl/comments%d.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.comments+xml"/>' % i for i, s in enumerate(sheets, 1) if getattr(s, "notes", []))
+          + ''.join('<Override PartName="/%s" ContentType="application/vnd.openxmlformats-officedocument.%s"/>' % (k, "drawing+xml" if "drawings/drawing" in k else "drawingml.chart+xml") for k in sorted(parts) if k.endswith(".xml") and ("xl/charts/" in k or "xl/drawings/drawing" in k))
           + ('<Override PartName="/xl/theme/theme1.xml" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/>' if theme else '')
           + '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/><Override PartName="/xl/sharedStrings.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml"/></Types>')
     wb = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>'
@@ -428,10 +443,90 @@ def fx_notes_links(out):
     with open(os.path.join(out, "people.csv"), "w", encoding="utf-8", newline="") as f:
         f.write(csv)
 
+def chart_part(kind, series, title=None, cat_title=None, val_title=None, legend="r", grouping=None, bar_dir="col"):
+    """Chart XML the way spreadsheet apps write it. series: (name_ref, name, cat_ref, cats, val_ref, vals)."""
+    C = 'xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
+    def rich(t):
+        return ('<c:title><c:tx><c:rich><a:bodyPr rot="0" spcFirstLastPara="1" vertOverflow="ellipsis" wrap="square" anchor="ctr" anchorCtr="1"/><a:lstStyle/>'
+                '<a:p><a:pPr><a:defRPr sz="1400" b="0"/></a:pPr><a:r><a:rPr lang="en-US"/><a:t>%s</a:t></a:r></a:p></c:rich></c:tx><c:overlay val="0"/></c:title>' % escape(t))
+    colors = ["2E75B6", "ED7D31", "70AD47", "FFC000"]
+    x = ['<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<c:chartSpace %s><c:date1904 val="0"/><c:lang val="en-US"/><c:roundedCorners val="0"/><c:chart>' % C]
+    if title: x.append(rich(title))
+    x.append('<c:autoTitleDeleted val="%d"/><c:plotArea><c:layout/>' % (0 if title else 1))
+    x.append('<c:%s>' % kind)
+    if kind == "barChart": x.append('<c:barDir val="%s"/><c:grouping val="%s"/>' % (bar_dir, grouping))
+    elif kind in ("lineChart", "areaChart"): x.append('<c:grouping val="%s"/>' % (grouping or "standard"))
+    x.append('<c:varyColors val="%d"/>' % (1 if kind == "pieChart" else 0))
+    for i, (nref, name, cref, cats, vref, vals) in enumerate(series):
+        x.append('<c:ser><c:idx val="%d"/><c:order val="%d"/>' % (i, i))
+        x.append('<c:tx><c:strRef><c:f>%s</c:f><c:strCache><c:ptCount val="1"/><c:pt idx="0"><c:v>%s</c:v></c:pt></c:strCache></c:strRef></c:tx>' % (escape(nref), escape(name)))
+        if kind != "pieChart":
+            ln = '<a:ln w="28575" cap="rnd"><a:solidFill><a:srgbClr val="%s"/></a:solidFill><a:round/></a:ln>' % colors[i % 4]
+            x.append('<c:spPr>%s</c:spPr>' % (ln if kind == "lineChart" else '<a:solidFill><a:srgbClr val="%s"/></a:solidFill><a:ln><a:noFill/></a:ln>' % colors[i % 4]))
+        if kind == "barChart": x.append('<c:invertIfNegative val="0"/>')
+        if kind == "lineChart": x.append('<c:marker><c:symbol val="circle"/><c:size val="5"/></c:marker>')
+        x.append('<c:cat><c:strRef><c:f>%s</c:f><c:strCache><c:ptCount val="%d"/>%s</c:strCache></c:strRef></c:cat>'
+                 % (escape(cref), len(cats), ''.join('<c:pt idx="%d"><c:v>%s</c:v></c:pt>' % (j, escape(c)) for j, c in enumerate(cats))))
+        x.append('<c:val><c:numRef><c:f>%s</c:f><c:numCache><c:formatCode>General</c:formatCode><c:ptCount val="%d"/>%s</c:numCache></c:numRef></c:val>'
+                 % (escape(vref), len(vals), ''.join('<c:pt idx="%d"><c:v>%s</c:v></c:pt>' % (j, v) for j, v in enumerate(vals))))
+        if kind == "lineChart": x.append('<c:smooth val="0"/>')
+        x.append('</c:ser>')
+    if kind == "barChart": x.append('<c:gapWidth val="150"/>' + ('<c:overlap val="100"/>' if grouping == "stacked" else ''))
+    if kind == "lineChart": x.append('<c:marker val="1"/>')
+    if kind == "pieChart": x.append('<c:firstSliceAng val="0"/>')
+    else: x.append('<c:axId val="51001"/><c:axId val="51002"/>')
+    x.append('</c:%s>' % kind)
+    if kind != "pieChart":
+        h = bar_dir == "bar"
+        x.append('<c:catAx><c:axId val="51001"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="%s"/>' % ("l" if h else "b"))
+        if cat_title: x.append(rich(cat_title))
+        x.append('<c:numFmt formatCode="General" sourceLinked="1"/><c:majorTickMark val="none"/><c:minorTickMark val="none"/><c:tickLblPos val="nextTo"/><c:crossAx val="51002"/><c:crosses val="autoZero"/><c:auto val="1"/><c:lblAlgn val="ctr"/><c:lblOffset val="100"/><c:noMultiLvlLbl val="0"/></c:catAx>')
+        x.append('<c:valAx><c:axId val="51002"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="%s"/><c:majorGridlines><c:spPr><a:ln w="9525"><a:solidFill><a:srgbClr val="D9D9D9"/></a:solidFill></a:ln></c:spPr></c:majorGridlines>' % ("b" if h else "l"))
+        if val_title: x.append(rich(val_title))
+        x.append('<c:numFmt formatCode="General" sourceLinked="1"/><c:majorTickMark val="none"/><c:minorTickMark val="none"/><c:tickLblPos val="nextTo"/><c:crossAx val="51001"/><c:crosses val="autoZero"/><c:crossBetween val="between"/></c:valAx>')
+    x.append('</c:plotArea>')
+    if legend: x.append('<c:legend><c:legendPos val="%s"/><c:overlay val="0"/></c:legend>' % legend)
+    x.append('<c:plotVisOnly val="1"/><c:dispBlanksAs val="gap"/></c:chart><c:spPr><a:solidFill><a:schemeClr val="bg1"/></a:solidFill><a:ln w="9525"><a:solidFill><a:srgbClr val="D9D9D9"/></a:solidFill></a:ln></c:spPr></c:chartSpace>')
+    return ''.join(x)
+
+def fx_charts(out):
+    st = Styles(); h = st.get(bold=True)
+    s = Sheet("Sales")
+    months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun"]
+    data = {"North": [42, 51, 38, 60, 72, 66], "South": [30, 28, 41, 45, 39, 52], "East": [18, 25, 22, 31, 29, 35]}
+    for c, v in zip("ABCDE", ("Month", "North", "South", "East", "Total")): s.put(c + "1", 's', v, style=h)
+    for i, m in enumerate(months):
+        r = i + 2
+        s.put("A%d" % r, 's', m)
+        for c, k in zip("BCD", ("North", "South", "East")): s.put("%s%d" % (c, r), 'n', data[k][i])
+        s.put("E%d" % r, 'n', sum(data[k][i] for k in data), f="SUM(B%d:D%d)" % (r, r))
+    def ser(cols, sheet="Sales"):
+        out = []
+        for c in cols:
+            k = {"B": "North", "C": "South", "D": "East", "E": "Total"}[c]
+            vals = data[k] if k in data else [sum(data[x][i] for x in data) for i in range(6)]
+            out.append(("%s!$%s$1" % (sheet, c), k, "%s!$A$2:$A$7" % sheet, months, "%s!$%s$2:$%s$7" % (sheet, c, c), vals))
+        return out
+    s.cols = [(1, 1, 10), (2, 5, 9)]
+    s.charts = [((6, 0, 11, 12), chart_part("barChart", ser("BCD"), "Sales by month", "Month", "Units", "r", "clustered", "col")),
+                ((12, 0, 17, 12), chart_part("barChart", ser("BCD"), "Stacked sales", None, "Units", "b", "stacked", "col")),
+                ((6, 13, 11, 25), chart_part("barChart", ser("BC"), "North and South", None, None, "r", "clustered", "bar")),
+                ((12, 13, 17, 25), chart_part("barChart", ser("BCD"), "Stacked by region", None, None, "b", "stacked", "bar")),
+                ((0, 8, 5, 22), chart_part("lineChart", ser("BCD"), "Trend", "Month", None, "r"))]
+    t = Sheet("Summary")
+    t.put("A1", 's', "Region", style=h); t.put("B1", 's', "Units", style=h)
+    for i, k in enumerate(("North", "South", "East"), 2):
+        t.put("A%d" % i, 's', k); t.put("B%d" % i, 'n', sum(data[k]), f="SUM(Sales!%s2:%s7)" % ("BCD"[i - 2], "BCD"[i - 2]))
+    t.cols = [(1, 2, 10)]
+    pie = [("Summary!$B$1", "Units", "Summary!$A$2:$A$4", ["North", "South", "East"], "Summary!$B$2:$B$4", [sum(data[k]) for k in ("North", "South", "East")])]
+    t.charts = [((3, 0, 8, 13), chart_part("pieChart", pie, "Share by region", None, None, "r")),
+                ((3, 14, 8, 26), chart_part("areaChart", ser("BCD"), "Area (kept as it is)", None, None, "b"))]
+    write_xlsx(os.path.join(out, "charts.xlsx"), [s, t], st)
+
 if __name__ == "__main__":
     out = sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "testdata", "public")
     os.makedirs(out, exist_ok=True)
     only = sys.argv[2:]   # optional fixture names, e.g. "styles"
-    for fn in (fx_arith, fx_functions, fx_formats, fx_layout, fx_types, fx_styles, fx_sheets, fx_conditional, fx_notes_links):
+    for fn in (fx_arith, fx_functions, fx_formats, fx_layout, fx_types, fx_styles, fx_sheets, fx_conditional, fx_notes_links, fx_charts):
         if not only or fn.__name__[3:] in only: fn(out)
     print("wrote", sorted(f for f in os.listdir(out) if f.endswith(".xlsx")))

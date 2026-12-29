@@ -255,6 +255,22 @@ priv fn file_demo(mut s: sheet.input.State) {
             } else {
                 sheet.input.update(mut s, sheet.input.Msg.Tool { op: "menu", arg: "freeze" })
             }
+        } else if parts.len() > 1 && (parts[1] == "chart" || parts[1] == "charts" || parts[1] == "pie" || parts[1] == "stacked") {
+            // Stage 10 on charts.xlsx: the Insert Chart dialog, a selected chart, or the pie sheet.
+            if parts[1] == "pie" { sheet.input.select_tab(mut s, std.num.min<u64>(1, s.sheet.tabs.len() - 1)) }
+            s.cur = sheet.model.Addr { row: 0, col: 0 }
+            s.ext = sheet.model.Addr { row: 6, col: 2 }
+            if parts[1] == "chart" {
+                sheet.input.update(mut s, sheet.input.Msg.Tool { op: "chart_open", arg: "" })
+                sheet.input.update(mut s, sheet.input.Msg.Tool { op: "chart_type", arg: "col_stacked" })
+                sheet.input.update(mut s, sheet.input.Msg.Text { text: "North and South", w: 1180.0, h: 560.0 })
+            } else if parts[1] == "charts" {
+                s.chart_sel = .Some(0)
+            } else if parts[1] == "stacked" {
+                s.left = 11
+            } else {
+                s.chart_sel = .Some(1)
+            }
         } else if parts.len() > 1 && parts[1] == "context" {
             let (x, y) = sheet.input.cell_origin(s, s.cur)
             sheet.input.update(mut s, sheet.input.Msg.Context { x: x + 40.0, y: y + 12.0, w: 1180.0, h: 560.0 })

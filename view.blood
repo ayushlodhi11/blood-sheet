@@ -194,7 +194,8 @@ pub fn draw(s: sheet.input.State, mut v: ui.View<sheet.input.Msg>) {
                 }
             }
             // Borders and frozen-pane dividers.
-            let edges = border_lines(s, rows, cols, xs, ys, ws, hs)
+            let cboxes = sheet.input.chart_boxes(s)
+            let edges = clip_edges(border_lines(s, rows, cols, xs, ys, ws, hs), cboxes)
             let fr = tab.freeze_rows
             let fc = tab.freeze_cols
             if fr > 0 || fc > 0 {
@@ -245,11 +246,12 @@ pub fn draw(s: sheet.input.State, mut v: ui.View<sheet.input.Msg>) {
                     }
                 }
             }
+            charts_layer(mut v, s, pal, cboxes, if dlg_rect is .Some(dr) { Option<(f32, f32, f32, f32)>.Some(dr) } else { menu_rect })
             smart_overlays(mut v, s, pal, rows, cols, xs, ys, ws, hs, grid_w, grid_h)
             if menu_rect is .Some(mr) { menu(mut v, s, pal, mr) }
             if dlg_rect is .Some(dr) {
                 v.rect("shade", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.srgb(20u8, 24u8, 32u8, 0.18)) }) })
-                if s.dlg == "cf" { cf_dialog(mut v, s, pal, dr) } else if s.dlg == "cfm" { cfm_dialog(mut v, s, pal, dr) } else if s.dlg == "note" || s.dlg == "link" || s.dlg == "dedup" || s.dlg == "t2c" { s9_dialog(mut v, s, pal, dr) } else { format_dialog(mut v, s, pal, dr) }
+                if s.dlg == "cf" { cf_dialog(mut v, s, pal, dr) } else if s.dlg == "cfm" { cfm_dialog(mut v, s, pal, dr) } else if s.dlg == "note" || s.dlg == "link" || s.dlg == "dedup" || s.dlg == "t2c" || s.dlg == "chart" { s9_dialog(mut v, s, pal, dr) } else { format_dialog(mut v, s, pal, dr) }
             }
         }
         v.on_input { move e =>
@@ -1252,7 +1254,7 @@ priv fn notes_overlay(mut v: ui.View<sheet.input.Msg>, s: sheet.input.State, row
 priv fn s9_dialog(mut v: ui.View<sheet.input.Msg>, s: sheet.input.State, pal: sheet.view.Pal, dr: (f32, f32, f32, f32)) {
     let lk = dlg_look(mut v, pal)
     let here = sheet.model.addr_name(s.cur.row, s.cur.col)
-    let title = if s.dlg == "note" { "Note on $here" } else if s.dlg == "link" { "Link in $here" } else if s.dlg == "dedup" { "Remove duplicates in ${s.dd_range.name()}" } else { "Text to columns: ${s.selection().name()}" }
+    let title = if s.dlg == "chart" { if s.chart_edit is .Some(_) { "Edit chart" } else { "Insert chart from ${s.chart_range.name()}" } } else if s.dlg == "note" { "Note on $here" } else if s.dlg == "link" { "Link in $here" } else if s.dlg == "dedup" { "Remove duplicates in ${s.dd_range.name()}" } else { "Text to columns: ${s.selection().name()}" }
     v.col("dlg", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: dr.0, top: dr.1, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
         v.col("panel", ui.Box { w: .Fixed(dr.2), h: .Fixed(dr.3), gap: 10.0, style: lk.panel }) { mut v =>
             put(mut v, "title", title, .Fill, .Fixed(22.0), ui.StyleId.none(), lk.title, .Start)
@@ -1260,6 +1262,7 @@ priv fn s9_dialog(mut v: ui.View<sheet.input.Msg>, s: sheet.input.State, pal: sh
                 if s.dlg == "note" { note_body(mut v, s, lk) }
                 else if s.dlg == "link" { link_body(mut v, s, lk) }
                 else if s.dlg == "dedup" { dedup_body(mut v, s, lk) }
+                else if s.dlg == "chart" { chart_dlg_body(mut v, s, lk) }
                 else { t2c_body(mut v, s, lk) }
             }
             dlg_foot(mut v, lk)
@@ -1348,5 +1351,466 @@ priv fn t2c_body(mut v: ui.View<sheet.input.Msg>, s: sheet.input.State, lk: shee
                 for j in 0..std.num.min<u64>(parts.len(), 6) { put(mut v, "c$j", short(parts[j], 14), .Fixed(90.0), .Fixed(20.0), cell, lk.t, .Start) }
             }
         }
+    }
+}
+
+// ---------- stage 10: charts ----------
+
+/// Series colours: our own palette.
+priv fn chart_color(i: u64) -> ui.Color {
+    let cs: Vec<(u8, u8, u8)> = [(37, 99, 235), (245, 158, 11), (16, 163, 127), (220, 38, 38), (124, 58, 237), (14, 165, 183), (219, 39, 119), (100, 116, 139)]
+    let c = cs[i % cs.len()]
+    rgb(c.0, c.1, c.2)
+}
+
+/// Cell borders under charts are not drawn (a chart frame covers its cells).
+priv fn clip_edges(edges: Vec<sheet.view.Line>, boxes: Vec<(u64, f32, f32, f32, f32)>) -> Vec<sheet.view.Line> {
+    let out = edges.clone()
+    for b in boxes {
+        let next: Vec<sheet.view.Line> = []
+        for l in out {
+            let horiz = l.y0 == l.y1
+            let vert = l.x0 == l.x1
+            if horiz && l.y0 >= b.2 - 1.0 && l.y0 <= b.2 + b.4 + 1.0 {
+                let a = std.f32.min(l.x0, l.x1)
+                let z = std.f32.max(l.x0, l.x1)
+                if z <= b.1 || a >= b.1 + b.3 {
+                    next.push(l)
+                    continue
+                }
+                if a < b.1 { next.push(Line { x0: a, y0: l.y0, x1: b.1, y1: l.y1, w: l.w, ink: l.ink, dash: l.dash, duty: l.duty }) }
+                if z > b.1 + b.3 { next.push(Line { x0: b.1 + b.3, y0: l.y0, x1: z, y1: l.y1, w: l.w, ink: l.ink, dash: l.dash, duty: l.duty }) }
+            } else if vert && l.x0 >= b.1 - 1.0 && l.x0 <= b.1 + b.3 + 1.0 {
+                let a = std.f32.min(l.y0, l.y1)
+                let z = std.f32.max(l.y0, l.y1)
+                if z <= b.2 || a >= b.2 + b.4 {
+                    next.push(l)
+                    continue
+                }
+                if a < b.2 { next.push(Line { x0: l.x0, y0: a, x1: l.x1, y1: b.2, w: l.w, ink: l.ink, dash: l.dash, duty: l.duty }) }
+                if z > b.2 + b.4 { next.push(Line { x0: l.x0, y0: b.2 + b.4, x1: l.x1, y1: z, w: l.w, ink: l.ink, dash: l.dash, duty: l.duty }) }
+            } else {
+                next.push(l)
+            }
+        }
+        out = next
+    }
+    out
+}
+
+/// Round axis limits and step for values from lo to hi.
+pub fn nice_scale(lo: f64, hi: f64) -> (f64, f64, f64) {
+    let a = std.f64.min(lo, 0.0)
+    let b = std.f64.max(hi, 0.0)
+    if b - a <= 0.0 { b = a + 1.0 }
+    let raw = (b - a) / 5.0
+    let mag = std.f64.pow(10.0, std.f64.floor(std.f64.log10(raw)))
+    let f = raw / mag
+    let step = (if f <= 1.0 { 1.0 } else if f <= 2.0 { 2.0 } else if f <= 2.5 { 2.5 } else if f <= 5.0 { 5.0 } else { 10.0 }) * mag
+    (std.f64.floor(a / step) * step, std.f64.ceil(b / step) * step, step)
+}
+
+/// An axis label: whole numbers plain, large ones shortened.
+priv fn axis_num(x: f64) -> str {
+    let a = std.f64.abs(x)
+    if a >= 1000000000.0 { return "${sheet.formula.num_raw(std.f64.round(x / 100000000.0) / 10.0)}B" }
+    if a >= 1000000.0 { return "${sheet.formula.num_raw(std.f64.round(x / 100000.0) / 10.0)}M" }
+    if a >= 10000.0 { return "${sheet.formula.num_raw(std.f64.round(x / 100.0) / 10.0)}k" }
+    sheet.formula.num_raw(std.f64.round(x * 1000000.0) / 1000000.0)
+}
+
+/// A positioned text label inside a chart frame.
+priv fn chart_label(mut v: ui.View<sheet.input.Msg>, key: str, text: str, x: f32, y: f32, w: f32, h: f32, ink: ui.StyleId, justify: ui.Justify) {
+    v.col(key, ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
+        put(mut v, "t", text, .Fixed(std.f32.max(w, 1.0)), .Fixed(h), ui.StyleId.none(), ink, justify)
+    }
+}
+
+/// A positioned filled box inside a chart frame.
+priv fn chart_rect(mut v: ui.View<sheet.input.Msg>, key: str, x: f32, y: f32, w: f32, h: f32, style: ui.StyleId) {
+    if w <= 0.0 || h <= 0.0 { return }
+    v.col(key, ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
+        v.rect("r", ui.Box { w: .Fixed(w), h: .Fixed(h), style })
+    }
+}
+
+/// The charts of the active sheet over the grid (S10-2). Lines and pie slices are canvas
+/// shapes, which draw above everything, so they are left out where a menu or dialog is open over
+/// the chart.
+priv fn charts_layer(mut v: ui.View<sheet.input.Msg>, s: sheet.input.State, pal: sheet.view.Pal, boxes: Vec<(u64, f32, f32, f32, f32)>, cover: Option<(f32, f32, f32, f32)>) {
+    for b in boxes {
+        let i = b.0
+        let shapes = if cover is .Some(m) { b.1 + b.3 < m.0 || b.1 > m.0 + m.2 || b.2 + b.4 < m.1 || b.2 > m.1 + m.3 } else { true }
+        let on = s.chart_sel == .Some(i)
+        // A chart scrolled partly under the headers is clipped there: its frame is aligned to the
+        // bottom-right of a clipping box that starts at the headers.
+        let cx = std.f32.max(b.1, sheet.input.HDR_W)
+        let cy = std.f32.max(b.2, sheet.input.HDR_H)
+        let vw = b.3 - (cx - b.1)
+        let vh = b.4 - (cy - b.2)
+        if vw <= 1.0 || vh <= 1.0 { continue }
+        let clip = v.style(ui.Style { clip_children: true })
+        v.col("chart$i", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: cx, top: cy, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
+            v.col("clip", ui.Box { w: .Fixed(vw), h: .Fixed(vh), align: .End, justify: .End, style: clip }) { mut v =>
+                chart_frame(mut v, s, pal, i, b.3, b.4, on, shapes && cx == b.1 && cy == b.2)
+            }
+        }
+    }
+}
+
+priv fn chart_frame(mut v: ui.View<sheet.input.Msg>, s: sheet.input.State, pal: sheet.view.Pal, i: u64, w: f32, h: f32, on: bool, shapes: bool) {
+    let k = s.sheet.active
+    let c = s.sheet.tabs[k].charts[i]
+    let frame = v.style(ui.Style { bg: .Some(rgb(255, 255, 255)), border_w: if on { 2.0 } else { 1.0 }, border: .Some(if on { pal.accent } else { rgb(200, 204, 211) }), radius: 3.0, clip_children: true, shadow_blur: if on { 10.0 } else { 0.0 }, shadow_alpha: 0.18 })
+    let t_title = v.style(ui.Style { color: .Some(pal.ink), font: ui.Font { size_pt: 13.0, face: ui.FACE_BOLD, explicit_face: true } })
+    let t_lab = v.style(ui.Style { color: .Some(pal.muted), font: ui.Font { size_pt: 10.0 } })
+    let t_axis = v.style(ui.Style { color: .Some(pal.ink), font: ui.Font { size_pt: 10.5, face: ui.FACE_BOLD, explicit_face: true } })
+    v.stack("f", ui.Box { w: .Fixed(w), h: .Fixed(h), style: frame }) { mut v =>
+        let top: f32 = 8.0
+        if !c.title.is_empty() {
+            chart_label(mut v, "title", short(c.title, 60), 8.0, 6.0, w - 16.0, 20.0, t_title, .Center)
+            top = 30.0
+        }
+        if c.kind == "other" {
+            let what = if c.label.is_empty() { "chart" } else { c.label.clone() }
+            chart_label(mut v, "o1", "This $what is kept as it is", 8.0, h / 2.0 - 18.0, w - 16.0, 18.0, t_axis, .Center)
+            chart_label(mut v, "o2", "(not drawn here; saved back unchanged)", 8.0, h / 2.0 + 2.0, w - 16.0, 16.0, t_lab, .Center)
+        } else {
+            chart_body(mut v, s, c, w, h, top, shapes, t_lab, t_axis)
+        }
+        if on {
+            let hs = v.style(ui.Style { bg: .Some(pal.accent), border_w: 1.0, border: .Some(rgb(255, 255, 255)) })
+            chart_rect(mut v, "hdl", w - sheet.input.HANDLE - 1.0, h - sheet.input.HANDLE - 1.0, sheet.input.HANDLE, sheet.input.HANDLE, hs)
+        }
+    }
+}
+
+/// Plot, axes, labels and legend of a chart drawn in a frame w by h; content starts at `top`.
+priv fn chart_body(mut v: ui.View<sheet.input.Msg>, s: sheet.input.State, c: sheet.model.Chart, w: f32, h: f32, top0: f32, shapes: bool, t_lab: ui.StyleId, t_axis: ui.StyleId) {
+    let top = top0
+    let d = s.sheet.chart_data(c, s.sheet.active)
+    let m = d.vals.len()
+    let n = d.cats.len()
+    if m == 0 || n == 0 {
+        chart_label(mut v, "empty", "No data in the chart's ranges", 8.0, h / 2.0 - 8.0, w - 16.0, 16.0, t_lab, .Center)
+        return
+    }
+    let pie = c.kind == "pie"
+    // Legend: series names (categories for a pie).
+    let entries: Vec<str> = []
+    if pie { for t in d.cats { entries.push(t.clone()) } } else { for t in d.names { entries.push(t.clone()) } }
+    let right: f32 = 12.0
+    let bottom: f32 = 8.0
+    let side = c.legend && (c.legend_pos == "r" || c.legend_pos == "l" || c.legend_pos.is_empty())
+    let lw: f32 = 0.0
+    if c.legend {
+        if side {
+            for t in entries { lw = std.f32.max(lw, std.f32.min(char_w(t), 110.0)) }
+            lw += 26.0
+            let lx = if c.legend_pos == "l" { 8.0 } else { w - lw - 6.0 }
+            let n_show = std.num.min<u64>(entries.len(), ((h - top - 10.0) / 18.0).to_u64())
+            let ly = top + (h - top - n_show.to_f32() * 18.0) / 2.0
+            for e in 0..n_show {
+                chart_rect(mut v, "lk$e", lx, ly + e.to_f32() * 18.0 + 4.0, 10.0, 10.0, v.style(ui.Style { bg: .Some(chart_color(e)), radius: 2.0 }))
+                chart_label(mut v, "lt$e", short(entries[e], 18), lx + 15.0, ly + e.to_f32() * 18.0, lw - 18.0, 18.0, t_lab, .Start)
+            }
+            if c.legend_pos == "l" { lw += 4.0 } else { right = lw + 10.0 }
+        } else {
+            let total: f32 = 0.0
+            let shown: u64 = 0
+            for t in entries {
+                let ew = std.f32.min(char_w(t), 90.0) + 26.0
+                if total + ew > w - 20.0 { break }
+                total += ew
+                shown += 1
+            }
+            let lx = (w - total) / 2.0
+            let ly = if c.legend_pos == "t" { top } else { h - 22.0 }
+            for e in 0..shown {
+                let ew = std.f32.min(char_w(entries[e]), 90.0) + 26.0
+                chart_rect(mut v, "lk$e", lx, ly + 5.0, 10.0, 10.0, v.style(ui.Style { bg: .Some(chart_color(e)), radius: 2.0 }))
+                chart_label(mut v, "lt$e", short(entries[e], 14), lx + 14.0, ly, ew - 14.0, 20.0, t_lab, .Start)
+                lx += ew
+            }
+            if c.legend_pos == "t" { top += 22.0 } else { bottom = 28.0 }
+        }
+    }
+    let left: f32 = if c.legend && c.legend_pos == "l" { lw + 8.0 } else { 8.0 }
+    // Canvas limits (S10-8): too many points is said, not drawn in part.
+    let points: u64 = 0
+    for vs in d.vals { points += vs.len() }
+    if (pie && d.vals[0].len() > 200) || (c.kind == "line" && points > 4800) {
+        chart_label(mut v, "many", "Too many points to draw (${if pie { d.vals[0].len() } else { points }})", left, h / 2.0 - 8.0, w - left - right, 16.0, t_lab, .Center)
+        return
+    }
+    if pie {
+        pie_plot(mut v, d, left, top, w - left - right, h - top - bottom, shapes)
+        return
+    }
+    // Value range (stacks add up per category).
+    let lo: f64 = 0.0
+    let hi: f64 = 0.0
+    for j in 0..n {
+        let pos: f64 = 0.0
+        let neg: f64 = 0.0
+        for k in 0..m {
+            if j >= d.vals[k].len() { continue }
+            let x = d.vals[k][j]
+            if c.stacked {
+                if x >= 0.0 { pos += x } else { neg += x }
+            } else {
+                lo = std.f64.min(lo, x)
+                hi = std.f64.max(hi, x)
+            }
+        }
+        if c.stacked {
+            lo = std.f64.min(lo, neg)
+            hi = std.f64.max(hi, pos)
+        }
+    }
+    let sc = nice_scale(lo, hi)
+    let ticks: Vec<f64> = []
+    let t = sc.0
+    while t <= sc.1 + sc.2 / 1000.0 && ticks.len() < 12 {
+        ticks.push(t)
+        t += sc.2
+    }
+    let horiz = c.kind == "bar"
+    let lab_w: f32 = 0.0
+    if horiz {
+        for cat in d.cats { lab_w = std.f32.max(lab_w, std.f32.min(char_w(cat), 90.0)) }
+    } else {
+        for x in ticks { lab_w = std.f32.max(lab_w, char_w(axis_num(x))) }
+    }
+    let y_title_h: f32 = if c.y_title.is_empty() || horiz { 0.0 } else { 16.0 }
+    let x_title_h: f32 = if c.x_title.is_empty() { 0.0 } else { 16.0 }
+    let px = left + lab_w + 8.0
+    let py = top + y_title_h + 4.0
+    let pw = w - px - right
+    let ph = h - py - bottom - 16.0 - x_title_h - (if horiz && !c.y_title.is_empty() { 16.0 } else { 0.0 })
+    if pw < 20.0 || ph < 20.0 { return }
+    let grid = v.style(ui.Style { bg: .Some(rgb(229, 231, 235)) })
+    let axis = v.style(ui.Style { bg: .Some(rgb(156, 163, 175)) })
+    let span = sc.1 - sc.0
+    // Gridlines and value labels.
+    for q in 0..ticks.len() {
+        let f = ((ticks[q] - sc.0) / span).to_f32()
+        if horiz {
+            let gx = px + pw * f
+            chart_rect(mut v, "g$q", gx, py, 1.0, ph, grid)
+            chart_label(mut v, "vl$q", axis_num(ticks[q]), gx - 30.0, py + ph + 2.0, 60.0, 14.0, t_lab, .Center)
+        } else {
+            let gy = py + ph * (1.0 - f)
+            chart_rect(mut v, "g$q", px, gy, pw, 1.0, grid)
+            chart_label(mut v, "vl$q", axis_num(ticks[q]), left, gy - 7.0, lab_w + 2.0, 14.0, t_lab, .End)
+        }
+    }
+    let zero = ((0.0 - sc.0) / span).to_f32()
+    if horiz { chart_rect(mut v, "ax", px + pw * zero, py, 1.0, ph, axis) } else { chart_rect(mut v, "ax", px, py + ph * (1.0 - zero), pw, 1.0, axis) }
+    // Category labels: every one that fits.
+    let gw = (if horiz { ph } else { pw }) / n.to_f32()
+    let every: u64 = 1
+    if !horiz {
+        let widest: f32 = 0.0
+        for cat in d.cats { widest = std.f32.max(widest, std.f32.min(char_w(cat), 80.0)) }
+        while gw * every.to_f32() < widest + 6.0 && every < n { every += 1 }
+    } else {
+        while gw * every.to_f32() < 13.0 && every < n { every += 1 }
+    }
+    for j in 0..n {
+        if j % every != 0 { continue }
+        if horiz {
+            let cy = py + ph - (j.to_f32() + 0.5) * gw
+            chart_label(mut v, "cl$j", short(d.cats[j], 14), left, cy - 7.0, lab_w + 2.0, 14.0, t_lab, .End)
+        } else {
+            let cx = px + (j.to_f32() + 0.5) * gw
+            chart_label(mut v, "cl$j", short(d.cats[j], 12), cx - gw * every.to_f32() / 2.0, py + ph + 3.0, gw * every.to_f32(), 14.0, t_lab, .Center)
+        }
+    }
+    // Axis titles: the category axis title under its labels; the value axis title above (or under) the plot.
+    if !c.x_title.is_empty() {
+        if horiz {
+            chart_label(mut v, "xt", short(c.x_title, 30), left, top, lab_w + 40.0, 14.0, t_axis, .Start)
+        } else {
+            chart_label(mut v, "xt", short(c.x_title, 40), px, py + ph + 18.0, pw, 14.0, t_axis, .Center)
+        }
+    }
+    if !c.y_title.is_empty() {
+        if horiz {
+            chart_label(mut v, "yt", short(c.y_title, 40), px, py + ph + 18.0, pw, 14.0, t_axis, .Center)
+        } else {
+            chart_label(mut v, "yt", short(c.y_title, 30), left, top, pw, 14.0, t_axis, .Start)
+        }
+    }
+    if c.kind == "line" {
+        line_plot(mut v, d, px, py, pw, ph, sc, shapes)
+        return
+    }
+    // Bars and columns: boxes, not canvas shapes.
+    if m * n > 600 {
+        chart_label(mut v, "many", "Too many points to draw (${m * n})", px, py + ph / 2.0 - 8.0, pw, 16.0, t_lab, .Center)
+        return
+    }
+    let bw = if c.stacked { gw * 0.6 } else { gw * 0.72 / m.to_f32() }
+    for j in 0..n {
+        let g0 = (j.to_f32() + 0.5) * gw - (if c.stacked { bw / 2.0 } else { bw * m.to_f32() / 2.0 })
+        let pos: f64 = 0.0
+        let neg: f64 = 0.0
+        for k in 0..m {
+            if j >= d.vals[k].len() || !d.has[k][j] { continue }
+            let x = d.vals[k][j]
+            let a: f64 = 0.0
+            let b: f64 = x
+            if c.stacked {
+                if x >= 0.0 {
+                    a = pos
+                    pos += x
+                    b = pos
+                } else {
+                    a = neg
+                    neg += x
+                    b = neg
+                }
+            }
+            let fa = ((std.f64.min(a, b) - sc.0) / span).to_f32()
+            let fb = ((std.f64.max(a, b) - sc.0) / span).to_f32()
+            let off = if c.stacked { g0 } else { g0 + bw * k.to_f32() }
+            let st = v.style(ui.Style { bg: .Some(chart_color(k)) })
+            if horiz {
+                chart_rect(mut v, "b${j}_$k", px + pw * fa, py + ph - off - bw, std.f32.max(pw * (fb - fa), 1.0), std.f32.max(bw - 1.0, 1.0), st)
+            } else {
+                chart_rect(mut v, "b${j}_$k", px + off, py + ph * (1.0 - fb), std.f32.max(bw - 1.0, 1.0), std.f32.max(ph * (fb - fa), 1.0), st)
+            }
+        }
+    }
+}
+
+/// Text width estimate for labels (10pt).
+priv fn char_w(t: str) -> f32 { sheet.model.char_count(t).to_f32() * 6.2 }
+
+/// Line chart: canvas strokes, split over as many canvases as they need (at most 240 each),
+/// plus box markers where there is room.
+priv fn line_plot(mut v: ui.View<sheet.input.Msg>, d: sheet.model.ChartData, px: f32, py: f32, pw: f32, ph: f32, sc: (f64, f64, f64), shapes: bool) {
+    let n = d.cats.len()
+    let gw = pw / n.to_f32()
+    let span = sc.1 - sc.0
+    let segs: Vec<(f32, f32, f32, f32, u64)> = []
+    let marks: Vec<(f32, f32, u64)> = []
+    for k in 0..d.vals.len() {
+        let prev: Option<(f32, f32)> = .None
+        for j in 0..d.vals[k].len() {
+            if !d.has[k][j] {
+                prev = .None
+                continue
+            }
+            let x = (j.to_f32() + 0.5) * gw
+            let y = ph * (1.0 - ((d.vals[k][j] - sc.0) / span).to_f32())
+            if prev is .Some(p) { segs.push((p.0, p.1, x, y, k)) }
+            prev = .Some((x, y))
+            marks.push((x, y, k))
+        }
+    }
+    if segs.len() > 4800 { return }
+    if shapes {
+        let chunks = (segs.len() + 239) / 240
+        for q in 0..chunks {
+            let lo = q * 240
+            let hi = std.num.min<u64>(segs.len(), lo + 240)
+            v.col("lc$q", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: px, top: py, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
+                v.canvas("cv", ui.Size { w: pw, h: ph }) { mut cx, _t =>
+                    for i in lo..hi {
+                        let sg = segs[i]
+                        cx.line(ui.canvas.Pt { x: sg.0, y: sg.1 }, ui.canvas.Pt { x: sg.2, y: sg.3 }, ui.canvas.StrokeStyle { width: 2.0, ink: chart_color(sg.4) })
+                    }
+                }
+            }
+        }
+    }
+    if marks.len() <= 240 && gw >= 8.0 {
+        for i in 0..marks.len() {
+            let mk = marks[i]
+            chart_rect(mut v, "mk$i", px + mk.0 - 3.0, py + mk.1 - 3.0, 6.0, 6.0, v.style(ui.Style { bg: .Some(chart_color(mk.2)), radius: 3.0, border_w: 1.0, border: .Some(rgb(255, 255, 255)) }))
+        }
+    }
+}
+
+/// Pie chart of the first series: triangle fans split over canvases of at most 120 triangles,
+/// with white lines between slices.
+priv fn pie_plot(mut v: ui.View<sheet.input.Msg>, d: sheet.model.ChartData, x: f32, y: f32, w: f32, h: f32, shapes: bool) {
+    if !shapes || w < 20.0 || h < 20.0 { return }
+    let vals = d.vals[0]
+    let total: f64 = 0.0
+    for j in 0..vals.len() {
+        if d.has[0][j] && vals[j] > 0.0 { total += vals[j] }
+    }
+    if total <= 0.0 { return }
+    let r = std.f32.min(w, h) / 2.0 - 4.0
+    let cx0 = w / 2.0
+    let cy0 = h / 2.0
+    let tris: Vec<(f32, f32, f32, f32, u64)> = []
+    let cuts: Vec<(f32, f32)> = []
+    let a: f64 = 0.0 - std.f64.HALF_PI
+    for j in 0..vals.len() {
+        if !d.has[0][j] || vals[j] <= 0.0 { continue }
+        let sweep = vals[j] / total * 2.0 * std.f64.PI
+        let steps = std.num.max<u64>(1, std.f64.ceil(sweep / (2.0 * std.f64.PI) * 96.0).to_u64())
+        for q in 0..steps {
+            let t0 = a + sweep * q.to_f64() / steps.to_f64()
+            let t1 = a + sweep * (q + 1).to_f64() / steps.to_f64()
+            // Neighbours overlap a little, so their anti-aliased edges leave no seams.
+            let t2 = t1 + 0.02
+            tris.push(((std.f64.cos(t0).to_f32()), (std.f64.sin(t0).to_f32()), (std.f64.cos(t2).to_f32()), (std.f64.sin(t2).to_f32()), j))
+        }
+        cuts.push((std.f64.cos(a).to_f32(), std.f64.sin(a).to_f32()))
+        a += sweep
+    }
+    if tris.len() > 1200 { return }
+    let chunks = (tris.len() + 119) / 120
+    for q in 0..chunks {
+        let lo = q * 120
+        let hi = std.num.min<u64>(tris.len(), lo + 120)
+        let last = q + 1 == chunks
+        v.col("pc$q", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
+            v.canvas("cv", ui.Size { w, h }) { mut cx, _t =>
+                for i in lo..hi {
+                    let tr = tris[i]
+                    // The inner corner starts just past the centre, so the centre is covered too.
+                    let mx = (tr.0 + tr.2) / 2.0
+                    let my = (tr.1 + tr.3) / 2.0
+                    cx.tri_solid(ui.canvas.Pt { x: cx0 - 2.0 * mx, y: cy0 - 2.0 * my }, ui.canvas.Pt { x: cx0 + r * tr.0, y: cy0 + r * tr.1 }, ui.canvas.Pt { x: cx0 + r * tr.2, y: cy0 + r * tr.3 }, chart_color(tr.4), 0u32)
+                }
+                if last && cuts.len() > 1 {
+                    for p in cuts {
+                        cx.line(ui.canvas.Pt { x: cx0, y: cy0 }, ui.canvas.Pt { x: cx0 + r * p.0, y: cy0 + r * p.1 }, ui.canvas.StrokeStyle { width: 1.5, ink: rgb(255, 255, 255) })
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The Insert Chart / Edit chart dialog: type, titles and legend.
+priv fn chart_dlg_body(mut v: ui.View<sheet.input.Msg>, s: sheet.input.State, lk: sheet.view.DlgLook) {
+    put(mut v, "h", "Type", .Fill, .Fixed(16.0), ui.StyleId.none(), lk.tm, .Start)
+    v.row("types", ui.Box { w: .Fill, h: .Fixed(26.0), gap: 4.0 }) { mut v =>
+        let ws: Vec<f32> = [76.0, 118.0, 56.0, 100.0, 60.0, 52.0]
+        let ts = sheet.model.chart_types()
+        for k in 0..ts.len() {
+            put(mut v, "c$k", ts[k].1, .Fixed(ws[k]), .Fixed(24.0), if ts[k].0 == s.chart_type { lk.btn_on } else { lk.btn }, lk.t, .Center)
+            v.on_click(sheet.input.Msg.Tool { op: "chart_type", arg: ts[k].0.clone() })
+        }
+    }
+    value_field(mut v, "v1", "Title", s.fv1, s.ffield == 0, "0", lk)
+    if s.chart_type != "pie" { put(mut v, "axh", "Axis titles (Tab moves between the fields)", .Fill, .Fixed(16.0), ui.StyleId.none(), lk.tm, .Start) }
+    if s.chart_type == "pie" {
+        put(mut v, "nopie", "Pie charts have no axes: the legend shows the categories.", .Fill, .Fixed(18.0), ui.StyleId.none(), lk.tm, .Start)
+    } else {
+        value_field(mut v, "v2", "Categories", s.fv2, s.ffield == 1, "1", lk)
+        value_field(mut v, "v3", "Values", s.fv3, s.ffield == 2, "2", lk)
+    }
+    put(mut v, "leg", if s.chart_legend { "☑ Show the legend" } else { "☐ Show the legend" }, .Fixed(170.0), .Fixed(24.0), if s.chart_legend { lk.btn_on } else { lk.btn }, lk.t, .Center)
+    v.on_click(sheet.input.Msg.Tool { op: "chart_legend", arg: "" })
+    if s.chart_edit is .None {
+        put(mut v, "tip", "Series come from columns; a text first row names them, a text first column gives the categories.", .Fill, .Fixed(18.0), ui.StyleId.none(), lk.tm, .Start)
     }
 }

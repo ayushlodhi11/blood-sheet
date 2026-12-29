@@ -1,0 +1,490 @@
+/// Stage 10: reading and writing charts: the worksheet's drawing part, its anchored chart frames
+/// and one chart part (DrawingML chart XML) per chart.
+namespace sheet.xlsx
+
+pub const REL_DRAWING: str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing"
+pub const REL_CHART: str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart"
+pub const CT_DRAWING: str = "application/vnd.openxmlformats-officedocument.drawing+xml"
+pub const CT_CHART: str = "application/vnd.openxmlformats-officedocument.drawingml.chart+xml"
+pub const NS_XDR: str = "http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing"
+pub const NS_A: str = "http://schemas.openxmlformats.org/drawingml/2006/main"
+pub const NS_C: str = "http://schemas.openxmlformats.org/drawingml/2006/chart"
+
+// ---------- reading ----------
+
+/// Reads the charts of one worksheet (from its drawing part) into its tab.
+pub fn read_charts(mut t: sheet.model.Tab, parts: Vec<sheet.xlsx.ZipEntry>, sheet_path: str, xml: str) {
+    if !xml.contains("drawing") { return }
+    let rid = element_id(xml, "drawing")
+    if rid.is_empty() { return }
+    let path = for rel in rels_of(parts, sheet_path) {
+        if rel.0 == rid { break rel.2.clone() }
+    } else { "" }
+    if path.is_empty() { return }
+    let dx = text_of_part(parts, path)
+    if dx.is_empty() { return }
+    t.drawing_path = path.clone()
+    let drels = rels_of(parts, path)
+    let r = XReader.new(dx)
+    let depth: u64 = 0
+    loop {
+        let e = r.next()
+        if e.kind == XKind.End { break }
+        if e.kind == XKind.Open {
+            if depth == 0 {
+                t.drawing_head = dx[e.start..e.end].clone()
+                depth = 1
+                continue
+            }
+            // An anchor: a chart frame, or something else kept as it is.
+            let start = e.start
+            let name = e.name.clone()
+            r.skip()
+            let raw = dx[start..r.pos].clone()
+            let cid = element_id(raw, "chart")
+            if name != "twoCellAnchor" || cid.is_empty() || !raw.contains("graphicFrame") {
+                t.drawing_keep.push(raw)
+                continue
+            }
+            let cpath = for rel in drels {
+                if rel.0 == cid { break rel.2.clone() }
+            } else { "" }
+            let cxml = text_of_part(parts, cpath)
+            if cxml.is_empty() {
+                t.drawing_keep.push(raw)
+                continue
+            }
+            let c = parse_chart(cxml)
+            c.path = cpath
+            read_anchor(mut c, raw)
+            t.charts.push(c)
+        }
+    }
+}
+
+priv fn text_of_part(parts: Vec<sheet.xlsx.ZipEntry>, name: str) -> str {
+    if name.is_empty() { return "" }
+    for p in parts {
+        if p.name == name { return std.text.from_utf8_lossy(p.data.view_of()) }
+    }
+    ""
+}
+
+/// The relationship id of the first `<tag r:id=...>` element, or "".
+priv fn element_id(xml: str, tag: str) -> str {
+    let r = XReader.new(xml)
+    loop {
+        let e = r.next()
+        if e.kind == XKind.End { break }
+        if (e.kind == XKind.Empty || e.kind == XKind.Open) && e.name == tag {
+            if attr(e.attrs, "id") is .Some(id) { return id }
+        }
+    }
+    ""
+}
+
+priv fn num_text(t: str) -> u64 {
+    match sheet.formula.parse_number(std.text.trim(t)) {
+        .Some(x) => if x > 0.0 { std.f64.trunc(x).to_u64() } else { 0 }
+        .None => 0
+    }
+}
+
+/// The two corners and the frame name of a two-cell anchor.
+priv fn read_anchor(mut c: sheet.model.Chart, raw: str) {
+    let r = XReader.new(raw)
+    let corner = ""
+    let field = ""
+    loop {
+        let e = r.next()
+        if e.kind == XKind.End { break }
+        if e.kind == XKind.Open && (e.name == "from" || e.name == "to") { corner = e.name.clone() }
+        else if e.kind == XKind.Open && (e.name == "col" || e.name == "colOff" || e.name == "row" || e.name == "rowOff") { field = e.name.clone() }
+        else if e.kind == XKind.Close && (e.name == "from" || e.name == "to") { corner = "" }
+        else if e.kind == XKind.Close { field = "" }
+        else if e.kind == XKind.Text && !field.is_empty() && !corner.is_empty() {
+            let v = num_text(e.text)
+            let p = if corner == "from" { c.from } else { c.to }
+            if field == "col" { p.col = v } else if field == "colOff" { p.dx = v } else if field == "row" { p.row = v } else { p.dy = v }
+            if corner == "from" { c.from = p } else { c.to = p }
+        } else if (e.kind == XKind.Empty || e.kind == XKind.Open) && e.name == "cNvPr" && c.name.is_empty() {
+            c.name = attr(e.attrs, "name") ?? ""
+        }
+    }
+}
+
+priv fn chart_kinds() -> Vec<str> {
+    ["barChart", "bar3DChart", "lineChart", "line3DChart", "pieChart", "pie3DChart", "doughnutChart", "areaChart", "area3DChart", "scatterChart", "radarChart", "bubbleChart", "stockChart", "surfaceChart", "surface3DChart", "ofPieChart"]
+}
+
+/// A plain name for a chart type element ("areaChart" -> "area chart").
+priv fn kind_label(tag: str) -> str {
+    let out = ""
+    for i in 0..tag.len() {
+        let c = tag.byte(i)
+        if c >= 'A' && c <= 'Z' {
+            out.push(" ")
+            out.push(std.text.lower(tag[i..i + 1]))
+        } else {
+            out.push(tag[i..i + 1])
+        }
+    }
+    out.replace("3 d", " 3-D").replace("  ", " ")
+}
+
+/// Reads a chart part: type, grouping, titles, legend and series.
+pub fn parse_chart(xml: str) -> sheet.model.Chart {
+    let c = sheet.model.Chart { raw: xml.clone(), legend: false }
+    let types: Vec<str> = []
+    let bar_dir = "col"
+    let grouping = ""
+    let path: Vec<str> = []
+    let se = sheet.model.Series {}
+    let r = XReader.new(xml)
+    loop {
+        let e = r.next()
+        if e.kind == XKind.End { break }
+        let last = if path.is_empty() { "" } else { path[path.len() - 1].clone() }
+        if e.kind == XKind.Open || e.kind == XKind.Empty {
+            if last == "plotArea" && chart_kinds().contains(e.name) { types.push(e.name.clone()) }
+            if e.name == "legend" && last == "chart" { c.legend = true }
+            let val = attr(e.attrs, "val") ?? ""
+            if e.name == "barDir" { bar_dir = val.clone() }
+            if e.name == "grouping" && types.len() == 1 { grouping = val.clone() }
+            if e.name == "legendPos" && last == "legend" { c.legend_pos = val.clone() }
+            if e.name == "ser" { se = sheet.model.Series {} }
+            if e.kind == XKind.Open { path.push(e.name.clone()) }
+        } else if e.kind == XKind.Close {
+            if e.name == "ser" && types.len() == 1 { c.series.push(se.clone()) }
+            if !path.is_empty() { path.truncate(path.len() - 1) }
+        } else if e.kind == XKind.Text {
+            if last != "t" && last != "v" && last != "f" { continue }
+            let owner = title_owner(path)
+            if !owner.is_empty() {
+                if last == "f" { continue }
+                if owner == "chart" { c.title.push(e.text) } else if owner == "valAx" { c.y_title.push(e.text) } else { c.x_title.push(e.text) }
+                continue
+            }
+            let part = ser_part(path)
+            if part == "tx" {
+                if last == "f" { se.name_ref = e.text.clone() } else if last == "v" { se.name = e.text.clone() }
+            } else if part == "cat" {
+                if last == "f" { se.cat_ref = e.text.clone() } else if last == "v" { se.cats.push(e.text.clone()) }
+            } else if part == "val" {
+                if last == "f" { se.val_ref = e.text.clone() } else if last == "v" { se.vals.push(sheet.formula.parse_number(e.text) ?? 0.0) }
+            }
+        }
+    }
+    if types.len() != 1 {
+        c.kind = "other"
+        c.label = if types.is_empty() { "chart" } else if types.len() > 1 { "combined chart" } else { kind_label(types[0]) }
+        c.series = []
+        return c
+    }
+    let t = types[0]
+    if t == "barChart" && (grouping == "clustered" || grouping == "stacked" || grouping.is_empty()) {
+        c.kind = if bar_dir == "bar" { "bar" } else { "col" }
+        c.stacked = grouping == "stacked"
+    } else if t == "lineChart" && (grouping == "standard" || grouping.is_empty()) {
+        c.kind = "line"
+    } else if t == "pieChart" {
+        c.kind = "pie"
+    } else {
+        c.kind = "other"
+        c.label = if grouping == "percentStacked" { "100% stacked ${kind_label(t)}" } else if grouping == "stacked" { "stacked ${kind_label(t)}" } else { kind_label(t) }
+        c.series = []
+    }
+    c
+}
+
+/// Whose title a text run is in: "chart", "valAx", "catAx" (or another axis), or "".
+priv fn title_owner(path: Vec<str>) -> str {
+    for i in 0..path.len() {
+        if path[i] == "title" && i > 0 { return path[i - 1].clone() }
+    }
+    ""
+}
+
+/// Which part of a series a text run is in: "tx", "cat", "val", or "".
+priv fn ser_part(path: Vec<str>) -> str {
+    for i in 0..path.len() {
+        if path[i] == "ser" && i + 1 < path.len() { return path[i + 1].clone() }
+    }
+    ""
+}
+
+// ---------- writing ----------
+
+priv fn after_drawing() -> Vec<str> {
+    ["legacyDrawing", "legacyDrawingHF", "drawingHF", "picture", "oleObjects", "controls", "webPublishItems", "tableParts", "extLst"]
+}
+
+/// Writes the drawing and chart parts of every sheet whose charts changed (every sheet with
+/// charts, in a new workbook). `paths` are the worksheet part names, by sheet.
+pub fn write_charts(mut out: Vec<sheet.xlsx.ZipEntry>, s: sheet.model.Sheet, paths: Vec<str>) {
+    for k in 0..s.tabs.len() {
+        if k >= paths.len() { break }
+        let t = s.tabs[k]
+        let fresh = !s.doc.loaded
+        if !t.charts_dirty && !(fresh && !t.charts.is_empty()) { continue }
+        let path = paths[k].clone()
+        if entry_ix(out, path) is .None { continue }
+        let dir = folder(path)
+        let rpath = rels_path_for(path)
+        let rels = parse_rels(entry_text(out, rpath))
+        let xml = entry_text(out, path)
+        let ct = entry_text(out, "[Content_Types].xml")
+        // The sheet's drawing, as the file has it now.
+        let did = element_id(xml, "drawing")
+        let dpath = ""
+        for r in rels {
+            if r.id == did && r.kind == REL_DRAWING { dpath = resolve(dir, r.target) }
+        }
+        if dpath.is_empty() && !t.drawing_path.is_empty() && entry_ix(out, t.drawing_path) is .Some(_) { dpath = t.drawing_path.clone() }
+        let drpath = if dpath.is_empty() { "" } else { rels_path_for(dpath) }
+        let old_drels = if dpath.is_empty() { Vec<sheet.xlsx.Rel>.new() } else { parse_rels(entry_text(out, drpath)) }
+        // Old chart parts that no kept anchor uses: removed unless a chart is written there again.
+        let keep_ids: Vec<str> = []
+        for raw in t.drawing_keep {
+            let id = element_id(raw, "chart")
+            if !id.is_empty() { keep_ids.push(id) }
+            let pic = element_id(raw, "blip")
+            if !pic.is_empty() { keep_ids.push(pic) }
+        }
+        let drels: Vec<sheet.xlsx.Rel> = []
+        let stale: Vec<str> = []
+        for r in old_drels {
+            if r.kind == REL_CHART && !keep_ids.contains(r.id) {
+                stale.push(resolve(folder(dpath), r.target))
+            } else {
+                drels.push(r.clone())
+            }
+        }
+        if t.charts.is_empty() && t.drawing_keep.is_empty() {
+            // No drawing any more.
+            xml = replace_element(xml, "drawing", "", after_drawing())
+            let kept: Vec<sheet.xlsx.Rel> = []
+            for r in rels {
+                if r.id != did { kept.push(r.clone()) }
+            }
+            rels = kept
+            let gone: Vec<str> = []
+            if !dpath.is_empty() {
+                gone.push(dpath.clone())
+                gone.push(drpath.clone())
+                ct = drop_elements(ct, Drop { tag: "Override", key: "PartName", needle: "/$dpath" })
+            }
+            for p in stale {
+                gone.push(p.clone())
+                gone.push(rels_path_for(p))
+                ct = drop_elements(ct, Drop { tag: "Override", key: "PartName", needle: "/$p" })
+            }
+            out = drop_entries(out, gone)
+        } else {
+            if dpath.is_empty() {
+                let base = folder(dir)
+                let pre = if base.is_empty() { "" } else { "$base/" }
+                dpath = free_path(out, "${pre}drawings/drawing", ".xml")
+                drpath = rels_path_for(dpath)
+            }
+            let ddir = folder(dpath)
+            let xdir = folder(ddir)
+            let xpre = if xdir.is_empty() { "" } else { "$xdir/" }
+            let used: Vec<str> = []
+            let anchors = ""
+            for raw in t.drawing_keep { anchors.push(raw) }
+            for i in 0..t.charts.len() {
+                let c = t.charts[i]
+                let cpath = c.path.clone()
+                if cpath.is_empty() || used.contains(cpath) || (entry_ix(out, cpath) is .Some(_) && !stale.contains(cpath)) {
+                    cpath = ""
+                }
+                if cpath.is_empty() { cpath = free_path(out, "${xpre}charts/chart", ".xml") }
+                used.push(cpath.clone())
+                let body = if !c.raw.is_empty() && !c.edited { patch_refs(c.raw, c) } else { chart_xml(s, c, k) }
+                put_entry(mut out, cpath, body)
+                if !ct.contains("PartName=\"/$cpath\"") { ct = ct.replace("</Types>", "<Override PartName=\"/$cpath\" ContentType=\"$CT_CHART\"/></Types>") }
+                let id = fresh_id(drels, "rIdC")
+                drels.push(Rel { id: id.clone(), kind: REL_CHART, target: relative_to(ddir, cpath) })
+                anchors.push(anchor_xml(c, id, 1000 + i))
+            }
+            // Chart parts no chart uses now go, with their own relationships.
+            let gone: Vec<str> = []
+            for p in stale {
+                if used.contains(p) { continue }
+                gone.push(p.clone())
+                gone.push(rels_path_for(p))
+                ct = drop_elements(ct, Drop { tag: "Override", key: "PartName", needle: "/$p" })
+            }
+            out = drop_entries(out, gone)
+            let head = drawing_head(t.drawing_head)
+            let close = "</${root_tag(head)}>"
+            put_entry(mut out, dpath, "${XML_HEAD}$head$anchors$close")
+            put_entry(mut out, drpath, rels_xml(drels))
+            if !ct.contains("PartName=\"/$dpath\"") { ct = ct.replace("</Types>", "<Override PartName=\"/$dpath\" ContentType=\"$CT_DRAWING\"/></Types>") }
+            let has_rel = for r in rels {
+                if r.kind == REL_DRAWING && resolve(dir, r.target) == dpath && r.id == did { break true }
+            } else { false }
+            if !has_rel {
+                let kept: Vec<sheet.xlsx.Rel> = []
+                for r in rels {
+                    if r.id != did { kept.push(r.clone()) }
+                }
+                rels = kept
+                let nid = fresh_id(rels, "rIdD")
+                rels.push(Rel { id: nid.clone(), kind: REL_DRAWING, target: relative_to(dir, dpath) })
+                xml = replace_element(with_rel_ns(xml), "drawing", "<drawing r:id=\"$nid\"/>", after_drawing())
+            }
+        }
+        put_entry(mut out, path, xml)
+        put_entry(mut out, "[Content_Types].xml", ct)
+        if rels.is_empty() {
+            out = drop_entries(out, [rpath])
+        } else {
+            put_entry(mut out, rpath, rels_xml(rels))
+        }
+    }
+}
+
+/// The drawing's root start tag: the one read (with the prefixes our anchors use added), or new.
+priv fn drawing_head(head: str) -> str {
+    if head.is_empty() { return "<xdr:wsDr xmlns:xdr=\"$NS_XDR\" xmlns:a=\"$NS_A\">" }
+    let tag = root_tag(head)
+    let h = head.clone()
+    if !h.contains("xmlns:xdr=") { h = h.replace("<$tag", "<$tag xmlns:xdr=\"$NS_XDR\"") }
+    if !h.contains("xmlns:a=") { h = h.replace("<$tag", "<$tag xmlns:a=\"$NS_A\"") }
+    h
+}
+
+/// The qualified name of a start tag ("xdr:wsDr").
+priv fn root_tag(head: str) -> str {
+    let i: u64 = 1
+    while i < head.len() {
+        let c = head.byte(i)
+        if c == ' ' || c == '>' || c == '/' || c == '\n' || c == '\t' || c == '\r' { break }
+        i += 1
+    }
+    head[1..i].clone()
+}
+
+priv fn corner_xml(tag: str, p: sheet.model.ChartPt) -> str {
+    "<xdr:$tag><xdr:col>${p.col}</xdr:col><xdr:colOff>${p.dx}</xdr:colOff><xdr:row>${p.row}</xdr:row><xdr:rowOff>${p.dy}</xdr:rowOff></xdr:$tag>"
+}
+
+priv fn anchor_xml(c: sheet.model.Chart, rid: str, id: u64) -> str {
+    let name = if c.name.is_empty() { "Chart ${id - 999}" } else { c.name.clone() }
+    let out = "<xdr:twoCellAnchor>${corner_xml("from", c.from)}${corner_xml("to", c.to)}"
+    out.push("<xdr:graphicFrame macro=\"\"><xdr:nvGraphicFramePr><xdr:cNvPr id=\"$id\" name=\"${escape(name)}\"/><xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr>")
+    out.push("<xdr:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"0\" cy=\"0\"/></xdr:xfrm>")
+    out.push("<a:graphic><a:graphicData uri=\"$NS_C\"><c:chart xmlns:c=\"$NS_C\" xmlns:r=\"$NS_REL\" r:id=\"$rid\"/></a:graphicData></a:graphic>")
+    out.push("</xdr:graphicFrame><xdr:clientData/></xdr:twoCellAnchor>")
+    out
+}
+
+/// A chart part as read, with each series' references replaced by the chart's (they follow
+/// inserted and deleted rows and renamed sheets); everything else is kept.
+pub fn patch_refs(raw: str, c: sheet.model.Chart) -> str {
+    let out = ""
+    let last: u64 = 0
+    let path: Vec<str> = []
+    let n: u64 = 0
+    let r = XReader.new(raw)
+    loop {
+        let e = r.next()
+        if e.kind == XKind.End { break }
+        if e.kind == XKind.Open {
+            path.push(e.name.clone())
+        } else if e.kind == XKind.Close {
+            if e.name == "ser" { n += 1 }
+            if !path.is_empty() { path.truncate(path.len() - 1) }
+        } else if e.kind == XKind.Text && !path.is_empty() && path[path.len() - 1] == "f" && n < c.series.len() {
+            let part = ser_part(path)
+            let se = c.series[n]
+            let want = if part == "tx" { se.name_ref.clone() } else if part == "cat" { se.cat_ref.clone() } else if part == "val" { se.val_ref.clone() } else { e.text.clone() }
+            if want != e.text {
+                out.push(raw[last..e.start].clone())
+                out.push(escape_text(want))
+                last = e.end
+            }
+        }
+    }
+    out.push(raw[last..].clone())
+    out
+}
+
+priv fn rich_title(text: str) -> str {
+    "<c:title><c:tx><c:rich><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>${escape_text(text)}</a:t></a:r></a:p></c:rich></c:tx><c:overlay val=\"0\"/></c:title>"
+}
+
+priv fn num_xml(x: f64) -> str { sheet.formula.num_raw(x) }
+
+/// A chart part written from the chart's fields, with caches from the cells now.
+pub fn chart_xml(s: sheet.model.Sheet, c: sheet.model.Chart, k: u64) -> str {
+    let d = s.chart_data(c, k)
+    let out = XML_HEAD.clone()
+    out.push("<c:chartSpace xmlns:c=\"$NS_C\" xmlns:a=\"$NS_A\" xmlns:r=\"$NS_REL\"><c:roundedCorners val=\"0\"/><c:chart>")
+    if !c.title.is_empty() { out.push(rich_title(c.title)) }
+    out.push("<c:autoTitleDeleted val=\"${if c.title.is_empty() { "1" } else { "0" }}\"/><c:plotArea><c:layout/>")
+    let tag = if c.kind == "line" { "lineChart" } else if c.kind == "pie" { "pieChart" } else { "barChart" }
+    out.push("<c:$tag>")
+    if tag == "barChart" { out.push("<c:barDir val=\"${if c.kind == "bar" { "bar" } else { "col" }}\"/><c:grouping val=\"${if c.stacked { "stacked" } else { "clustered" }}\"/>") }
+    if tag == "lineChart" { out.push("<c:grouping val=\"standard\"/>") }
+    out.push("<c:varyColors val=\"${if c.kind == "pie" { "1" } else { "0" }}\"/>")
+    for i in 0..c.series.len() {
+        let se = c.series[i]
+        out.push("<c:ser><c:idx val=\"$i\"/><c:order val=\"$i\"/>")
+        let name = if i < d.names.len() { d.names[i].clone() } else { se.name.clone() }
+        if !se.name_ref.is_empty() {
+            out.push("<c:tx><c:strRef><c:f>${escape_text(se.name_ref)}</c:f><c:strCache><c:ptCount val=\"1\"/><c:pt idx=\"0\"><c:v>${escape_text(name)}</c:v></c:pt></c:strCache></c:strRef></c:tx>")
+        } else if !se.name.is_empty() {
+            out.push("<c:tx><c:v>${escape_text(se.name)}</c:v></c:tx>")
+        }
+        if tag == "barChart" { out.push("<c:invertIfNegative val=\"0\"/>") }
+        if tag == "lineChart" { out.push("<c:marker><c:symbol val=\"circle\"/><c:size val=\"5\"/></c:marker>") }
+        if !se.cat_ref.is_empty() {
+            out.push("<c:cat><c:strRef><c:f>${escape_text(se.cat_ref)}</c:f><c:strCache><c:ptCount val=\"${d.cats.len()}\"/>")
+            for j in 0..d.cats.len() { out.push("<c:pt idx=\"$j\"><c:v>${escape_text(d.cats[j])}</c:v></c:pt>") }
+            out.push("</c:strCache></c:strRef></c:cat>")
+        }
+        let vals = if i < d.vals.len() { d.vals[i].clone() } else { se.vals.clone() }
+        let has = if i < d.has.len() { d.has[i].clone() } else { Vec<bool>.new() }
+        if !se.val_ref.is_empty() {
+            out.push("<c:val><c:numRef><c:f>${escape_text(se.val_ref)}</c:f><c:numCache><c:formatCode>General</c:formatCode><c:ptCount val=\"${vals.len()}\"/>")
+            for j in 0..vals.len() {
+                if j < has.len() && !has[j] { continue }
+                out.push("<c:pt idx=\"$j\"><c:v>${num_xml(vals[j])}</c:v></c:pt>")
+            }
+            out.push("</c:numCache></c:numRef></c:val>")
+        } else {
+            out.push("<c:val><c:numLit><c:formatCode>General</c:formatCode><c:ptCount val=\"${vals.len()}\"/>")
+            for j in 0..vals.len() { out.push("<c:pt idx=\"$j\"><c:v>${num_xml(vals[j])}</c:v></c:pt>") }
+            out.push("</c:numLit></c:val>")
+        }
+        if tag == "lineChart" { out.push("<c:smooth val=\"0\"/>") }
+        out.push("</c:ser>")
+    }
+    if tag == "barChart" {
+        out.push("<c:gapWidth val=\"150\"/>")
+        if c.stacked { out.push("<c:overlap val=\"100\"/>") }
+    }
+    if tag == "lineChart" { out.push("<c:marker val=\"1\"/>") }
+    if tag == "pieChart" {
+        out.push("<c:firstSliceAng val=\"0\"/>")
+    } else {
+        out.push("<c:axId val=\"50010001\"/><c:axId val=\"50010002\"/>")
+    }
+    out.push("</c:$tag>")
+    if tag != "pieChart" {
+        let horiz = c.kind == "bar"
+        out.push("<c:catAx><c:axId val=\"50010001\"/><c:scaling><c:orientation val=\"minMax\"/></c:scaling><c:delete val=\"0\"/><c:axPos val=\"${if horiz { "l" } else { "b" }}\"/>")
+        if !c.x_title.is_empty() { out.push(rich_title(c.x_title)) }
+        out.push("<c:numFmt formatCode=\"General\" sourceLinked=\"1\"/><c:majorTickMark val=\"out\"/><c:minorTickMark val=\"none\"/><c:tickLblPos val=\"nextTo\"/><c:crossAx val=\"50010002\"/><c:crosses val=\"autoZero\"/><c:auto val=\"1\"/><c:lblAlgn val=\"ctr\"/><c:lblOffset val=\"100\"/><c:noMultiLvlLbl val=\"0\"/></c:catAx>")
+        out.push("<c:valAx><c:axId val=\"50010002\"/><c:scaling><c:orientation val=\"minMax\"/></c:scaling><c:delete val=\"0\"/><c:axPos val=\"${if horiz { "b" } else { "l" }}\"/><c:majorGridlines/>")
+        if !c.y_title.is_empty() { out.push(rich_title(c.y_title)) }
+        out.push("<c:numFmt formatCode=\"General\" sourceLinked=\"1\"/><c:majorTickMark val=\"out\"/><c:minorTickMark val=\"none\"/><c:tickLblPos val=\"nextTo\"/><c:crossAx val=\"50010001\"/><c:crosses val=\"autoZero\"/><c:crossBetween val=\"between\"/></c:valAx>")
+    }
+    out.push("</c:plotArea>")
+    if c.legend { out.push("<c:legend><c:legendPos val=\"${if c.legend_pos.is_empty() { "r" } else { c.legend_pos.clone() }}\"/><c:overlay val=\"0\"/></c:legend>") }
+    out.push("<c:plotVisOnly val=\"1\"/><c:dispBlanksAs val=\"gap\"/></c:chart></c:chartSpace>")
+    out
+}

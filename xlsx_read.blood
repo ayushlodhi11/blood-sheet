@@ -210,6 +210,7 @@ pub fn open_bytes(mut s: sheet.model.Sheet, data: Vec<u8>) fails { sheet.xlsx.Zi
         let part = SheetPart { path: sheet_paths[k].clone(), xml: xml.clone(), sheet_id: sheet_attrs[k].0.clone(), rid: sheet_attrs[k].1.clone(), state: sheet_attrs[k].2.clone() }
         arrays += read_sheet(mut s, mut doc, k, xml, sst, mut part)
         read_notes_links(mut s.tabs[k], parts, sheet_paths[k], xml)
+        read_charts(mut s.tabs[k], parts, sheet_paths[k], xml)
         doc.sheets.push(move part)
     }
     s.engine.finish_load()
@@ -225,13 +226,18 @@ pub fn open_bytes(mut s: sheet.model.Sheet, data: Vec<u8>) fails { sheet.xlsx.Zi
     let images: u64 = 0
     let others: Vec<str> = []
     for p in parts {
-        if p.name.starts_with("xl/charts/chart") { charts += 1 }
+        if p.name.starts_with("xl/charts/chart") && p.name.ends_with(".xml") { charts += 1 }
         if p.name.starts_with("xl/media/") { images += 1 }
         if p.name.contains("pivot") && !others.contains("pivot tables") { others.push("pivot tables") }
         if p.name.ends_with("vbaProject.bin") { others.push("macros") }
         if p.name.contains("externalLink") && !others.contains("external links") { others.push("external links") }
     }
-    if charts > 0 { others.push("$charts charts") }
+    for t in s.tabs {
+        for c in t.charts {
+            if c.kind != "other" && charts > 0 { charts -= 1 }
+        }
+    }
+    if charts > 0 { others.push("$charts ${if charts == 1 { "chart" } else { "charts" }}") }
     if images > 0 { others.push("$images images") }
     if arrays > 0 { others.push("$arrays array formulas (read-only text)") }
     doc.notice = if others.is_empty() { "" } else { "Kept but not shown: ${std.text.join(others, ", ")}" }

@@ -56,6 +56,7 @@ pub fn save_bytes(s: sheet.model.Sheet) -> Vec<u8> {
         let paths: Vec<str> = []
         for k in 0..s.tabs.len() { paths.push("xl/worksheets/sheet${k + 1}.xml") }
         write_notes_links(mut pk, s, paths)
+        write_charts(mut pk, s, paths)
         return zip(pk)
     }
     for p in s.doc.parts {
@@ -87,6 +88,7 @@ pub fn save_bytes(s: sheet.model.Sheet) -> Vec<u8> {
     let paths: Vec<str> = []
     for p in s.doc.sheets { paths.push(p.path.clone()) }
     write_notes_links(mut out, s, paths)
+    write_charts(mut out, s, paths)
     zip(out)
 }
 

@@ -1,0 +1,290 @@
+/// Stage 10: charts in the app: where they are on screen, selecting, moving and resizing them
+/// with the mouse, the Insert Chart dialog and chart commands.
+namespace sheet.input
+
+/// A chart being moved (or resized from its bottom-right handle): where the press was and the
+/// chart's box then, in sheet points.
+@derive(Copy)
+pub struct ChartDrag {
+    pub i: u64
+    pub resize: bool
+    pub x0: f32
+    pub y0: f32
+    pub ax: f32
+    pub ay: f32
+    pub aw: f32
+    pub ah: f32
+}
+
+/// Size of the resize handle at a selected chart's corners.
+pub const HANDLE: f32 = 9.0
+
+// ---------- where charts are ----------
+
+priv fn screen_x(s: sheet.input.State, p: sheet.model.ChartPt) -> f32 {
+    let fc = frozen(s).1
+    let x = HDR_W
+    if p.col < fc {
+        for c in 0..p.col { x += col_w(s, c) }
+    } else {
+        for c in 0..fc { x += col_w(s, c) }
+        let start = std.num.max<u64>(s.left, fc)
+        if p.col >= start {
+            if p.col - start > 3000 { return 1000000.0 }
+            for c in start..p.col { x += col_w(s, c) }
+        } else {
+            if start - p.col > 3000 { return -1000000.0 }
+            for c in p.col..start { x -= col_w(s, c) }
+        }
+    }
+    x + std.f32.min((p.dx.to_f64() / sheet.model.X_EMU).to_f32(), col_w(s, p.col))
+}
+
+priv fn screen_y(s: sheet.input.State, p: sheet.model.ChartPt) -> f32 {
+    let fr = frozen(s).0
+    let y = HDR_H
+    if p.row < fr {
+        for r in 0..p.row { y += row_h(s, r) }
+    } else {
+        for r in 0..fr { y += row_h(s, r) }
+        let start = std.num.max<u64>(s.top, fr)
+        if p.row >= start {
+            if p.row - start > 3000 { return 1000000.0 }
+            for r in start..p.row { y += row_h(s, r) }
+        } else {
+            if start - p.row > 3000 { return -1000000.0 }
+            for r in p.row..start { y -= row_h(s, r) }
+        }
+    }
+    y + std.f32.min((p.dy.to_f64() / sheet.model.Y_EMU).to_f32(), row_h(s, p.row))
+}
+
+/// Chart i of the active sheet in grid coordinates: (x, y, w, h).
+pub fn chart_box(s: sheet.input.State, i: u64) -> (f32, f32, f32, f32) {
+    let c = s.sheet.tabs[s.sheet.active].charts[i]
+    let x = screen_x(s, c.from)
+    let y = screen_y(s, c.from)
+    let w = std.f32.max(screen_x(s, c.to) - x, 24.0)
+    let h = std.f32.max(screen_y(s, c.to) - y, 18.0)
+    (x, y, w, h)
+}
+
+/// The boxes of the active sheet's charts that are at least partly on screen.
+pub fn chart_boxes(s: sheet.input.State) -> Vec<(u64, f32, f32, f32, f32)> {
+    let out: Vec<(u64, f32, f32, f32, f32)> = []
+    for i in 0..s.sheet.tabs[s.sheet.active].charts.len() {
+        let b = chart_box(s, i)
+        if b.0 + b.2 < 0.0 || b.1 + b.3 < 0.0 || b.0 > s.grid_w + 4000.0 || b.1 > s.grid_h + 4000.0 { continue }
+        out.push((i, b.0, b.1, b.2, b.3))
+    }
+    out
+}
+
+/// The topmost chart at (x, y), and whether the point is on its resize handle.
+pub fn chart_at(s: sheet.input.State, x: f32, y: f32) -> Option<(u64, bool)> {
+    if x < HDR_W || y < HDR_H { return .None }
+    let bs = chart_boxes(s)
+    let k = bs.len()
+    while k > 0 {
+        k -= 1
+        let b = bs[k]
+        let corner = x >= b.1 + b.3 - HANDLE - 3.0 && x <= b.1 + b.3 + 4.0 && y >= b.2 + b.4 - HANDLE - 3.0 && y <= b.2 + b.4 + 4.0
+        if corner && s.chart_sel == .Some(b.0) { return .Some((b.0, true)) }
+        if x >= b.1 && x < b.1 + b.3 && y >= b.2 && y < b.2 + b.4 { return .Some((b.0, false)) }
+    }
+    .None
+}
+
+// ---------- mouse ----------
+
+/// A press on the grid: selects a chart there and starts moving or resizing it. Returns whether
+/// the press was taken by a chart.
+pub fn chart_press(mut s: sheet.input.State, x: f32, y: f32, clicks: u32) -> bool {
+    if s.editing { return false }
+    let .Some(hit) = chart_at(s, x, y) else {
+        s.chart_sel = .None
+        return false
+    }
+    let i = hit.0
+    s.chart_sel = .Some(i)
+    if clicks >= 2 {
+        chart_tool(mut s, "chart_edit", "")
+        return true
+    }
+    let c = s.sheet.tabs[s.sheet.active].charts[i]
+    let ax = s.sheet.abs_x(c.from)
+    let ay = s.sheet.abs_y(c.from)
+    s.sheet.begin(if hit.1 { "Resize chart" } else { "Move chart" })
+    s.chart_drag = .Some(ChartDrag { i, resize: hit.1, x0: x, y0: y, ax, ay, aw: s.sheet.abs_x(c.to) - ax, ah: s.sheet.abs_y(c.to) - ay })
+    s.status = chart_status(s, i)
+    true
+}
+
+/// The pointer moved while a chart is held.
+pub fn chart_drag_to(mut s: sheet.input.State, x: f32, y: f32) -> bool {
+    let .Some(d) = s.chart_drag else { return false }
+    let dx = x - d.x0
+    let dy = y - d.y0
+    if d.resize {
+        s.sheet.place_chart(d.i, d.ax, d.ay, std.f32.max(d.aw + dx, 60.0), std.f32.max(d.ah + dy, 40.0))
+    } else {
+        s.sheet.place_chart(d.i, std.f32.max(d.ax + dx, 0.0), std.f32.max(d.ay + dy, 0.0), d.aw, d.ah)
+    }
+    true
+}
+
+/// The button was released: a move or resize is one undo step.
+pub fn chart_release(mut s: sheet.input.State) -> bool {
+    let .Some(d) = s.chart_drag else { return false }
+    s.chart_drag = .None
+    s.mouse_down = false
+    s.sheet.end()
+    s.status = chart_status(s, d.i)
+    true
+}
+
+/// A right-click on a chart selects it and opens its menu.
+pub fn chart_context(mut s: sheet.input.State, x: f32, y: f32) -> bool {
+    let .Some(hit) = chart_at(s, x, y) else { return false }
+    s.chart_sel = .Some(hit.0)
+    s.menu = "ctx_chart"
+    s.menu_x = x
+    s.menu_y = y
+    true
+}
+
+priv fn chart_status(s: sheet.input.State, i: u64) -> str {
+    let c = s.sheet.tabs[s.sheet.active].charts[i]
+    let what = if c.kind == "other" { c.label.clone() } else { chart_label(c) }
+    let at = sheet.model.addr_name(c.from.row, c.from.col)
+    "${if c.name.is_empty() { "Chart" } else { c.name.clone() }}: $what at $at · drag to move, corner to resize, Delete removes"
+}
+
+/// A chart type's label, as the dialog names it.
+pub fn chart_label(c: sheet.model.Chart) -> str {
+    let id = sheet.model.chart_type_id(c)
+    for t in sheet.model.chart_types() {
+        if t.0 == id { return "${std.text.lower(t.1)} chart" }
+    }
+    "chart"
+}
+
+/// Delete removes the selected chart; Escape lets it go. Other keys let it go and go on.
+pub fn chart_key(mut s: sheet.input.State, key: ui.KeyIn, mods: ui.Mods) -> bool {
+    let .Some(_) = s.chart_sel else { return false }
+    if mods.cmd { return false }
+    match key {
+        .Delete | .Backspace => {
+            chart_tool(mut s, "chart_delete", "")
+            true
+        }
+        .Escape => {
+            s.chart_sel = .None
+            true
+        }
+        _ => {
+            s.chart_sel = .None
+            false
+        }
+    }
+}
+
+// ---------- commands ----------
+
+/// Chart commands; returns whether `op` was one.
+pub fn chart_tool(mut s: sheet.input.State, op: str, arg: str) -> bool {
+    if op == "chart_open" {
+        let sel = s.selection()
+        let r = if sel.top == sel.bottom && sel.left == sel.right { s.sheet.region(s.cur) } else { sel }
+        let nums: u64 = 0
+        let base = s.sheet.base()
+        for row in r.top..std.num.min<u64>(r.bottom + 1, r.top + 2000) {
+            for col in r.left..r.right + 1 {
+                if s.sheet.engine.peek(base + row, col) is .Num(_) { nums += 1 }
+            }
+        }
+        if nums == 0 {
+            s.status = "Select a range with numbers to chart"
+            return true
+        }
+        let c = s.sheet.chart_from(r, "col")
+        s.chart_range = r
+        s.chart_edit = .None
+        s.chart_type = "col"
+        s.chart_legend = c.legend
+        s.fv1 = c.title.clone()
+        s.fv2 = ""
+        s.fv3 = ""
+        s.ffield = 0
+        s.dlg = "chart"
+    } else if op == "chart_edit" {
+        let .Some(i) = s.chart_sel else {
+            s.status = "Click a chart first"
+            return true
+        }
+        if i >= s.sheet.tabs[s.sheet.active].charts.len() { return true }
+        let c = s.sheet.tabs[s.sheet.active].charts[i]
+        if c.kind == "other" {
+            s.status = "This ${c.label} is kept as it is: it can be moved, resized or deleted"
+            return true
+        }
+        s.chart_edit = .Some(i)
+        s.chart_type = sheet.model.chart_type_id(c)
+        s.chart_legend = c.legend
+        s.fv1 = c.title.clone()
+        s.fv2 = c.x_title.clone()
+        s.fv3 = c.y_title.clone()
+        s.ffield = 0
+        s.dlg = "chart"
+    } else if op == "chart_delete" {
+        let .Some(i) = s.chart_sel else { return true }
+        if i >= s.sheet.tabs[s.sheet.active].charts.len() { return true }
+        s.sheet.begin("Delete chart")
+        s.sheet.delete_chart(i)
+        s.sheet.end()
+        s.chart_sel = .None
+        s.status = "Chart deleted"
+    } else if op == "chart_type" {
+        s.chart_type = arg.clone()
+    } else if op == "chart_legend" {
+        s.chart_legend = !s.chart_legend
+    } else {
+        return false
+    }
+    true
+}
+
+/// OK in the chart dialog: inserts the chart, or changes the one being edited.
+pub fn chart_ok(mut s: sheet.input.State) {
+    s.dlg = ""
+    match s.chart_edit {
+        .Some(i) => {
+            if i >= s.sheet.tabs[s.sheet.active].charts.len() { return }
+            let c = s.sheet.tabs[s.sheet.active].charts[i].clone()
+            let fresh = s.sheet.chart_from(sheet.model.Range { top: 0, left: 0, bottom: 0, right: 0 }, s.chart_type)
+            c.kind = fresh.kind.clone()
+            c.stacked = fresh.stacked
+            c.title = s.fv1.clone()
+            c.x_title = s.fv2.clone()
+            c.y_title = s.fv3.clone()
+            c.legend = s.chart_legend
+            c.edited = true
+            s.sheet.begin("Edit chart")
+            s.sheet.set_chart(i, c)
+            s.sheet.end()
+            s.status = "Chart changed"
+        }
+        .None => {
+            let c = s.sheet.chart_from(s.chart_range, s.chart_type)
+            c.title = s.fv1.clone()
+            c.x_title = s.fv2.clone()
+            c.y_title = s.fv3.clone()
+            c.legend = s.chart_legend
+            s.sheet.begin("Insert chart")
+            let i = s.sheet.add_chart(c)
+            s.sheet.end()
+            s.chart_sel = .Some(i)
+            s.status = "Inserted a ${chart_label(s.sheet.tabs[s.sheet.active].charts[i])} of ${s.chart_range.name()}"
+        }
+    }
+}

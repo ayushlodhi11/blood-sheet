@@ -144,6 +144,23 @@ priv fn Sheet.move_lines(mut s: sheet.model.Sheet, rows: bool, at: u64, n: u64, 
         t.links_dirty = true
     }
     s.tabs[k] = t
+    // Charts: references into this sheet follow; this sheet's charts move.
+    for j in 0..s.tabs.len() {
+        if s.tabs[j].charts.is_empty() { continue }
+        let cs = s.tabs[j].charts.clone()
+        for i in 0..cs.len() {
+            let c = cs[i].clone()
+            let _moved = sheet.model.map_refs(mut c) { t => adjust_bare(t, j, k, name, rows, at, n, del) }
+            if j == k {
+                c.from = moved_pt(c.from, rows, at, n, del)
+                c.to = moved_pt(c.to, rows, at, n, del)
+            }
+            if c != cs[i] {
+                s.tabs[j].charts[i] = c
+                s.tabs[j].charts_dirty = true
+            }
+        }
+    }
     // Other sheets' rules may point here too.
     for j in 0..s.tabs.len() {
         if j == k { continue }

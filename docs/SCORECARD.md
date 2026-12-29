@@ -1,4 +1,4 @@
-# Fidelity scorecard: stage 9 (notes, links, CSV, remove duplicates, text to columns)
+# Fidelity scorecard: stage 10 (charts)
 
 Made with `BLOOD_SHEET_ENGINE="$PWD/sheet --headless" python3 -I scripts/real_xlsx_check.py <folder> --phase all`
 (definitions in [SPEC.md](./SPEC.md)) and the openpyxl style check
@@ -8,6 +8,7 @@ Made with `BLOOD_SHEET_ENGINE="$PWD/sheet --headless" python3 -I scripts/real_xl
 
 | File | OPEN | FORMULA | EDIT | SAVE | REOPEN value | Formula round-trip | Format | Merges and widths | Lost |
 |---|---|---|---|---|---|---|---|---|---|
+| charts.xlsx | 100.0% (43/43) | 100.0% (9/9) | 100.0% (6/6) | written | 100.0% | 100.0% | 100.0% | equal | none |
 | notes_links.xlsx | 100.0% (40/40) | 100.0% (2/2) | n/a | written | 100.0% | 100.0% | 100.0% | equal | none |
 | conditional.xlsx | 100.0% (240/240) | 100.0% (10/10) | n/a | written | 100.0% | 100.0% | 100.0% | equal | none |
 | arith.xlsx | 100.0% (41/41) | 100.0% (15/15) | 100.0% (32/32) | written | 100.0% | 100.0% | 100.0% | equal | none |
@@ -31,13 +32,18 @@ bar (negative colour, axis) and an `x14`-only icon set (3 stars), with 5 formats
 links, two `HYPERLINK` formulas, rows with duplicates and a column of text to split. `people.csv`
 is the CSV fixture (semicolons, quotes, a line break inside quotes, accented letters).
 
+`charts.xlsx` has one chart of each type the app draws (clustered and stacked column, clustered
+and stacked bar, line, and a pie that reads another sheet) plus an area chart, which the app keeps
+as it is but does not draw. The chart parts are written the way spreadsheet apps write them
+(colours, gridline lines, caches).
+
 \* The harness's small evaluator computes expected values only for SUM/AVERAGE/MIN/MAX/COUNT
 and arithmetic; dependents that use other functions are counted as UNPROVEN, not as passes.
 The new functions are checked by `formula_more_tests.blood` against documented examples instead.
 
 ### Style check with openpyxl (an independent reader)
 
-- Public: 581 of 581 cell styles equal (100%); layout equal in 10 of 10 files; edits 10 of 10 correct.
+- Public: 624 of 624 cell styles equal (100%); layout equal in 11 of 11 files; edits 11 of 11 correct.
 - What it compares is described in the stage 4 notes: font, fill, borders, number format and
   alignment per cell; merges, widths, heights, hidden rows and columns, panes, autofilter and tab
   colour per sheet; with `--edits`, five toolbar commands on one cell.
@@ -49,6 +55,28 @@ The new functions are checked by `formula_more_tests.blood` against documented e
   features 0; lost zip parts 0; package problems 0
 - openpyxl style check: 1,558 of 1,558 cell styles equal (100%); layout equal in 5 of 5; edits 5 of 5
 - none of these files contains formulas, so FORMULA and EDIT are n/a for them
+
+## Stage 10 checks (`blood test`, 106 tests)
+
+| SPEC | What | How it is checked | Result |
+|---|---|---|---|
+| S10-1 | charts read from the drawing and chart parts: type, bar direction, grouping, title, axis titles, legend and position, series names, references and caches, anchors | `charts_tests.blood` on `charts.xlsx` (7 charts on 2 sheets, a cross-sheet pie) | pass |
+| S10-2 | drawn over the grid: frame, title, bars and columns (clustered and stacked), line with markers, pie slices, value gridlines and labels, category labels, axis titles, legend; cell borders do not show through; a chart scrolled under the headers is clipped there | `charts_ui_tests.blood` (box on screen, round value scale); `docs/stage10.png` and screenshots of the stacked charts, the pie and the dialog | pass |
+| S10-3 | Insert ▸ Chart… on the selection (or the data around one cell): six types, title, axis titles, legend; series by column, a text first row names them, a text first column gives the categories; one undo step; Escape changes nothing; a range with no numbers is refused | `charts_ui_tests.blood` | pass |
+| S10-4 | click selects (handle shows); drag moves; the corner handle resizes; Delete removes; Edit chart… from the chart's menu or a double-click; each is one undo step; unknown types cannot be edited | `charts_ui_tests.blood` drives the same Press, Drag, Release, Key and Context messages the view sends | pass; not dragged by hand |
+| S10-5 | recalc updates the chart; inserting and deleting rows moves the anchor and the references; renaming a sheet renames the references | `charts_tests.blood`, `charts_ui_tests.blood` | pass |
+| S10-6 | round-trip: charts made in the app (loaded file, new sheet, new workbook) keep type, grouping, titles, legend, references and anchor; a moved chart keeps its chart part byte for byte and only the anchor changes; untouched files keep drawing and chart parts byte for byte; deleting every chart drops the drawing | `charts_tests.blood`; an edited file (moved, inserted row, added and deleted charts) and a new workbook with all six types read back in openpyxl with the right types, titles, anchors and series, and pass a package check (content types and relationship targets) | pass |
+| S10-7 | unknown types (area, scatter, doughnut, 3-D, combined, 100% stacked) shown as a labelled frame, movable and deletable, written back verbatim (only their references follow inserted rows) | `charts_tests.blood` (the area chart's part keeps its length; percent-stacked and combined plots are "other") | pass |
+| S10-8 | canvas caps of 256 strokes and 128 triangles: bars are boxes, not shapes; line segments go 240 to a canvas and pie triangles 120 to a canvas, over as many canvases as needed; past 4,800 line points or 200 slices the frame says "Too many points to draw" | code review of `view.blood` (`line_plot`, `pie_plot`); screenshots | pass; no chart type is blocked |
+| S10-9 | no regressions | all 106 tests; harness and style check at 100% on public (11) and private (5) | pass |
+
+Not done in stage 10: series by rows (series always come from columns); data labels, trendlines,
+axis number formats and fixed axis limits from the file are not drawn (they are kept in an
+unedited chart's part); editing a chart from the file rewrites its chart part from the app's
+fields, so its colours and styling are lost (moving or resizing keeps them); line and pie
+shapes hide while a menu or dialog is open over the chart, and while the chart is scrolled
+partly under the headers (the frame and labels stay); charts anchored to one cell or to absolute
+positions are kept in the drawing but not shown.
 
 ## Stage 9 checks (`blood test`, 97 tests)
 
@@ -151,24 +179,26 @@ with tests; the screenshot was retaken.
 
 ## Size and speed
 
-Sizes are for the stage 9 build; times and memory were measured at stage 5 on the Mac Studio
-(Apple silicon) with `/usr/bin/time -l`, release build of Blood 0.0.26.
+Measured for the stage 10 build on the Mac Studio (Apple silicon) with `/usr/bin/time -l`,
+release build of Blood 0.0.26, best of three runs.
 The 100k-cell file is 10,000 rows by 10 columns: 9 numbers and one `=SUM(A1:I1)` per row
 (10,000 formulas), saved by openpyxl without cached values, so opening computes every formula.
 
 | What | Value |
 |---|---|
-| `Blood Sheet.app` on disk | 3.5 MB |
-| Zip to share (`dist/Blood-Sheet-macOS.zip`) | 1.8 MB (1,817,081 bytes) |
-| Binary (`Contents/MacOS/blood-sheet`) | 3.45 MB (3,445,664 bytes) |
-| Startup to first frame | about 0.3 s (screenshot mode exits after 1.08 s, of which 0.8 s is a fixed wait before the capture) |
-| Startup with the 100k-cell file | about 0.5 s to first frame (1.28 s in screenshot mode) |
-| Memory (max RSS), app with an empty sheet | 136 MB |
-| Memory (max RSS), app with the 100k-cell file | 213 MB |
-| Memory (max RSS), headless with the 100k-cell file | 81 MB |
-| Open 100k cells (headless, computes 10,000 formulas, writes JSON) | 0.27 s |
-| Open + full recalc of 10,000 formulas | 0.47 s |
-| Open + save 100k cells | 0.30 s (save alone about 0.03 s more than open) |
+| `Blood Sheet.app` on disk | 3.7 MB |
+| Zip to share (`dist/Blood-Sheet-macOS.zip`) | 1.9 MB (1,888,871 bytes) |
+| Binary (`Contents/MacOS/blood-sheet`) | 3.59 MB (3,593,680 bytes) |
+| Startup to first frame | about 0.3 s (screenshot mode exits after 1.10 s, of which 0.8 s is a fixed wait before the capture) |
+| Startup with the 100k-cell file | about 0.6 s to first frame (1.39 s in screenshot mode) |
+| Startup with `charts.xlsx` (7 charts) | about 0.3 s to first frame (1.10 s in screenshot mode) |
+| Memory (max RSS), app with an empty sheet | 129 MB |
+| Memory (max RSS), app with the 100k-cell file | 198 MB |
+| Memory (max RSS), app with `charts.xlsx` | 132 MB |
+| Memory (max RSS), headless with the 100k-cell file | 78 MB |
+| Open 100k cells (headless, computes 10,000 formulas, writes JSON) | 0.31 s |
+| Open + full recalc of 10,000 formulas | 0.57 s |
+| Open + save 100k cells | 0.35 s (save alone about 0.04 s more than open) |
 
 ### Lines of code by module (Blood, including comments)
 
@@ -176,14 +206,14 @@ The 100k-cell file is 10,000 rows by 10 columns: 9 numbers and one `=SUM(A1:I1)`
 |---|---|---|
 | Formula engine (parse, evaluate, 301 functions, names and hints, engine) | formula_parse, formula_eval, formula_more, formula_value, formula_engine, formula_names | 3,992 |
 | Number formats | number_format | 884 |
-| Workbook model, sheet operations, undo, find, sort, filter, lines, fill, hide, autofit, conditional formats, notes, links, CSV, data tools | model, sheet_ops, sheet_lines, sheet_fill, cf, notes | 2,880 |
-| xlsx read and write (zip, XML, styles, sheets, conditional formats, notes and links) | xlsx_zip, xlsx_xml, xlsx_read, xlsx_write, xlsx_sheets, styles, xlsx_cf, xlsx_notes | 3,113 |
-| UI (input, view, tool tabs, menus, dialogs, editing helpers, app entry) | input, view, main | 4,192 |
+| Workbook model, sheet operations, undo, find, sort, filter, lines, fill, hide, autofit, conditional formats, notes, links, CSV, data tools, charts | model, sheet_ops, sheet_lines, sheet_fill, cf, notes, charts | 3,270 |
+| xlsx read and write (zip, XML, styles, sheets, conditional formats, notes and links, charts) | xlsx_zip, xlsx_xml, xlsx_read, xlsx_write, xlsx_sheets, styles, xlsx_cf, xlsx_notes, xlsx_charts | 3,611 |
+| UI (input, chart input, view, tool tabs, menus, dialogs, charts, editing helpers, app entry) | input, input_charts, view, main | 4,985 |
 | Headless harness entry | headless | 213 |
-| Tests | *_tests | 2,563 |
-| Total | 40 files | 17,843 |
+| Tests | *_tests (16 files) | 2,913 |
+| Total | 45 files | 19,874 |
 
-Scripts (Python and shell, harness, fixtures, icon, bundle, name check): 1,358 lines.
+Scripts (Python and shell, harness, fixtures, icon, bundle, name check): 1,453 lines.
 
 ## Not proven here
 
@@ -200,8 +230,9 @@ Scripts (Python and shell, harness, fixtures, icon, bundle, name check): 1,358 l
 - Right-clicks and dialog clicks by a person: the menus and the dialog are tested through the
   messages the view sends (`Context`, `TabContext`, `Tool`), and the screenshots show them drawn.
 - Inserting or deleting lines rewrites ranges in the sheet's own XML (merges, conditional formats,
-  validations, hyperlinks, autofilter, x14 `xm:sqref`) and formulas in rules and defined names; a
-  pivot table or chart that points at the moved cells is not adjusted (none are supported yet).
+  validations, hyperlinks, autofilter, x14 `xm:sqref`) and formulas in rules and defined names;
+  charts follow too (anchors and series references, stage 10); a pivot table that points at the
+  moved cells is not adjusted (pivot tables are not supported).
 
 - **Double-clicking an `.xlsx` in Finder.** The Blood UI shell has no handler for the macOS "open
   documents" event, so the bundle is an AppleScript droplet (`scripts/launcher.applescript`) that

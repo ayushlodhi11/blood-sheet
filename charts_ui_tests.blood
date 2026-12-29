@@ -1,0 +1,155 @@
+namespace sheet.input
+
+priv fn op10(mut s: State, op: str, arg: str) {
+    update(mut s, Msg.Tool { op: op.clone(), arg: arg.clone() })
+}
+
+priv fn key10(mut s: State, k: ui.KeyIn) {
+    update(mut s, Msg.Key { key: k, mods: ui.Mods {}, w: 1000.0, h: 600.0 })
+}
+
+priv fn typed10(mut s: State, t: str) {
+    update(mut s, Msg.Text { text: t.clone(), w: 1000.0, h: 600.0 })
+}
+
+/// A small table: a header row, a label column and two series.
+priv fn table10() -> State {
+    let s = State {}
+    let rows: Vec<Vec<str>> = [["Item", "Q1", "Q2"], ["Pens", "4", "6"], ["Ink", "3", "9"], ["Pads", "7", "2"]]
+    for r in 0..rows.len() {
+        for c in 0..rows[r].len() { s.sheet.set(r, c, rows[r][c]) }
+    }
+    s.cur = sheet.model.Addr { row: 0, col: 0 }
+    s.ext = sheet.model.Addr { row: 3, col: 2 }
+    s
+}
+
+test "S10-3 Insert chart dialog: type, titles, legend; OK is one undo step, Escape changes nothing" {
+    let s = table10()
+    op10(mut s, "chart_open", "")
+    assert s.dlg == "chart" && s.chart_range.name() == "A1:C4" && s.chart_legend
+    op10(mut s, "chart_type", "bar_stacked")
+    typed10(mut s, "Stock")
+    key10(mut s, .Tab)
+    typed10(mut s, "Item")
+    key10(mut s, .Tab)
+    typed10(mut s, "Countx")
+    key10(mut s, .Backspace)
+    op10(mut s, "chart_legend", "")
+    key10(mut s, .Enter)
+    assert s.dlg.is_empty()
+    let cs = s.sheet.tabs[0].charts
+    assert cs.len() == 1 && cs[0].kind == "bar" && cs[0].stacked && cs[0].title == "Stock" && cs[0].x_title == "Item" && cs[0].y_title == "Count" && !cs[0].legend
+    assert cs[0].series.len() == 2 && s.chart_sel == .Some(0)
+    assert s.sheet.undo() == "Insert chart" && s.sheet.tabs[0].charts.is_empty()
+    assert s.sheet.redo() == "Insert chart" && s.sheet.tabs[0].charts.len() == 1
+    // Escape: nothing changes.
+    s.chart_sel = .None
+    op10(mut s, "chart_open", "")
+    typed10(mut s, "x")
+    key10(mut s, .Escape)
+    assert s.dlg.is_empty() && s.sheet.tabs[0].charts.len() == 1
+    // A range without numbers is refused.
+    let t = State {}
+    t.sheet.set(0, 0, "a")
+    op10(mut t, "chart_open", "")
+    assert t.dlg.is_empty() && t.status.contains("numbers")
+    // A single cell charts the data around it.
+    let u = table10()
+    u.ext = u.cur
+    op10(mut u, "chart_open", "")
+    assert u.chart_range.name() == "A1:C4"
+}
+
+test "S10-4 click selects a chart; drag moves it, the corner resizes it; Delete removes it; each one undo step" {
+    let s = table10()
+    op10(mut s, "chart_open", "")
+    key10(mut s, .Enter)
+    s.chart_sel = .None
+    let b = chart_box(s, 0)
+    // Click inside: selected, no cell selection change.
+    update(mut s, Msg.Press { x: b.0 + 30.0, y: b.1 + 30.0, w: 1000.0, h: 600.0, shift: false, clicks: 1 })
+    assert s.chart_sel == .Some(0) && s.chart_drag is .Some(_)
+    update(mut s, Msg.Drag { x: b.0 + 30.0 + 96.0, y: b.1 + 30.0 + 48.0 })
+    update(mut s, Msg.Release)
+    let c = s.sheet.tabs[0].charts[0].clone()
+    assert c.from.col == 5 && c.from.row == 2 && s.chart_drag is .None
+    assert s.sheet.undo() == "Move chart" && s.sheet.tabs[0].charts[0].from.col == 4
+    assert s.sheet.redo() == "Move chart"
+    // The corner handle resizes; the top-left corner stays.
+    let b2 = chart_box(s, 0)
+    update(mut s, Msg.Press { x: b2.0 + b2.2 - 3.0, y: b2.1 + b2.3 - 3.0, w: 1000.0, h: 600.0, shift: false, clicks: 1 })
+    assert (s.chart_drag ?? ChartDrag { i: 9, resize: false, x0: 0.0, y0: 0.0, ax: 0.0, ay: 0.0, aw: 0.0, ah: 0.0 }).resize
+    update(mut s, Msg.Drag { x: b2.0 + b2.2 - 3.0 - 192.0, y: b2.1 + b2.3 - 3.0 })
+    update(mut s, Msg.Release)
+    let r = s.sheet.tabs[0].charts[0]
+    assert r.from == c.from && r.to.col == c.to.col - 2
+    assert s.sheet.undo() == "Resize chart"
+    // Clicking a cell lets the chart go; Delete then clears cells, not the chart.
+    update(mut s, Msg.Press { x: 70.0, y: 40.0, w: 1000.0, h: 600.0, shift: false, clicks: 1 })
+    update(mut s, Msg.Release)
+    assert s.chart_sel is .None
+    // Select and delete.
+    let b3 = chart_box(s, 0)
+    update(mut s, Msg.Press { x: b3.0 + 10.0, y: b3.1 + 10.0, w: 1000.0, h: 600.0, shift: false, clicks: 1 })
+    update(mut s, Msg.Release)
+    key10(mut s, .Delete)
+    assert s.sheet.tabs[0].charts.is_empty() && s.chart_sel is .None
+    assert s.sheet.undo() == "Delete chart" && s.sheet.tabs[0].charts.len() == 1
+}
+
+test "S10-4 edit chart from its menu or a double-click; unknown types are not edited" {
+    let s = table10()
+    op10(mut s, "chart_open", "")
+    key10(mut s, .Enter)
+    let b = chart_box(s, 0)
+    update(mut s, Msg.Context { x: b.0 + 20.0, y: b.1 + 20.0, w: 1000.0, h: 600.0 })
+    assert s.menu == "ctx_chart"
+    let ops: Vec<str> = []
+    for m in menu_list(s) { ops.push(m.1.clone()) }
+    assert ops.contains("chart_edit") && ops.contains("chart_delete")
+    s.menu = ""
+    op10(mut s, "chart_edit", "")
+    assert s.dlg == "chart" && s.chart_edit == .Some(0) && s.chart_type == "col"
+    op10(mut s, "chart_type", "line")
+    typed10(mut s, "Trend")
+    key10(mut s, .Enter)
+    let c = s.sheet.tabs[0].charts[0]
+    assert c.kind == "line" && c.title == "Trend" && c.edited && c.series.len() == 2
+    assert s.sheet.undo() == "Edit chart" && s.sheet.tabs[0].charts[0].kind == "col"
+    // Double-click opens the dialog too.
+    update(mut s, Msg.Press { x: b.0 + 20.0, y: b.1 + 20.0, w: 1000.0, h: 600.0, shift: false, clicks: 2 })
+    assert s.dlg == "chart"
+    key10(mut s, .Escape)
+    // An unknown chart type can be moved and deleted but not edited.
+    s.sheet.tabs[0].charts[0].kind = "other"
+    s.sheet.tabs[0].charts[0].label = "area chart"
+    s.chart_sel = .Some(0)
+    op10(mut s, "chart_edit", "")
+    assert s.dlg.is_empty() && s.status.contains("kept as it is")
+}
+
+test "S10-5 S10-2 recalc and the chart's box on screen" {
+    let s = table10()
+    op10(mut s, "chart_open", "")
+    key10(mut s, .Enter)
+    let c = s.sheet.tabs[0].charts[0]
+    assert s.sheet.chart_data(c, 0).vals[1][1] == 9.0
+    s.sheet.set(2, 2, "=B3*10")
+    assert s.sheet.chart_data(s.sheet.tabs[0].charts[0], 0).vals[1][1] == 30.0
+    // Inserting a row above moves the chart down and its ranges with the data.
+    s.sheet.insert_lines(true, 0, 1)
+    let m = s.sheet.tabs[0].charts[0]
+    assert m.from.row == 1 && m.series[1].val_ref == "Sheet1!$$C$$3:$$C$$5" && s.sheet.chart_data(m, 0).vals[1][1] == 30.0
+    // On screen: right of the data, below the headers; off screen when scrolled far away.
+    let b = chart_box(s, 0)
+    assert b.0 > HDR_W + 3.0 * 96.0 && b.1 > HDR_H && b.2 > 400.0 && b.3 > 200.0
+    assert chart_at(s, b.0 + 5.0, b.1 + 5.0) == .Some((0, false))
+    s.top = 4000
+    assert chart_boxes(s).is_empty()
+    // The value axis scale is round.
+    let sc = sheet.view.nice_scale(3.0, 87.0)
+    assert sc.0 == 0.0 && sc.1 == 100.0 && sc.2 == 20.0
+    let neg = sheet.view.nice_scale(-12.0, 30.0)
+    assert neg.0 == -20.0 && neg.1 == 30.0 && neg.2 == 10.0
+}

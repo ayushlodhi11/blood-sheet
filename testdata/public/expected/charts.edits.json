@@ -1,0 +1,47 @@
+[
+ {
+  "sheet": 0,
+  "input": "B2",
+  "old": 42.0,
+  "new": 43.0,
+  "dependents": [
+   {
+    "cell": "E2",
+    "formula": "SUM(B2:D2)",
+    "before": 90.0,
+    "expected_after": 91.0,
+    "needs_engine": false
+   }
+  ]
+ },
+ {
+  "sheet": 0,
+  "input": "C2",
+  "old": 30.0,
+  "new": 31.0,
+  "dependents": [
+   {
+    "cell": "E2",
+    "formula": "SUM(B2:D2)",
+    "before": 90.0,
+    "expected_after": 91.0,
+    "needs_engine": false
+   }
+  ]
+ },
+ {
+  "sheet": 0,
+  "input": "D2",
+  "old": 18.0,
+  "new": 19.0,
+  "dependents": [
+   {
+    "cell": "E2",
+    "formula": "SUM(B2:D2)",
+    "before": 90.0,
+    "expected_after": 91.0,
+    "needs_engine": false
+   }
+  ]
+ }
+]
