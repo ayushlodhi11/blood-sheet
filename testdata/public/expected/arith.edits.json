@@ -1,0 +1,229 @@
+[
+ {
+  "sheet": 0,
+  "input": "B2",
+  "old": 12.0,
+  "new": 13.0,
+  "dependents": [
+   {
+    "cell": "D2",
+    "formula": "B2*C2",
+    "before": 6.0,
+    "expected_after": 6.5,
+    "needs_engine": false
+   },
+   {
+    "cell": "B8",
+    "formula": "SUM(B2:B6)",
+    "before": 58.0,
+    "expected_after": 59.0,
+    "needs_engine": false
+   },
+   {
+    "cell": "B9",
+    "formula": "AVERAGE(B2:B6)",
+    "before": 11.6,
+    "expected_after": 11.8,
+    "needs_engine": false
+   },
+   {
+    "cell": "B10",
+    "formula": "MIN(B2:B6)",
+    "before": 3.0,
+    "expected_after": 3.0,
+    "needs_engine": false
+   },
+   {
+    "cell": "C10",
+    "formula": "MAX(B2:B6)",
+    "before": 30.0,
+    "expected_after": 30.0,
+    "needs_engine": false
+   },
+   {
+    "cell": "B11",
+    "formula": "COUNT(B2:B6)",
+    "before": 5.0,
+    "expected_after": 5.0,
+    "needs_engine": false
+   },
+   {
+    "cell": "B13",
+    "formula": "(B2)^2",
+    "before": 144.0,
+    "expected_after": 169.0,
+    "needs_engine": false
+   },
+   {
+    "cell": "C13",
+    "formula": "-B2",
+    "before": -12.0,
+    "expected_after": -13.0,
+    "needs_engine": false
+   },
+   {
+    "cell": "D8",
+    "formula": "SUM(D2:D6)",
+    "before": 71.5,
+    "expected_after": 72.0,
+    "needs_engine": false
+   },
+   {
+    "cell": "D12",
+    "formula": "D8*(1+0.1)",
+    "before": 78.65,
+    "expected_after": 79.2,
+    "needs_engine": false
+   },
+   {
+    "cell": "B14",
+    "formula": "$D$8*2",
+    "before": 143.0,
+    "expected_after": 144.0,
+    "needs_engine": false
+   }
+  ]
+ },
+ {
+  "sheet": 0,
+  "input": "B3",
+  "old": 30.0,
+  "new": 31.0,
+  "dependents": [
+   {
+    "cell": "D3",
+    "formula": "B3*C3",
+    "before": 7.5,
+    "expected_after": 7.75,
+    "needs_engine": false
+   },
+   {
+    "cell": "B8",
+    "formula": "SUM(B2:B6)",
+    "before": 58.0,
+    "expected_after": 59.0,
+    "needs_engine": false
+   },
+   {
+    "cell": "B9",
+    "formula": "AVERAGE(B2:B6)",
+    "before": 11.6,
+    "expected_after": 11.8,
+    "needs_engine": false
+   },
+   {
+    "cell": "B10",
+    "formula": "MIN(B2:B6)",
+    "before": 3.0,
+    "expected_after": 3.0,
+    "needs_engine": false
+   },
+   {
+    "cell": "C10",
+    "formula": "MAX(B2:B6)",
+    "before": 30.0,
+    "expected_after": 31.0,
+    "needs_engine": false
+   },
+   {
+    "cell": "B11",
+    "formula": "COUNT(B2:B6)",
+    "before": 5.0,
+    "expected_after": 5.0,
+    "needs_engine": false
+   },
+   {
+    "cell": "D8",
+    "formula": "SUM(D2:D6)",
+    "before": 71.5,
+    "expected_after": 71.75,
+    "needs_engine": false
+   },
+   {
+    "cell": "D12",
+    "formula": "D8*(1+0.1)",
+    "before": 78.65,
+    "expected_after": 78.92500000000001,
+    "needs_engine": false
+   },
+   {
+    "cell": "B14",
+    "formula": "$D$8*2",
+    "before": 143.0,
+    "expected_after": 143.5,
+    "needs_engine": false
+   }
+  ]
+ },
+ {
+  "sheet": 0,
+  "input": "B4",
+  "old": 5.0,
+  "new": 6.0,
+  "dependents": [
+   {
+    "cell": "D4",
+    "formula": "B4*C4",
+    "before": 20.0,
+    "expected_after": 24.0,
+    "needs_engine": false
+   },
+   {
+    "cell": "B8",
+    "formula": "SUM(B2:B6)",
+    "before": 58.0,
+    "expected_after": 59.0,
+    "needs_engine": false
+   },
+   {
+    "cell": "B9",
+    "formula": "AVERAGE(B2:B6)",
+    "before": 11.6,
+    "expected_after": 11.8,
+    "needs_engine": false
+   },
+   {
+    "cell": "B10",
+    "formula": "MIN(B2:B6)",
+    "before": 3.0,
+    "expected_after": 3.0,
+    "needs_engine": false
+   },
+   {
+    "cell": "C10",
+    "formula": "MAX(B2:B6)",
+    "before": 30.0,
+    "expected_after": 30.0,
+    "needs_engine": false
+   },
+   {
+    "cell": "B11",
+    "formula": "COUNT(B2:B6)",
+    "before": 5.0,
+    "expected_after": 5.0,
+    "needs_engine": false
+   },
+   {
+    "cell": "D8",
+    "formula": "SUM(D2:D6)",
+    "before": 71.5,
+    "expected_after": 75.5,
+    "needs_engine": false
+   },
+   {
+    "cell": "D12",
+    "formula": "D8*(1+0.1)",
+    "before": 78.65,
+    "expected_after": 83.05000000000001,
+    "needs_engine": false
+   },
+   {
+    "cell": "B14",
+    "formula": "$D$8*2",
+    "before": 143.0,
+    "expected_after": 151.0,
+    "needs_engine": false
+   }
+  ]
+ }
+]

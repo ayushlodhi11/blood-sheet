@@ -1,0 +1,60 @@
+{
+ "sheets": [
+  {
+   "index": 0,
+   "formulas": [
+    {
+     "sheet": 0,
+     "ref": "B15",
+     "formula": "B1*1",
+     "ftype": null,
+     "shared_child": false,
+     "cached": 1234.5,
+     "cached_type": "n"
+    }
+   ],
+   "values": {
+    "A1": "General",
+    "B1": 1234.5,
+    "A2": "Fixed 2",
+    "B2": 1234.5,
+    "A3": "Thousands",
+    "B3": 1234567.0,
+    "A4": "Thousands 2",
+    "B4": 1234567.891,
+    "A5": "Percent",
+    "B5": 0.256,
+    "A6": "Percent 2",
+    "B6": 0.2567,
+    "A7": "Currency",
+    "B7": 1234.5,
+    "A8": "Date",
+    "B8": 46000.0,
+    "A9": "Negative red",
+    "B9": -5.5,
+    "A11": "Filled header",
+    "A12": "Wrapped long text that must wrap inside a narrow column across lines",
+    "A13": "Right aligned",
+    "A14": "Colored",
+    "A15": "Formula with format"
+   }
+  }
+ ],
+ "edit_pairs": [
+  {
+   "sheet": 0,
+   "input": "B1",
+   "old": 1234.5,
+   "new": 1235.5,
+   "dependents": [
+    {
+     "cell": "B15",
+     "formula": "B1*1",
+     "before": 1234.5,
+     "expected_after": 1235.5,
+     "needs_engine": false
+    }
+   ]
+  }
+ ]
+}

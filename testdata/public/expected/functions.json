@@ -1,0 +1,379 @@
+{
+ "sheets": [
+  {
+   "index": 0,
+   "formulas": [
+    {
+     "sheet": 0,
+     "ref": "E1",
+     "formula": "IF(B1>10,\"big\",\"small\")",
+     "ftype": null,
+     "shared_child": false,
+     "cached": "big",
+     "cached_type": "str"
+    },
+    {
+     "sheet": 0,
+     "ref": "E2",
+     "formula": "ROUND(2.567,0)",
+     "ftype": null,
+     "shared_child": false,
+     "cached": 3.0,
+     "cached_type": "n"
+    },
+    {
+     "sheet": 0,
+     "ref": "E3",
+     "formula": "ROUND(2.567,2)",
+     "ftype": null,
+     "shared_child": false,
+     "cached": 2.57,
+     "cached_type": "n"
+    },
+    {
+     "sheet": 0,
+     "ref": "E4",
+     "formula": "ABS(-5)",
+     "ftype": null,
+     "shared_child": false,
+     "cached": 5.0,
+     "cached_type": "n"
+    },
+    {
+     "sheet": 0,
+     "ref": "E5",
+     "formula": "COUNTIF(B1:B5,\">10\")",
+     "ftype": null,
+     "shared_child": false,
+     "cached": 2.0,
+     "cached_type": "n"
+    },
+    {
+     "sheet": 0,
+     "ref": "E6",
+     "formula": "SUMIF(B1:B5,\">10\")",
+     "ftype": null,
+     "shared_child": false,
+     "cached": 42.0,
+     "cached_type": "n"
+    },
+    {
+     "sheet": 0,
+     "ref": "E7",
+     "formula": "VLOOKUP(\"Cherry\",A1:C5,3,FALSE)",
+     "ftype": null,
+     "shared_child": false,
+     "cached": 4.0,
+     "cached_type": "n"
+    },
+    {
+     "sheet": 0,
+     "ref": "E8",
+     "formula": "LEN(A2)",
+     "ftype": null,
+     "shared_child": false,
+     "cached": 6.0,
+     "cached_type": "n"
+    },
+    {
+     "sheet": 0,
+     "ref": "E9",
+     "formula": "UPPER(A1)",
+     "ftype": null,
+     "shared_child": false,
+     "cached": "APPLE",
+     "cached_type": "str"
+    },
+    {
+     "sheet": 0,
+     "ref": "E10",
+     "formula": "A1&\"-\"&A2",
+     "ftype": null,
+     "shared_child": false,
+     "cached": "Apple-Banana",
+     "cached_type": "str"
+    },
+    {
+     "sheet": 0,
+     "ref": "E11",
+     "formula": "AND(B1>1,C1<1)",
+     "ftype": null,
+     "shared_child": false,
+     "cached": true,
+     "cached_type": "b"
+    },
+    {
+     "sheet": 0,
+     "ref": "E12",
+     "formula": "OR(B1<1,C1>1)",
+     "ftype": null,
+     "shared_child": false,
+     "cached": false,
+     "cached_type": "b"
+    },
+    {
+     "sheet": 0,
+     "ref": "E13",
+     "formula": "IFERROR(B1/0,7)",
+     "ftype": null,
+     "shared_child": false,
+     "cached": 7.0,
+     "cached_type": "n"
+    },
+    {
+     "sheet": 0,
+     "ref": "E14",
+     "formula": "B1/0",
+     "ftype": null,
+     "shared_child": false,
+     "cached": "#DIV/0!",
+     "cached_type": "e"
+    },
+    {
+     "sheet": 0,
+     "ref": "E15",
+     "formula": "MOD(B1,5)",
+     "ftype": null,
+     "shared_child": false,
+     "cached": 2.0,
+     "cached_type": "n"
+    },
+    {
+     "sheet": 0,
+     "ref": "E16",
+     "formula": "INT(4.9)",
+     "ftype": null,
+     "shared_child": false,
+     "cached": 4.0,
+     "cached_type": "n"
+    },
+    {
+     "sheet": 0,
+     "ref": "E17",
+     "formula": "LEFT(A1,3)",
+     "ftype": null,
+     "shared_child": false,
+     "cached": "App",
+     "cached_type": "str"
+    },
+    {
+     "sheet": 0,
+     "ref": "E18",
+     "formula": "MATCH(\"Cherry\",A1:A5,0)",
+     "ftype": null,
+     "shared_child": false,
+     "cached": 3.0,
+     "cached_type": "n"
+    },
+    {
+     "sheet": 0,
+     "ref": "E19",
+     "formula": "INDEX(B1:B5,1)",
+     "ftype": null,
+     "shared_child": false,
+     "cached": 12.0,
+     "cached_type": "n"
+    },
+    {
+     "sheet": 0,
+     "ref": "E20",
+     "formula": "SUMPRODUCT(B1:B5,C1:C5)*0+58",
+     "ftype": null,
+     "shared_child": false,
+     "cached": 58.0,
+     "cached_type": "n"
+    }
+   ],
+   "values": {
+    "A1": "Apple",
+    "B1": 12.0,
+    "C1": 0.5,
+    "A2": "Banana",
+    "B2": 30.0,
+    "C2": 0.25,
+    "A3": "Cherry",
+    "B3": 5.0,
+    "C3": 4.0,
+    "A4": "Date",
+    "B4": 8.0,
+    "C4": 2.5,
+    "A5": "Elderberry",
+    "B5": 3.0,
+    "C5": 6.0
+   }
+  }
+ ],
+ "edit_pairs": [
+  {
+   "sheet": 0,
+   "input": "B1",
+   "old": 12.0,
+   "new": 13.0,
+   "dependents": [
+    {
+     "cell": "E1",
+     "formula": "IF(B1>10,\"big\",\"small\")",
+     "before": "big",
+     "expected_after": null,
+     "needs_engine": true
+    },
+    {
+     "cell": "E5",
+     "formula": "COUNTIF(B1:B5,\">10\")",
+     "before": 2.0,
+     "expected_after": null,
+     "needs_engine": true
+    },
+    {
+     "cell": "E6",
+     "formula": "SUMIF(B1:B5,\">10\")",
+     "before": 42.0,
+     "expected_after": null,
+     "needs_engine": true
+    },
+    {
+     "cell": "E7",
+     "formula": "VLOOKUP(\"Cherry\",A1:C5,3,FALSE)",
+     "before": 4.0,
+     "expected_after": null,
+     "needs_engine": true
+    },
+    {
+     "cell": "E11",
+     "formula": "AND(B1>1,C1<1)",
+     "before": true,
+     "expected_after": null,
+     "needs_engine": true
+    },
+    {
+     "cell": "E12",
+     "formula": "OR(B1<1,C1>1)",
+     "before": false,
+     "expected_after": null,
+     "needs_engine": true
+    },
+    {
+     "cell": "E13",
+     "formula": "IFERROR(B1/0,7)",
+     "before": 7.0,
+     "expected_after": null,
+     "needs_engine": true
+    },
+    {
+     "cell": "E14",
+     "formula": "B1/0",
+     "before": "#DIV/0!",
+     "expected_after": null,
+     "needs_engine": true
+    },
+    {
+     "cell": "E15",
+     "formula": "MOD(B1,5)",
+     "before": 2.0,
+     "expected_after": null,
+     "needs_engine": true
+    },
+    {
+     "cell": "E19",
+     "formula": "INDEX(B1:B5,1)",
+     "before": 12.0,
+     "expected_after": null,
+     "needs_engine": true
+    },
+    {
+     "cell": "E20",
+     "formula": "SUMPRODUCT(B1:B5,C1:C5)*0+58",
+     "before": 58.0,
+     "expected_after": null,
+     "needs_engine": true
+    }
+   ]
+  },
+  {
+   "sheet": 0,
+   "input": "B2",
+   "old": 30.0,
+   "new": 31.0,
+   "dependents": [
+    {
+     "cell": "E5",
+     "formula": "COUNTIF(B1:B5,\">10\")",
+     "before": 2.0,
+     "expected_after": null,
+     "needs_engine": true
+    },
+    {
+     "cell": "E6",
+     "formula": "SUMIF(B1:B5,\">10\")",
+     "before": 42.0,
+     "expected_after": null,
+     "needs_engine": true
+    },
+    {
+     "cell": "E7",
+     "formula": "VLOOKUP(\"Cherry\",A1:C5,3,FALSE)",
+     "before": 4.0,
+     "expected_after": null,
+     "needs_engine": true
+    },
+    {
+     "cell": "E19",
+     "formula": "INDEX(B1:B5,1)",
+     "before": 12.0,
+     "expected_after": null,
+     "needs_engine": true
+    },
+    {
+     "cell": "E20",
+     "formula": "SUMPRODUCT(B1:B5,C1:C5)*0+58",
+     "before": 58.0,
+     "expected_after": null,
+     "needs_engine": true
+    }
+   ]
+  },
+  {
+   "sheet": 0,
+   "input": "B3",
+   "old": 5.0,
+   "new": 6.0,
+   "dependents": [
+    {
+     "cell": "E5",
+     "formula": "COUNTIF(B1:B5,\">10\")",
+     "before": 2.0,
+     "expected_after": null,
+     "needs_engine": true
+    },
+    {
+     "cell": "E6",
+     "formula": "SUMIF(B1:B5,\">10\")",
+     "before": 42.0,
+     "expected_after": null,
+     "needs_engine": true
+    },
+    {
+     "cell": "E7",
+     "formula": "VLOOKUP(\"Cherry\",A1:C5,3,FALSE)",
+     "before": 4.0,
+     "expected_after": null,
+     "needs_engine": true
+    },
+    {
+     "cell": "E19",
+     "formula": "INDEX(B1:B5,1)",
+     "before": 12.0,
+     "expected_after": null,
+     "needs_engine": true
+    },
+    {
+     "cell": "E20",
+     "formula": "SUMPRODUCT(B1:B5,C1:C5)*0+58",
+     "before": 58.0,
+     "expected_after": null,
+     "needs_engine": true
+    }
+   ]
+  }
+ ]
+}

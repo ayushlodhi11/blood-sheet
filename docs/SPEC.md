@@ -1,0 +1,147 @@
+# Blood Sheet: spec for stages 2 to 5
+
+Stage 1 (grid) is done. This file is the acceptance spec for the rest. Every stage ends with a numbered test list; a stage is done only when each test is PROVEN by a command, not by reading code.
+
+## Evidence base
+
+Five real-world `.xlsx` files (private, never committed) and six synthetic fixtures (`testdata/public/`, made by `scripts/make_fixtures.py`) drive this spec. Counts below say "N of 5 real files".
+
+What the 5 real files actually contain:
+
+| Feature | Real files using it |
+|---|---|
+| Formulas (any) | **0 of 5** (all values are literal; no cached-value check is possible on real data) |
+| Text cells as shared strings | 3 of 5 |
+| Text cells as inline strings (`t="inlineStr"`, written by a library, not Excel) | 2 of 5 |
+| Numeric cells | 5 of 5 (a minority of cells; most cells are text) |
+| Multiple sheets (2 to 5) | 2 of 5 |
+| Column widths | 4 of 5 |
+| Frozen panes | 2 of 5 (one sheet in each is frozen; 6 sheets in total) |
+| Fill colours, thin borders, wrapped text | 2 of 5 |
+| Bold fonts | 2 of 5 |
+| Merged cells | 1 of 5 (8 ranges) |
+| Custom row heights | 1 of 5 |
+| Autofilter | 1 of 5 |
+| Defined names (one hidden Excel-internal filter name) | 1 of 5 |
+| Custom number formats | 0 of 5 (every cell is General) |
+| Conditional formatting, data validation, tables, charts, images, hyperlinks, comments, pivots, macros, external links | 0 of 5 |
+
+Consequences:
+- The real files are mostly a test of **stages 3 and 4** (open, save, look). Formula work (stage 2) must be proven on the synthetic fixtures; real files give only "open and do not corrupt".
+- Rank of what to build, by real use: text cells (shared and inline) > column widths > frozen panes / fills / borders / wrap / bold (tied) > multi-sheet > merges / row heights / autofilter / defined names.
+
+## Fidelity scorecard (definition)
+
+Run: `python3 -I scripts/real_xlsx_check.py <folder> --phase all`. For each file:
+
+- **Value match %** = cells whose value in the app (after OPEN, or after REOPEN of a saved file) equals the value stored in the original file, divided by all non-empty cells. Numbers compare to 1e-9 relative. Text compares exactly.
+- **Formula match %** = formula cells whose recalculated value equals the Excel cached value, divided by all formula cells. "n/a" when a file has no formulas.
+- **Formula round-trip %** = formula cells whose text is unchanged after save and reopen (ignoring case, spaces, a leading `=`), divided by all formula cells.
+- **Format match %** = styled cells whose number format, font, fill, border and alignment are unchanged after save and reopen.
+- **Merges / widths equal** = same merge ranges and same column widths per sheet.
+- **Lost features** = every inventory counter (frozen panes, autofilter, defined names, row heights, charts, ...) that is non-zero in the original and different in the saved file, plus zip parts that disappeared. Printed as `lost` and `parts_lost`.
+
+Targets: stage 3 = value 100%, formula round-trip 100%, merges and widths equal, lost features limited to a written, accepted list. Stage 4 = format match 100% on the fixtures and on the real files. Anything not measured prints `UNPROVEN`, never a pass.
+
+## Test phases (apply to every stage and every file)
+
+OPEN, FORMULA, EDIT, SAVE, REOPEN. The harness runs them per file:
+
+1. OPEN: every cell value and every formula text loads; values equal the stored values.
+2. FORMULA: every formula recalculates to the Excel cached value.
+3. EDIT: change an input cell; the dependents update to the values recorded in `expected/<file>.edits.json` (the harness records up to 3 input to dependents sets per file, computed independently with a small evaluator for SUM/AVERAGE/MIN/MAX/COUNT and arithmetic; other formulas say `needs_engine` and are checked against a second recalculation of the original file instead).
+4. SAVE: the app writes `.xlsx`.
+5. REOPEN: the saved file loads; values, formulas, formats, merges, widths are unchanged; the zip XML is diffed against the original and every loss is listed.
+
+Engine hook: `BLOOD_SHEET_ENGINE="<cmd>"` called as `<cmd> open|recalc|edit|save <in.xlsx> <out> [edits.json]`. Until the app has it, phases 1 to 4 print `STUB` and count as UNPROVEN. REOPEN needs only a saved file in `<folder>/saved/` and is already real.
+
+---
+
+## Stage 2: formula engine
+
+Scope: parser, evaluator, dependency graph, recalculation. Functions: `SUM AVERAGE MIN MAX COUNT`, operators `+ - * / ^ & = <> < > <= >=` and unary minus, parentheses, cell and range refs, absolute refs (`$A$1`), cross-sheet refs (`Sheet!A1`, parsed now, resolved in stage 5), literals (number, text, TRUE/FALSE), error values.
+
+Real-file need: **0 of 5** real files have formulas. Fixture need: `arith.xlsx`, `layout.xlsx`.
+
+Acceptance tests:
+- S2-1 `=A1+B2`, `=B2*C2`, `=-A1`, `=(A1+2)^2`, `=$D$8*2` give the values in `testdata/public/expected/arith.json`.
+- S2-2 `SUM/AVERAGE/MIN/MAX/COUNT` over a range ignore text and blanks; COUNT counts numbers only.
+- S2-3 Editing an input recalculates all direct and transitive dependents, each exactly once, in dependency order (every pair in `arith.edits.json` passes).
+- S2-4 Circular reference shows `#REF!`-style error text in the involved cells (Excel says "circular reference" and shows 0; we show an error and never hang). 10,000-cell chain recalcs in under 1 second.
+- S2-5 Division by zero shows `#DIV/0!`; a bad reference shows `#REF!`; an unknown function shows `#NAME?`. Errors propagate through dependents.
+- S2-6 Formula bar shows formula text (`=A1+B2`); grid shows the value; typing `=` starts a formula; Esc cancels, Enter commits.
+- S2-7 Copy-fill of a formula shifts relative refs and keeps absolute ones.
+- S2-8 Number display: results use the same text as Excel General format (up to 11 significant digits; `0.1+0.2` shows `0.3`; huge and tiny values use `E+` notation).
+- S2-9 FORMULA phase on every synthetic file with formulas: 100% of cached values reproduced for functions in scope; out-of-scope functions show `#NAME?` and are counted separately, never silently wrong.
+- S2-10 EDIT phase passes for all recorded pairs in the fixtures.
+
+## Stage 3: open and save .xlsx
+
+Scope: read and write the OOXML zip (stdlib-free parser in Blood or via system `unzip`/`zip`; decide in the stage plan), sheets, cell types, formulas with cached values, shared and inline strings, shared formulas, sheet names, tab order.
+
+Real-file need: every real file (5 of 5) must open. 3 of 5 use shared strings, 2 of 5 inline strings, 2 of 5 have several sheets.
+
+Acceptance tests:
+- S3-1 OPEN all 5 real files and all fixtures with no crash, correct sheet count and names, cell count equal to the inventory, value match 100%.
+- S3-2 Both string encodings load identically (`types_shared.xlsx` equals `types_inline.xlsx` cell for cell).
+- S3-3 Cell types: number, text, boolean, error (`#N/A`, `#DIV/0!`), blank-but-styled, text that looks like a number or a formula (`"123"`, `"=not a formula"` stay text).
+- S3-4 Unicode, emoji, embedded newlines, leading and trailing spaces survive.
+- S3-5 Numbers round-trip exactly (`0.1+0.2`, `1E+21`, `123456789012345`, `-1.234E-06`) using shortest round-trip text, not 6 digits.
+- S3-6 Shared formulas (`<f t="shared">`) expand to one formula per cell on load; array formulas load as a read-only text formula with a visible notice (not lost silently).
+- S3-7 SAVE writes a file Excel opens without a repair prompt. Proof: reopen in this app, plus structural check (`[Content_Types].xml` lists every part, relationships resolve, no duplicate shared strings required).
+- S3-8 Saved formulas carry the cached value from our engine so viewers that do not recalc (Quick Look, previews) show numbers. `fullCalcOnLoad` is set so Excel recalcs anyway.
+- S3-9 REOPEN every saved file: value match 100%, formula round-trip 100%, merges and widths equal, sheet order and names equal.
+- S3-10 "What was lost" report: the scorecard prints every feature present in the original and missing in the saved file. Allowed losses (until stage 4/5): theme part, docProps author fields, calcChain. Anything else is a failing test.
+- S3-11 Unsupported parts (charts, images, pivots, external links, macros) are detected on open; the app warns once ("this file has N charts; they will be dropped on save") and Save As never overwrites the original without that warning.
+- S3-12 File menu: Open (Cmd+O), Save (Cmd+S), Save As, dirty-dot in title bar; a file with 1,184 cells opens in under 1 second; a 100,000-cell file opens in under 5 seconds.
+- S3-13 Defined names load and save (the hidden filter-database name that Excel creates for an autofilter is preserved).
+
+## Stage 4: formatting
+
+Scope: number formats, fonts (bold, italic, size, colour), fills, borders, alignment (horizontal, vertical, wrap), column widths, row heights, merged cells, frozen panes, autofilter dropdown arrows (display only), tab colours, hidden rows and columns.
+
+Real-file need (in order): column widths 4 of 5; frozen panes 2 of 5; fills, borders, wrap, bold 2 of 5 each; merges, custom row heights, autofilter 1 of 5 each; custom number formats 0 of 5 (but fixtures use them).
+
+Acceptance tests:
+- S4-1 Column widths from file render proportionally (Excel width unit = about 7 pixels per character plus padding); resize by dragging the header edge; saved width reads back identical to 2 decimals.
+- S4-2 Row heights: custom heights from file honoured; wrapped cells auto-grow rows unless a custom height is set.
+- S4-3 Frozen panes: frozen rows and columns stay put while scrolling; set and clear from the menu; saved and reloaded identically (`pane` state, topLeftCell).
+- S4-4 Fills and thin borders render per cell and round-trip with `format_match` 100% on the real files and on `formats.xlsx`.
+- S4-5 Bold, italic, font colour, font size round-trip; Cmd+B / Cmd+I toggle on the selection.
+- S4-6 Wrapped text breaks at the column width and the row grows to fit it.
+- S4-7 Number formats: `0.00`, `#,##0`, `#,##0.00`, `0%`, `0.00%`, currency, `yyyy-mm-dd`, `0.00;[Red]-0.00`, General. Display only changes; stored value is untouched. Dates are serial numbers (1900 system, with the 1900 leap-year bug kept) shown as dates.
+- S4-8 Alignment: text left, numbers right by default; explicit left, centre, right honoured.
+- S4-9 Merged ranges: display as one cell, selection snaps to the whole range, editing writes to the top-left cell, merges round-trip (`merges_equal` true).
+- S4-10 Autofilter ref loads, shows arrows in the header row, and saves back (filtering itself is stage 5).
+- S4-11 Hidden columns and rows stay hidden and round-trip; tab colour round-trips.
+- S4-12 Style table hygiene on save: identical styles share one `cellXfs` entry; the file does not grow a new style per cell.
+- S4-13 REOPEN diff for all 5 real files and all fixtures: `format_match` 100%, `lost` lists only accepted items.
+
+## Stage 5: more functions, multiple sheets, undo, find, app bundle
+
+Scope: wider function library, sheet tabs (add, rename, delete, reorder, cross-sheet refs), undo and redo, find and replace, conditional formatting and data validation (basic), sort and filter, `.app` bundle with icon and file association.
+
+Real-file need: multi-sheet 2 of 5. No real file uses any function, conditional formatting or data validation, so priority inside stage 5 is: sheets, undo, find, bundle, then functions.
+
+### Functions used by real files but not in the stage-2 list
+
+None. 0 of 5 real files contain a formula, so no function is required by real data. Functions to add in stage 5 because real finance, logistics and reporting sheets almost always grow them (all appear in `functions.xlsx`): `IF IFERROR AND OR NOT ROUND ABS INT MOD COUNTIF SUMIF AVERAGEIF VLOOKUP HLOOKUP INDEX MATCH LEN LEFT RIGHT MID UPPER LOWER TRIM CONCAT TEXT SUMPRODUCT TODAY DATE`. Each needs a cached-value test in `functions.xlsx` before it is accepted; unknown functions must stay `#NAME?`.
+
+Acceptance tests:
+- S5-1 Every function above reproduces the cached values in `testdata/public/expected/functions.json` (FORMULA phase 100%).
+- S5-2 Sheet tabs: add, rename (refs in formulas follow the rename), delete (refs become `#REF!`), reorder; cross-sheet formula `=SUM(Data!D3:D7)` computes and round-trips (`layout.xlsx`).
+- S5-3 Defined names resolve in formulas (`=TotalValue`).
+- S5-4 Undo and redo (Cmd+Z, Cmd+Shift+Z): at least 100 levels; covers cell edit, paste, fill, format change, sheet add/delete, column resize; undo of a formula edit restores dependents' values.
+- S5-5 Find (Cmd+F) over all sheets, case option, next/previous, jump and select; Replace with Replace All reporting a count; works on formula text and displayed value (option).
+- S5-6 Sort a range by one column (stable, numbers before text, blanks last) and a basic filter by value; both undoable.
+- S5-7 Conditional formatting `cellIs` (greater than, less than, equal) loads, renders, round-trips (`layout.xlsx`); other rule types are preserved verbatim on save if not understood.
+- S5-8 Data validation list dropdown loads, restricts input, round-trips.
+- S5-9 `.app` bundle: `scripts/make-app.sh` makes `Blood Sheet.app` with icon and `Info.plist` declaring `.xlsx` document type; double-clicking an `.xlsx` in Finder opens it; app launches in under 2 seconds.
+- S5-10 Full workflow on all 5 real files and all fixtures: OPEN, edit one input (fixtures), SAVE, REOPEN with scorecard: value 100%, formula round-trip 100%, format 100%, merges and widths equal, `lost` list empty or fully accepted.
+- S5-11 Copy and paste between cells and out to other apps as tab-separated text; paste from a spreadsheet works.
+- S5-12 Performance: 100 columns by 10,000 rows scroll at 60 fps (virtualised drawing); recalc of 10,000 formulas under 1 second.
+
+## Regression rules
+
+- Fixtures are regenerated by `python3 -I scripts/make_fixtures.py`; expected values by `python3 -I scripts/real_xlsx_check.py testdata/public --phase expected`. Both are deterministic and committed.
+- The private folder is local only. It must never be committed, never named in any file, and never quoted in tests, logs or commit messages. Only counts like those above may appear in public files.

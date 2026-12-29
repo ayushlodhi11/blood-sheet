@@ -1,0 +1,401 @@
+{
+ "sheets": [
+  {
+   "index": 0,
+   "formulas": [
+    {
+     "sheet": 0,
+     "ref": "D2",
+     "formula": "B2*C2",
+     "ftype": null,
+     "shared_child": false,
+     "cached": 6.0,
+     "cached_type": "n"
+    },
+    {
+     "sheet": 0,
+     "ref": "D3",
+     "formula": "B3*C3",
+     "ftype": null,
+     "shared_child": false,
+     "cached": 7.5,
+     "cached_type": "n"
+    },
+    {
+     "sheet": 0,
+     "ref": "D4",
+     "formula": "B4*C4",
+     "ftype": null,
+     "shared_child": false,
+     "cached": 20.0,
+     "cached_type": "n"
+    },
+    {
+     "sheet": 0,
+     "ref": "D5",
+     "formula": "B5*C5",
+     "ftype": null,
+     "shared_child": false,
+     "cached": 20.0,
+     "cached_type": "n"
+    },
+    {
+     "sheet": 0,
+     "ref": "D6",
+     "formula": "B6*C6",
+     "ftype": null,
+     "shared_child": false,
+     "cached": 18.0,
+     "cached_type": "n"
+    },
+    {
+     "sheet": 0,
+     "ref": "B8",
+     "formula": "SUM(B2:B6)",
+     "ftype": null,
+     "shared_child": false,
+     "cached": 58.0,
+     "cached_type": "n"
+    },
+    {
+     "sheet": 0,
+     "ref": "D8",
+     "formula": "SUM(D2:D6)",
+     "ftype": null,
+     "shared_child": false,
+     "cached": 71.5,
+     "cached_type": "n"
+    },
+    {
+     "sheet": 0,
+     "ref": "B9",
+     "formula": "AVERAGE(B2:B6)",
+     "ftype": null,
+     "shared_child": false,
+     "cached": 11.6,
+     "cached_type": "n"
+    },
+    {
+     "sheet": 0,
+     "ref": "B10",
+     "formula": "MIN(B2:B6)",
+     "ftype": null,
+     "shared_child": false,
+     "cached": 3.0,
+     "cached_type": "n"
+    },
+    {
+     "sheet": 0,
+     "ref": "C10",
+     "formula": "MAX(B2:B6)",
+     "ftype": null,
+     "shared_child": false,
+     "cached": 30.0,
+     "cached_type": "n"
+    },
+    {
+     "sheet": 0,
+     "ref": "B11",
+     "formula": "COUNT(B2:B6)",
+     "ftype": null,
+     "shared_child": false,
+     "cached": 5.0,
+     "cached_type": "n"
+    },
+    {
+     "sheet": 0,
+     "ref": "D12",
+     "formula": "D8*(1+0.1)",
+     "ftype": null,
+     "shared_child": false,
+     "cached": 78.65,
+     "cached_type": "n"
+    },
+    {
+     "sheet": 0,
+     "ref": "B13",
+     "formula": "(B2)^2",
+     "ftype": null,
+     "shared_child": false,
+     "cached": 144.0,
+     "cached_type": "n"
+    },
+    {
+     "sheet": 0,
+     "ref": "C13",
+     "formula": "-B2",
+     "ftype": null,
+     "shared_child": false,
+     "cached": -12.0,
+     "cached_type": "n"
+    },
+    {
+     "sheet": 0,
+     "ref": "B14",
+     "formula": "$D$8*2",
+     "ftype": null,
+     "shared_child": false,
+     "cached": 143.0,
+     "cached_type": "n"
+    }
+   ],
+   "values": {
+    "A1": "Fruit",
+    "B1": "Qty",
+    "C1": "Price",
+    "D1": "Total",
+    "A2": "Apple",
+    "B2": 12.0,
+    "C2": 0.5,
+    "A3": "Banana",
+    "B3": 30.0,
+    "C3": 0.25,
+    "A4": "Cherry",
+    "B4": 5.0,
+    "C4": 4.0,
+    "A5": "Date",
+    "B5": 8.0,
+    "C5": 2.5,
+    "A6": "Elderberry",
+    "B6": 3.0,
+    "C6": 6.0,
+    "A8": "Sum",
+    "A9": "Average",
+    "A10": "Min/Max",
+    "A11": "Count",
+    "A12": "With tax 10pct",
+    "A13": "Power/neg",
+    "A14": "Abs ref"
+   }
+  }
+ ],
+ "edit_pairs": [
+  {
+   "sheet": 0,
+   "input": "B2",
+   "old": 12.0,
+   "new": 13.0,
+   "dependents": [
+    {
+     "cell": "D2",
+     "formula": "B2*C2",
+     "before": 6.0,
+     "expected_after": 6.5,
+     "needs_engine": false
+    },
+    {
+     "cell": "B8",
+     "formula": "SUM(B2:B6)",
+     "before": 58.0,
+     "expected_after": 59.0,
+     "needs_engine": false
+    },
+    {
+     "cell": "B9",
+     "formula": "AVERAGE(B2:B6)",
+     "before": 11.6,
+     "expected_after": 11.8,
+     "needs_engine": false
+    },
+    {
+     "cell": "B10",
+     "formula": "MIN(B2:B6)",
+     "before": 3.0,
+     "expected_after": 3.0,
+     "needs_engine": false
+    },
+    {
+     "cell": "C10",
+     "formula": "MAX(B2:B6)",
+     "before": 30.0,
+     "expected_after": 30.0,
+     "needs_engine": false
+    },
+    {
+     "cell": "B11",
+     "formula": "COUNT(B2:B6)",
+     "before": 5.0,
+     "expected_after": 5.0,
+     "needs_engine": false
+    },
+    {
+     "cell": "B13",
+     "formula": "(B2)^2",
+     "before": 144.0,
+     "expected_after": 169.0,
+     "needs_engine": false
+    },
+    {
+     "cell": "C13",
+     "formula": "-B2",
+     "before": -12.0,
+     "expected_after": -13.0,
+     "needs_engine": false
+    },
+    {
+     "cell": "D8",
+     "formula": "SUM(D2:D6)",
+     "before": 71.5,
+     "expected_after": 72.0,
+     "needs_engine": false
+    },
+    {
+     "cell": "D12",
+     "formula": "D8*(1+0.1)",
+     "before": 78.65,
+     "expected_after": 79.2,
+     "needs_engine": false
+    },
+    {
+     "cell": "B14",
+     "formula": "$D$8*2",
+     "before": 143.0,
+     "expected_after": 144.0,
+     "needs_engine": false
+    }
+   ]
+  },
+  {
+   "sheet": 0,
+   "input": "B3",
+   "old": 30.0,
+   "new": 31.0,
+   "dependents": [
+    {
+     "cell": "D3",
+     "formula": "B3*C3",
+     "before": 7.5,
+     "expected_after": 7.75,
+     "needs_engine": false
+    },
+    {
+     "cell": "B8",
+     "formula": "SUM(B2:B6)",
+     "before": 58.0,
+     "expected_after": 59.0,
+     "needs_engine": false
+    },
+    {
+     "cell": "B9",
+     "formula": "AVERAGE(B2:B6)",
+     "before": 11.6,
+     "expected_after": 11.8,
+     "needs_engine": false
+    },
+    {
+     "cell": "B10",
+     "formula": "MIN(B2:B6)",
+     "before": 3.0,
+     "expected_after": 3.0,
+     "needs_engine": false
+    },
+    {
+     "cell": "C10",
+     "formula": "MAX(B2:B6)",
+     "before": 30.0,
+     "expected_after": 31.0,
+     "needs_engine": false
+    },
+    {
+     "cell": "B11",
+     "formula": "COUNT(B2:B6)",
+     "before": 5.0,
+     "expected_after": 5.0,
+     "needs_engine": false
+    },
+    {
+     "cell": "D8",
+     "formula": "SUM(D2:D6)",
+     "before": 71.5,
+     "expected_after": 71.75,
+     "needs_engine": false
+    },
+    {
+     "cell": "D12",
+     "formula": "D8*(1+0.1)",
+     "before": 78.65,
+     "expected_after": 78.92500000000001,
+     "needs_engine": false
+    },
+    {
+     "cell": "B14",
+     "formula": "$D$8*2",
+     "before": 143.0,
+     "expected_after": 143.5,
+     "needs_engine": false
+    }
+   ]
+  },
+  {
+   "sheet": 0,
+   "input": "B4",
+   "old": 5.0,
+   "new": 6.0,
+   "dependents": [
+    {
+     "cell": "D4",
+     "formula": "B4*C4",
+     "before": 20.0,
+     "expected_after": 24.0,
+     "needs_engine": false
+    },
+    {
+     "cell": "B8",
+     "formula": "SUM(B2:B6)",
+     "before": 58.0,
+     "expected_after": 59.0,
+     "needs_engine": false
+    },
+    {
+     "cell": "B9",
+     "formula": "AVERAGE(B2:B6)",
+     "before": 11.6,
+     "expected_after": 11.8,
+     "needs_engine": false
+    },
+    {
+     "cell": "B10",
+     "formula": "MIN(B2:B6)",
+     "before": 3.0,
+     "expected_after": 3.0,
+     "needs_engine": false
+    },
+    {
+     "cell": "C10",
+     "formula": "MAX(B2:B6)",
+     "before": 30.0,
+     "expected_after": 30.0,
+     "needs_engine": false
+    },
+    {
+     "cell": "B11",
+     "formula": "COUNT(B2:B6)",
+     "before": 5.0,
+     "expected_after": 5.0,
+     "needs_engine": false
+    },
+    {
+     "cell": "D8",
+     "formula": "SUM(D2:D6)",
+     "before": 71.5,
+     "expected_after": 75.5,
+     "needs_engine": false
+    },
+    {
+     "cell": "D12",
+     "formula": "D8*(1+0.1)",
+     "before": 78.65,
+     "expected_after": 83.05000000000001,
+     "needs_engine": false
+    },
+    {
+     "cell": "B14",
+     "formula": "$D$8*2",
+     "before": 143.0,
+     "expected_after": 151.0,
+     "needs_engine": false
+    }
+   ]
+  }
+ ]
+}

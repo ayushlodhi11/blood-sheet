@@ -1,0 +1,23 @@
+{
+ "sheets": [
+  {
+   "index": 0,
+   "formulas": [],
+   "values": {
+    "A1": "Unicode: caf\u00e9, \u65e5\u672c\u8a9e, emoji \ud83c\udf4e",
+    "A2": "Line one\nLine two",
+    "A3": "  leading and trailing  ",
+    "A4": true,
+    "A5": false,
+    "A6": 0.30000000000000004,
+    "A7": 1e+21,
+    "A8": -1.234e-06,
+    "A9": 123456789012345.0,
+    "A10": "#N/A",
+    "A11": "123",
+    "A12": "=not a formula"
+   }
+  }
+ ],
+ "edit_pairs": []
+}

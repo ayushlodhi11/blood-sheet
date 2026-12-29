@@ -1,0 +1,47 @@
+[
+ {
+  "sheet": 0,
+  "input": "B3",
+  "old": 12.0,
+  "new": 13.0,
+  "dependents": [
+   {
+    "cell": "D3",
+    "formula": "B3*C3",
+    "before": 6.0,
+    "expected_after": 6.5,
+    "needs_engine": false
+   }
+  ]
+ },
+ {
+  "sheet": 0,
+  "input": "C3",
+  "old": 0.5,
+  "new": 1.5,
+  "dependents": [
+   {
+    "cell": "D3",
+    "formula": "B3*C3",
+    "before": 6.0,
+    "expected_after": 18.0,
+    "needs_engine": false
+   }
+  ]
+ },
+ {
+  "sheet": 0,
+  "input": "B4",
+  "old": 30.0,
+  "new": 31.0,
+  "dependents": [
+   {
+    "cell": "D4",
+    "formula": "B4*C4",
+    "before": 7.5,
+    "expected_after": 7.75,
+    "needs_engine": false
+   }
+  ]
+ }
+]
