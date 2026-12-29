@@ -8,17 +8,17 @@
 ![Language: Blood](https://img.shields.io/badge/language-Blood-c0392b)
 ![License: MIT](https://img.shields.io/badge/license-MIT-blue)
 ![Status: pre-alpha fun project](https://img.shields.io/badge/status-pre--alpha%20%C2%B7%20fun%20project-orange)
-![Tests: 65 passing](https://img.shields.io/badge/tests-65%20passing-brightgreen)
+![Tests: 106 passing](https://img.shields.io/badge/tests-106%20passing-brightgreen)
 ![Functions: 301](https://img.shields.io/badge/functions-301-informational)
 
-<img src="docs/images/stage5-sheets-find-cf-1400.png" alt="Blood Sheet with sheet tabs, the find bar, conditional formatting and a dropdown list" width="900">
+<img src="docs/images/stage10-charts-1400.png" alt="Blood Sheet with column, bar, line and pie charts drawn over the grid" width="900">
 
 </div>
 
 ## What it is
 
-Blood Sheet is a small spreadsheet for macOS: a grid, a formula bar, 301 functions, and `.xlsx` files you can open, edit and save.
-It is one native binary that draws its own window on the GPU through Blood's `ui` package, with no web view. The whole app is a **3.0 MB** download.
+Blood Sheet is a small spreadsheet for macOS: a grid, tool tabs, 301 functions, conditional formatting, charts, and `.xlsx` and `.csv` files you can open, edit and save.
+It is one native binary that draws its own window on the GPU through Blood's `ui` package, with no web view. The whole app is a **3.7 MB** folder and a **1.9 MB** zip.
 It is a **fun project built on a pre-alpha language**: expect rough edges, and do not trust it with data you cannot lose.
 
 ## Features
@@ -27,15 +27,21 @@ It is a **fun project built on a pre-alpha language**: expect rough edges, and d
 |---|---|
 | **Grid and editing** | Columns A to XFD, rows 1 to 1,048,576 (the `.xlsx` limits), only visible cells drawn. Name box, formula bar, range selection, in-cell edit (F2 / double-click), copy / cut / paste through the system clipboard as tab-separated text, scrolling, column resize by dragging the header edge |
 | **Formulas** | **301 functions** in 8 groups ([full list](docs/FUNCTIONS.md)), `$` references, ranges, cross-sheet references (`=Data!A1`), defined names, error values (`#DIV/0!`, `#REF!`, `#N/A`, ... and `#CIRC!`), recalculation through a dependency graph, relative references move on paste |
-| **Files (`.xlsx`)** | Open, Save, Save As (Cmd+O / Cmd+S / Cmd+Shift+S), shared and inline strings, shared formulas, merged ranges, frozen panes, hidden rows and columns. Saving keeps every part the app does not model |
+| **Files** | `.xlsx` and `.csv`: Open, Save, Save As (Cmd+O / Cmd+S / Cmd+Shift+S), shared and inline strings, shared formulas, merged ranges, frozen panes, hidden rows and columns. Saving keeps every part the app does not model |
 | **Sheets** | Add, rename (references follow), delete (references become `#REF!`), move, tab colours |
 | **Undo / redo** | 200 levels, covering edits, paste, formatting, column resize and sheet operations |
 | **Find and replace** | Across all sheets; case, whole cell, formulas or values; next / previous; replace and replace all with a count |
 | **Sort and filter** | Stable sort (numbers before text, blanks last) and filter by value, both undoable |
-| **Conditional formatting** | `cellIs` rules load, draw and save (other rule types are kept on save, not drawn yet) |
+| **Tool tabs and menus** | Home, Insert, Formulas, Data and View tabs; right-click menus on cells, headers and sheet tabs; a Format Cells dialog |
+| **Rows and columns** | Insert, delete, hide and unhide; autofit; fill handle (drag to copy or extend a series); paste special |
+| **Formula help** | Autocomplete with function hints; references picked with the mouse show in matching colours |
+| **Conditional formatting** | Full set: cell rules, top/bottom, colour scales, data bars, icon sets and formula rules, drawn and saved |
 | **Data validation** | List dropdowns: a ▼ beside the cell, other input is rejected |
+| **Notes and links** | Notes (red corner marker), web / mail / in-workbook hyperlinks, `HYPERLINK` formulas |
+| **CSV and data tools** | Open and save `.csv` / `.tsv`, remove duplicates, text to columns |
+| **Charts** | Clustered and stacked column and bar, line and pie: draw, insert, move, resize, edit and save |
 | **Formatting** | Bold, italic, underline, strike, font size and colour, solid fills, borders per side, alignment, wrap, merge, number formats (`General`, currency, percent, dates, times, scientific, fractions, `[Red]` sections), freeze panes |
-| **App bundle** | `Blood Sheet.app` with an icon and the `.xlsx` document type (see the [double-click note](#double-click-to-open)) |
+| **App bundle** | `Blood Sheet.app` with an icon and the `.xlsx` document type (see the [double-click note](#double-click-to-open)); [limits](#honest-limits) |
 
 <details>
 <summary>The 301 functions, by group</summary>
@@ -59,16 +65,24 @@ Every function name is listed in [docs/FUNCTIONS.md](docs/FUNCTIONS.md), generat
 
 <table>
   <tr>
-    <td width="50%"><img src="docs/images/stage1-grid-1400.png" alt="Stage 1: the grid"><br><sub><b>Stage 1.</b> Native grid, name box, formula bar.</sub></td>
-    <td width="50%"><img src="docs/images/stage2-formulas-1400.png" alt="Stage 2: formulas"><br><sub><b>Stage 2.</b> Formulas and live recalculation.</sub></td>
+    <td width="50%"><img src="docs/images/stage1-grid-1400.png" alt="Stage 1: Native grid, name box, formula bar."><br><sub><b>Stage 1.</b> Native grid, name box, formula bar.</sub></td>
+    <td width="50%"><img src="docs/images/stage2-formulas-1400.png" alt="Stage 2: Formulas and live recalculation."><br><sub><b>Stage 2.</b> Formulas and live recalculation.</sub></td>
   </tr>
   <tr>
-    <td width="50%"><img src="docs/images/stage3-xlsx-sheets-1400.png" alt="Stage 3: an opened .xlsx with two sheet tabs"><br><sub><b>Stage 3.</b> Open and save <code>.xlsx</code>, sheet tabs, custom widths.</sub></td>
-    <td width="50%"><img src="docs/images/stage4-formatting-1400.png" alt="Stage 4: formatting"><br><sub><b>Stage 4.</b> Number formats, fills, borders, merges, frozen header.</sub></td>
+    <td width="50%"><img src="docs/images/stage3-xlsx-sheets-1400.png" alt="Stage 3: Open and save <code>.xlsx</code>, sheet tabs, custom widths."><br><sub><b>Stage 3.</b> Open and save <code>.xlsx</code>, sheet tabs, custom widths.</sub></td>
+    <td width="50%"><img src="docs/images/stage4-formatting-1400.png" alt="Stage 4: Number formats, fills, borders, merges, frozen header."><br><sub><b>Stage 4.</b> Number formats, fills, borders, merges, frozen header.</sub></td>
   </tr>
   <tr>
-    <td width="50%"><img src="docs/images/stage5-sheets-find-cf-1400.png" alt="Stage 5: sheets, find bar, conditional formatting, dropdown"><br><sub><b>Stage 5.</b> Sheet tabs, find bar, conditional formatting, dropdown list.</sub></td>
-    <td width="50%"></td>
+    <td width="50%"><img src="docs/images/stage5-sheets-find-cf-1400.png" alt="Stage 5: Sheet tabs, find bar, conditional formatting, dropdown list."><br><sub><b>Stage 5.</b> Sheet tabs, find bar, conditional formatting, dropdown list.</sub></td>
+    <td width="50%"><img src="docs/images/stage6-tool-tabs-1400.png" alt="Stage 6: Tool tabs, right-click menus, Format Cells."><br><sub><b>Stage 6.</b> Tool tabs, right-click menus, Format Cells.</sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/images/stage7-fill-autocomplete-1400.png" alt="Stage 7: Fill handle, formula autocomplete, insert / delete rows and columns."><br><sub><b>Stage 7.</b> Fill handle, formula autocomplete, insert / delete rows and columns.</sub></td>
+    <td width="50%"><img src="docs/images/stage8-conditional-formats-1400.png" alt="Stage 8: Colour scales, data bars, icon sets and rules."><br><sub><b>Stage 8.</b> Colour scales, data bars, icon sets and rules.</sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/images/stage9-notes-links-data-1400.png" alt="Stage 9: Notes, links, CSV, remove duplicates, text to columns."><br><sub><b>Stage 9.</b> Notes, links, CSV, remove duplicates, text to columns.</sub></td>
+    <td width="50%"><img src="docs/images/stage10-charts-1400.png" alt="Stage 10: Column, bar, line and pie charts."><br><sub><b>Stage 10.</b> Column, bar, line and pie charts.</sub></td>
   </tr>
 </table>
 
@@ -80,57 +94,58 @@ Screenshot mode: `BLOOD_SHEET_SHOT=out.png ./sheet [file.xlsx]` types a short de
 
 | Feature | Blood Sheet | Notes |
 |---|:---:|---|
-| Cell grid, formula bar, name box, clipboard | ✅ | Full `.xlsx` size limits |
-| Formulas and recalculation | ✅ | 301 functions, dependency graph |
+| Cell grid, formula bar, name box, clipboard, paste special | ✅ | Full `.xlsx` size limits |
+| Formulas and recalculation | ✅ | 301 functions, dependency graph, autocomplete |
 | Dynamic arrays (`FILTER`, `SORT`, `UNIQUE`, `SEQUENCE`) | ❌ | Show `#NAME?`. Array formulas are kept as text, not evaluated |
-| Open and save `.xlsx` | ✅ | Unmodelled parts are written back unchanged |
-| Several sheets: add, rename, delete, move, tab colours | ✅ | |
+| Open and save `.xlsx`, `.csv`, `.tsv` | ✅ | Unmodelled parts are written back unchanged |
+| Sheets: add, rename, delete, move, tab colours | ✅ | |
 | Undo / redo | ✅ | 200 levels |
-| Find and replace | ✅ | All sheets |
-| Sort and filter | ✅ | By value |
-| Number formats | ✅ | Built-ins and custom codes, 1900 date system |
-| Fonts, fills, borders, alignment, merge | ✅ | Solid fills only; gradient fills, diagonal borders, rotated text, rich text runs are kept but not drawn |
-| Freeze panes, hidden rows and columns | ✅ | |
-| Conditional formatting | 🟡 | `cellIs` rules drawn; other types (data bars, colour scales, ...) kept on save. Full support is stage 8 |
+| Find and replace, sort, filter | ✅ | All sheets; filter by value |
+| Tool tabs, right-click menus, Format Cells | ✅ | Home, Insert, Formulas, Data, View. No native macOS File / Format / Data menus: the Blood shell cannot add them |
+| Insert / delete / hide rows and columns, autofit, fill handle | ✅ | Autofit estimates text width, so it can be a little off |
+| Number formats, fonts, fills, borders, alignment, merge | ✅ | Solid fills only; gradient fills, diagonal borders, rotated text, rich text runs are kept but not drawn |
+| Conditional formatting | ✅ | Colour scales, data bars, icon sets, rules. Edit a rule in place: not yet |
 | Data validation | 🟡 | List dropdowns; other types kept on save |
-| Fill handle, formula autocomplete, insert / delete rows and columns | ❌ | Stage 7 |
-| Ribbon tabs, right-click menu, Format Cells dialog | ❌ | Stage 6 (there is a single toolbar today) |
-| Comments, hyperlinks, CSV, remove duplicates, text to columns | ❌ | Stage 9 |
-| Charts | 🟡 | Kept on save, not shown. Basic charts are stage 10 |
+| Notes and hyperlinks | ✅ | Plain notes; threaded comments are not supported |
+| Remove duplicates, text to columns | ✅ | |
+| Charts | 🟡 | Column, bar, stacked, line, pie. Area, scatter, doughnut, 3-D kept but shown as a labelled frame. No data labels, trendlines or fixed axis limits |
 | Images | 🟡 | Kept on save, not shown |
 | Pivot tables | ❌ | Kept on save, not shown |
+| Printing / PDF, sheet protection | ❌ | Not built |
 | Macros (VBA) | ❌ | Not supported |
 | Collaboration, cloud sync | ❌ | Out of scope |
 
 ## Size and speed
 
-Measured on a Mac Studio (Apple silicon) with `/usr/bin/time -l`, release build of Blood 0.0.26. The 100k-cell file is 10,000 rows by 10 columns: 9 numbers and one `=SUM(A1:I1)` per row (10,000 formulas), saved without cached values, so opening computes every formula. Method and numbers: [docs/SCORECARD.md](docs/SCORECARD.md#size-and-speed).
+Measured for the stage 10 build on a Mac Studio (Apple silicon) with `/usr/bin/time -l`, release build of Blood 0.0.26, best of three runs. The 100k-cell file is 10,000 rows by 10 columns: 9 numbers and one `=SUM(A1:I1)` per row (10,000 formulas), saved without cached values, so opening computes every formula. Method and numbers: [docs/SCORECARD.md](docs/SCORECARD.md#size-and-speed).
 
 | What | Value |
 |---|---|
-| `Blood Sheet.app` on disk | **3.0 MB** |
-| Zip to share | **1.5 MB** |
-| Binary | **2.95 MB** (2,952,016 bytes) |
+| `Blood Sheet.app` on disk | **3.7 MB** |
+| Zip to share | **1.9 MB** (1,888,871 bytes) |
+| Binary | **3.59 MB** (3,593,680 bytes) |
 | Startup to first frame | about 0.3 s |
-| Startup with the 100k-cell file | about 0.5 s |
-| Memory (max RSS), empty sheet | 136 MB |
-| Memory (max RSS), 100k-cell file | 213 MB |
-| Memory (max RSS), headless, 100k-cell file | 81 MB |
-| Open 100k cells (headless, computes 10,000 formulas) | 0.27 s |
-| Open + full recalc of 10,000 formulas | 0.47 s |
-| Open + save 100k cells | 0.30 s |
+| Startup with the 100k-cell file | about 0.6 s |
+| Startup with a 7-chart file | about 0.3 s |
+| Memory (max RSS), empty sheet | 129 MB |
+| Memory (max RSS), 100k-cell file | 198 MB |
+| Memory (max RSS), 7-chart file | 132 MB |
+| Memory (max RSS), headless, 100k-cell file | 78 MB |
+| Open 100k cells (headless, computes 10,000 formulas) | 0.31 s |
+| Open + full recalc of 10,000 formulas | 0.57 s |
+| Open + save 100k cells | 0.35 s |
 
-Source size (Blood, including comments; `wc -l *.blood`): **11,469 lines in 27 files**, plus 1,237 lines of Python and shell scripts.
+Source size (Blood, including comments; `wc -l *.blood`): **19,874 lines in 45 files**, plus 1,453 lines of Python and shell scripts.
 
 | Module | Lines |
 |---|---:|
-| Formula engine: `formula_parse`, `formula_eval`, `formula_more`, `formula_value`, `formula_engine` | 3,739 |
-| xlsx read and write: `xlsx_zip`, `xlsx_xml`, `xlsx_read`, `xlsx_write`, `xlsx_sheets`, `styles` | 2,330 |
-| UI: `input`, `view`, `main` | 1,850 |
-| Workbook model, sheet operations, undo, find, sort, filter: `model`, `sheet_ops` | 1,129 |
-| Number formats: `number_format` | 877 |
+| UI: `input`, `input_charts`, `view`, `main` | 4,985 |
+| Formula engine: `formula_parse`, `formula_eval`, `formula_more`, `formula_value`, `formula_engine`, `formula_names` | 3,992 |
+| xlsx read and write: `xlsx_zip`, `xlsx_xml`, `xlsx_read`, `xlsx_write`, `xlsx_sheets`, `styles`, `xlsx_cf`, `xlsx_notes`, `xlsx_charts` | 3,611 |
+| Workbook model and features: `model`, `sheet_ops`, `sheet_lines`, `sheet_fill`, `cf`, `notes`, `charts` | 3,270 |
+| Tests: 16 `*_tests.blood` files | 2,913 |
+| Number formats: `number_format` | 884 |
 | Headless harness entry: `headless` | 213 |
-| Tests: 8 `*_tests.blood` files | 1,325 |
 
 ## How Blood apps are made
 
@@ -162,7 +177,7 @@ sh install.sh --version 0.0.26
 export PATH="$HOME/.blood/bin:$PATH"
 
 # 2. Test, build, run
-blood test                  # 65 tests
+blood test                  # 106 tests
 blood build -o sheet
 ./sheet                     # or: ./sheet testdata/public/layout.xlsx
 
@@ -182,33 +197,44 @@ Double-clicking an `.xlsx` in Finder is **not proven yet**. Blood's UI shell doe
 
 ## Test scorecard
 
-`blood test`: **65 of 65 pass**. The harness reads each `.xlsx`, recalculates, edits, saves and reopens it, and compares with the original (definitions in [docs/SPEC.md](docs/SPEC.md)).
+`blood test`: **106 of 106 pass**. The harness reads each `.xlsx`, recalculates, edits, saves and reopens it, and compares with the original (definitions in [docs/SPEC.md](docs/SPEC.md)).
 
 | Check | Result |
 |---|---|
-| Public fixtures (8 files): open, formulas, edit, save, reopen | 100% on every file; nothing lost; every saved package passes the structure check |
-| Public fixtures: cell styles re-read by openpyxl | 301 of 301 equal |
+| Public fixtures (11 files): open, formulas, edit, save, reopen | 100% on every file; nothing lost; every saved package passes the structure check |
+| Public fixtures: cell styles re-read by openpyxl | 624 of 624 equal |
 | Real-world files (5, kept private; aggregates only): cells matching stored values | 1,558 of 1,558 (100%) |
 | Real-world files: styles re-read by openpyxl | 1,558 of 1,558 equal |
 | Real-world files: lost features / lost zip parts | 0 / 0 |
 
-Not proven: that Excel or Numbers open saved files without a repair prompt (neither was run), clicks by hand on the new tabs, menus and find bar, and 60 fps scrolling. Details, per-file table and the allowed loss (`calcChain.xml`) are in [docs/SCORECARD.md](docs/SCORECARD.md).
+### Honest limits
+
+- Not proven: that Excel or Numbers open saved files without a repair prompt (neither was run).
+- Mouse work and menus were tested through the same messages the view sends, not by a person: fill-handle drag, range picking, chart drag, right-click menus and dialogs.
+- Autofit estimates text width from the character count (Blood's `ui` package has no text-measuring call).
+- Charts: series always come from columns; editing a chart that came from a file rewrites its part, so its own colours are lost (moving and resizing keep them); line and pie shapes hide while a menu or dialog covers them.
+- Custom macOS menu-bar menus (File, Format, Data) are blocked: the Blood shell builds a fixed menu bar.
+- Double-click to open is not proven (see above). 60 fps scrolling was not measured.
+
+Details, per-file table and the allowed loss (`calcChain.xml`) are in [docs/SCORECARD.md](docs/SCORECARD.md) and [HANDOFF.md](HANDOFF.md).
 
 ## Project layout
 
 | Path | What it holds |
 |---|---|
-| `model.blood`, `sheet_ops.blood` | the workbook and its sheets; sheet operations, undo, find, sort, filter |
+| `model.blood`, `sheet_ops.blood`, `sheet_lines.blood`, `sheet_fill.blood` | the workbook and its sheets; sheet operations, undo, find, sort, filter; insert / delete / hide lines, fill |
+| `cf.blood`, `notes.blood`, `charts.blood` | conditional formats, notes and links, charts (model side) |
 | `formula_parse.blood` | formula lexer and parser, references, shifting references on paste |
 | `formula_value.blood` | values and error values, conversions, comparison, "General" number display |
-| `formula_eval.blood`, `formula_more.blood` | evaluation, dependency graph, recalculation; the functions |
+| `formula_eval.blood`, `formula_more.blood`, `formula_names.blood` | evaluation, dependency graph, recalculation; the functions |
 | `formula_engine.blood` | the engine the sheet talks to: set raw text, read shown values |
 | `number_format.blood` | number-format codes: sections, colours, digits, dates and times |
 | `styles.blood` | the style model: parse `styles.xml` and the theme, apply edits, write back |
 | `xlsx_zip.blood`, `xlsx_xml.blood` | zip archives and a small XML reader / escaper |
 | `xlsx_read.blood`, `xlsx_write.blood`, `xlsx_sheets.blood` | opening and saving `.xlsx`, sheet-level parts |
-| `input.blood` | app state and the pure update function: selection, editing, keys, scrolling |
-| `view.blood` | drawing: toolbar, menus, name box, formula bar, headers, styled cells, borders |
+| `xlsx_cf.blood`, `xlsx_notes.blood`, `xlsx_charts.blood` | reading and writing conditional formats, notes and links, charts |
+| `input.blood`, `input_charts.blood` | app state and the pure update function: selection, editing, keys, scrolling |
+| `view.blood` | drawing: tool tabs, menus, dialogs, name box, formula bar, headers, styled cells, borders |
 | `main.blood` | the window, event loop and system clipboard |
 | `headless.blood` | the `--headless` command line used by the test harness |
 | `*_tests.blood` | unit tests, run by `blood test` |
@@ -224,14 +250,14 @@ Not proven: that Excel or Numbers open saved files without a repair prompt (neit
 | 2 | Formulas: references, functions, recalculation | ✅ |
 | 3 | Open and save `.xlsx` | ✅ |
 | 4 | Formatting: number formats, fonts, fills, borders | ✅ |
-| 5 | Sheet operations, undo, find, sort and filter, `cellIs` conditional formatting, list dropdowns, 301 functions, `.app` bundle with icon | ✅ |
-| 6 | Toolbar tabs, right-click menu, Format Cells dialog | planned |
-| 7 | Fill handle, formula autocomplete, insert / delete / hide rows and columns | planned |
-| 8 | Full conditional formatting | planned |
-| 9 | Comments, hyperlinks, CSV, remove duplicates, text to columns | planned |
-| 10 | Basic charts | planned |
+| 5 | Sheet operations, undo, find, sort and filter, list dropdowns, 301 functions, `.app` bundle | ✅ |
+| 6 | Tool tabs, right-click menus, Format Cells dialog | ✅ |
+| 7 | Fill handle, formula autocomplete, insert / delete / hide rows and columns | ✅ |
+| 8 | Full conditional formatting | ✅ |
+| 9 | Notes, hyperlinks, CSV, remove duplicates, text to columns | ✅ |
+| 10 | Basic charts | ✅ |
 
-Ideas after that: pivots, dynamic arrays. More functions will land along the way.
+Ideas next: pivot tables, printing / PDF, sheet protection, dynamic arrays (`FILTER`, `SORT`, `UNIQUE`), editing a conditional-format rule in place, more chart types, threaded comments, double-click to open.
 
 ## License
 
