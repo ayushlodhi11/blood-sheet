@@ -74,7 +74,7 @@ priv fn same_tabs(a: Vec<sheet.model.Tab>, b: Vec<sheet.model.Tab>) -> bool {
         for c in x.hidden.keys_view() {
             if !y.hidden.contains(c) { return false }
         }
-        if !same_cf(x.cf, y.cf) { return false }
+        if !same_cf(x.cf, y.cf) || !sheet.model.same_notes(x, y) { return false }
     }
     true
 }

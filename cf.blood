@@ -18,6 +18,9 @@ pub struct CfMark {
     pub icon_color: str = ""
     /// The rule asked to show only the bar or icon.
     pub hide_value: bool = false
+    /// Room the view keeps free at the right for the widest value of the column (points), so
+    /// bars never cover numbers.
+    pub room: f64 = 0.0
 }
 
 /// Numbers a rule looks at, with what scales, bars, icons and ranks need.

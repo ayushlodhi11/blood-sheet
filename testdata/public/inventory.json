@@ -2818,6 +2818,395 @@
    "externalLinks": false
   }
  },
+ "notes_links.xlsx": {
+  "summary": {
+   "sheets": 2,
+   "cells": 40,
+   "formulas": 2,
+   "shared_formula_cells": 0,
+   "array_formulas": 0,
+   "cross_sheet_formulas": 1,
+   "formulas_with_abs_refs": 0,
+   "error_cells": 0,
+   "functions": {
+    "HYPERLINK": 2
+   },
+   "numFmts": {
+    "builtin:0": 11
+   },
+   "bold_cells": 6,
+   "filled_cells": 0,
+   "bordered_cells": 0,
+   "wrapped_cells": 0,
+   "merged_ranges": 0,
+   "sheets_with_col_widths": 2,
+   "sheets_frozen": 0,
+   "cf_blocks": 0,
+   "dv_blocks": 0,
+   "tables": 0,
+   "charts": 0,
+   "images": 0,
+   "defined_names": 0,
+   "autofilter_sheets": 0,
+   "hyperlinks": 3,
+   "comments_sheets": 2,
+   "hidden_rows": 0,
+   "custom_row_heights": 0,
+   "pivot": false,
+   "vba": false,
+   "external_links": false
+  },
+  "parse": {
+   "sheets": [
+    {
+     "index": 0,
+     "name": "Links",
+     "part": "xl/worksheets/sheet1.xml",
+     "cells": {
+      "A1": {
+       "v": "Kind",
+       "t": "s",
+       "style": {
+        "numFmt": "builtin:0",
+        "font": "<ns0:font xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:b /><ns0:sz val=\"11\" /><ns0:name val=\"Calibri\" /></ns0:font>",
+        "fill": "<ns0:fill xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:patternFill patternType=\"none\" /></ns0:fill>",
+        "border": "<ns0:border xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:left /><ns0:right /><ns0:top /><ns0:bottom /><ns0:diagonal /></ns0:border>",
+        "align": {}
+       }
+      },
+      "B1": {
+       "v": "Link",
+       "t": "s",
+       "style": {
+        "numFmt": "builtin:0",
+        "font": "<ns0:font xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:b /><ns0:sz val=\"11\" /><ns0:name val=\"Calibri\" /></ns0:font>",
+        "fill": "<ns0:fill xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:patternFill patternType=\"none\" /></ns0:fill>",
+        "border": "<ns0:border xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:left /><ns0:right /><ns0:top /><ns0:bottom /><ns0:diagonal /></ns0:border>",
+        "align": {}
+       }
+      },
+      "A2": {
+       "v": "Web",
+       "t": "s"
+      },
+      "B2": {
+       "v": "Example site",
+       "t": "s",
+       "style": {
+        "numFmt": "builtin:0",
+        "font": "<ns0:font xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:u /><ns0:color rgb=\"FF0563C1\" /><ns0:sz val=\"11\" /><ns0:name val=\"Calibri\" /></ns0:font>",
+        "fill": "<ns0:fill xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:patternFill patternType=\"none\" /></ns0:fill>",
+        "border": "<ns0:border xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:left /><ns0:right /><ns0:top /><ns0:bottom /><ns0:diagonal /></ns0:border>",
+        "align": {}
+       }
+      },
+      "A3": {
+       "v": "Mail",
+       "t": "s"
+      },
+      "B3": {
+       "v": "Write to us",
+       "t": "s",
+       "style": {
+        "numFmt": "builtin:0",
+        "font": "<ns0:font xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:u /><ns0:color rgb=\"FF0563C1\" /><ns0:sz val=\"11\" /><ns0:name val=\"Calibri\" /></ns0:font>",
+        "fill": "<ns0:fill xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:patternFill patternType=\"none\" /></ns0:fill>",
+        "border": "<ns0:border xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:left /><ns0:right /><ns0:top /><ns0:bottom /><ns0:diagonal /></ns0:border>",
+        "align": {}
+       }
+      },
+      "A4": {
+       "v": "Place",
+       "t": "s"
+      },
+      "B4": {
+       "v": "Go to Data",
+       "t": "s",
+       "style": {
+        "numFmt": "builtin:0",
+        "font": "<ns0:font xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:u /><ns0:color rgb=\"FF0563C1\" /><ns0:sz val=\"11\" /><ns0:name val=\"Calibri\" /></ns0:font>",
+        "fill": "<ns0:fill xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:patternFill patternType=\"none\" /></ns0:fill>",
+        "border": "<ns0:border xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:left /><ns0:right /><ns0:top /><ns0:bottom /><ns0:diagonal /></ns0:border>",
+        "align": {}
+       }
+      },
+      "A5": {
+       "v": "Formula",
+       "t": "s"
+      },
+      "B5": {
+       "v": "Example page",
+       "t": "str",
+       "f": "HYPERLINK(\"https://example.org/page\",\"Example page\")",
+       "style": {
+        "numFmt": "builtin:0",
+        "font": "<ns0:font xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:u /><ns0:color rgb=\"FF0563C1\" /><ns0:sz val=\"11\" /><ns0:name val=\"Calibri\" /></ns0:font>",
+        "fill": "<ns0:fill xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:patternFill patternType=\"none\" /></ns0:fill>",
+        "border": "<ns0:border xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:left /><ns0:right /><ns0:top /><ns0:bottom /><ns0:diagonal /></ns0:border>",
+        "align": {}
+       }
+      },
+      "A6": {
+       "v": "Formula place",
+       "t": "s"
+      },
+      "B6": {
+       "v": "Data C3",
+       "t": "str",
+       "f": "HYPERLINK(\"#Data!C3\",\"Data C3\")",
+       "style": {
+        "numFmt": "builtin:0",
+        "font": "<ns0:font xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:u /><ns0:color rgb=\"FF0563C1\" /><ns0:sz val=\"11\" /><ns0:name val=\"Calibri\" /></ns0:font>",
+        "fill": "<ns0:fill xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:patternFill patternType=\"none\" /></ns0:fill>",
+        "border": "<ns0:border xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:left /><ns0:right /><ns0:top /><ns0:bottom /><ns0:diagonal /></ns0:border>",
+        "align": {}
+       }
+      }
+     },
+     "merges": [],
+     "cols": [
+      {
+       "min": 1,
+       "max": 1,
+       "width": "14",
+       "hidden": false
+      },
+      {
+       "min": 2,
+       "max": 2,
+       "width": "18",
+       "hidden": false
+      }
+     ],
+     "rows_custom_height": 0,
+     "freeze": null,
+     "cf": [],
+     "dv": [],
+     "hyperlinks": 3,
+     "tables": 0,
+     "drawings": 1,
+     "charts": 0,
+     "images": 0,
+     "comments": true,
+     "autofilter": false,
+     "protection": false,
+     "tabColor": false,
+     "rows_hidden": 0
+    },
+    {
+     "index": 1,
+     "name": "Data",
+     "part": "xl/worksheets/sheet2.xml",
+     "cells": {
+      "A1": {
+       "v": "Name",
+       "t": "s",
+       "style": {
+        "numFmt": "builtin:0",
+        "font": "<ns0:font xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:b /><ns0:sz val=\"11\" /><ns0:name val=\"Calibri\" /></ns0:font>",
+        "fill": "<ns0:fill xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:patternFill patternType=\"none\" /></ns0:fill>",
+        "border": "<ns0:border xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:left /><ns0:right /><ns0:top /><ns0:bottom /><ns0:diagonal /></ns0:border>",
+        "align": {}
+       }
+      },
+      "B1": {
+       "v": "City",
+       "t": "s",
+       "style": {
+        "numFmt": "builtin:0",
+        "font": "<ns0:font xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:b /><ns0:sz val=\"11\" /><ns0:name val=\"Calibri\" /></ns0:font>",
+        "fill": "<ns0:fill xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:patternFill patternType=\"none\" /></ns0:fill>",
+        "border": "<ns0:border xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:left /><ns0:right /><ns0:top /><ns0:bottom /><ns0:diagonal /></ns0:border>",
+        "align": {}
+       }
+      },
+      "C1": {
+       "v": "Score",
+       "t": "s",
+       "style": {
+        "numFmt": "builtin:0",
+        "font": "<ns0:font xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:b /><ns0:sz val=\"11\" /><ns0:name val=\"Calibri\" /></ns0:font>",
+        "fill": "<ns0:fill xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:patternFill patternType=\"none\" /></ns0:fill>",
+        "border": "<ns0:border xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:left /><ns0:right /><ns0:top /><ns0:bottom /><ns0:diagonal /></ns0:border>",
+        "align": {}
+       }
+      },
+      "D1": {
+       "v": "Full",
+       "t": "s",
+       "style": {
+        "numFmt": "builtin:0",
+        "font": "<ns0:font xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:b /><ns0:sz val=\"11\" /><ns0:name val=\"Calibri\" /></ns0:font>",
+        "fill": "<ns0:fill xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:patternFill patternType=\"none\" /></ns0:fill>",
+        "border": "<ns0:border xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:left /><ns0:right /><ns0:top /><ns0:bottom /><ns0:diagonal /></ns0:border>",
+        "align": {}
+       }
+      },
+      "A2": {
+       "v": "Ana",
+       "t": "s"
+      },
+      "B2": {
+       "v": "Lisbon",
+       "t": "s"
+      },
+      "C2": {
+       "v": 7.0,
+       "t": "n"
+      },
+      "D2": {
+       "v": "Ana,Lisbon,7",
+       "t": "s"
+      },
+      "A3": {
+       "v": "Ben",
+       "t": "s"
+      },
+      "B3": {
+       "v": "Porto",
+       "t": "s"
+      },
+      "C3": {
+       "v": 5.0,
+       "t": "n"
+      },
+      "D3": {
+       "v": "Ben,Porto,5",
+       "t": "s"
+      },
+      "A4": {
+       "v": "ana",
+       "t": "s"
+      },
+      "B4": {
+       "v": "lisbon",
+       "t": "s"
+      },
+      "C4": {
+       "v": 7.0,
+       "t": "n"
+      },
+      "D4": {
+       "v": "ana,lisbon,7",
+       "t": "s"
+      },
+      "A5": {
+       "v": "Cleo",
+       "t": "s"
+      },
+      "B5": {
+       "v": "Faro",
+       "t": "s"
+      },
+      "C5": {
+       "v": 9.0,
+       "t": "n"
+      },
+      "D5": {
+       "v": "Cleo,Faro,9",
+       "t": "s"
+      },
+      "A6": {
+       "v": "Ben",
+       "t": "s"
+      },
+      "B6": {
+       "v": "Porto",
+       "t": "s"
+      },
+      "C6": {
+       "v": 5.0,
+       "t": "n"
+      },
+      "D6": {
+       "v": "Ben,Porto,5",
+       "t": "s"
+      },
+      "A7": {
+       "v": "Dan",
+       "t": "s"
+      },
+      "B7": {
+       "v": "Porto",
+       "t": "s"
+      },
+      "C7": {
+       "v": 5.0,
+       "t": "n"
+      },
+      "D7": {
+       "v": "Dan,Porto,5",
+       "t": "s"
+      }
+     },
+     "merges": [],
+     "cols": [
+      {
+       "min": 1,
+       "max": 4,
+       "width": "12",
+       "hidden": false
+      }
+     ],
+     "rows_custom_height": 0,
+     "freeze": null,
+     "cf": [],
+     "dv": [],
+     "hyperlinks": 0,
+     "tables": 0,
+     "drawings": 1,
+     "charts": 0,
+     "images": 0,
+     "comments": true,
+     "autofilter": false,
+     "protection": false,
+     "tabColor": false,
+     "rows_hidden": 0
+    }
+   ],
+   "defined_names": [],
+   "charts": 0,
+   "images": 0,
+   "parts": [
+    "[Content_Types].xml",
+    "_rels/.rels",
+    "xl/_rels/workbook.xml.rels",
+    "xl/comments1.xml",
+    "xl/comments2.xml",
+    "xl/drawings/vmlDrawing1.vml",
+    "xl/drawings/vmlDrawing2.vml",
+    "xl/sharedStrings.xml",
+    "xl/styles.xml",
+    "xl/workbook.xml",
+    "xl/worksheets/_rels/sheet1.xml.rels",
+    "xl/worksheets/_rels/sheet2.xml.rels",
+    "xl/worksheets/sheet1.xml",
+    "xl/worksheets/sheet2.xml"
+   ],
+   "part_sizes": {
+    "[Content_Types].xml": 1302,
+    "_rels/.rels": 295,
+    "xl/workbook.xml": 370,
+    "xl/_rels/workbook.xml.rels": 705,
+    "xl/styles.xml": 1200,
+    "xl/sharedStrings.xml": 1380,
+    "xl/comments1.xml": 699,
+    "xl/drawings/vmlDrawing1.vml": 2221,
+    "xl/worksheets/sheet1.xml": 1376,
+    "xl/worksheets/_rels/sheet1.xml.rels": 765,
+    "xl/comments2.xml": 323,
+    "xl/drawings/vmlDrawing2.vml": 1019,
+    "xl/worksheets/sheet2.xml": 1441,
+    "xl/worksheets/_rels/sheet2.xml.rels": 438
+   },
+   "numFmts": [],
+   "styles_xf_count": 3,
+   "calcChain": false,
+   "pivot": false,
+   "vba": false,
+   "externalLinks": false
+  }
+ },
  "sheets.xlsx": {
   "summary": {
    "sheets": 3,

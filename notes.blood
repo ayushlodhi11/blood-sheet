@@ -1,0 +1,517 @@
+/// Stage 9: cell notes and links, CSV text, remove duplicates and text to columns.
+namespace sheet.model
+
+/// A note on a cell (a "comment" in the file format).
+pub struct Note {
+    pub text: str = ""
+    pub author: str = ""
+    /// The note's `<comment>` element as read, kept while the text is not edited (rich text).
+    pub raw: str = ""
+}
+
+/// A link on a cell: a web or mail address (`target`) or a place in the workbook (`location`).
+pub struct Link {
+    pub target: str = ""
+    pub location: str = ""
+    pub display: str = ""
+    pub tooltip: str = ""
+}
+
+/// The colour new links get, as cells styled as links do.
+pub const LINK_COLOR: str = "FF0563C1"
+
+// ---------- notes ----------
+
+pub fn Sheet.note_at(s: sheet.model.Sheet, row: u64, col: u64) -> Option<sheet.model.Note> {
+    s.tabs[s.active].notes.lookup(Addr { row, col })
+}
+
+/// Sets the note of a cell on the active sheet; empty text deletes it.
+pub fn Sheet.set_note(mut s: sheet.model.Sheet, row: u64, col: u64, text: str) {
+    let k = s.active
+    let a = Addr { row, col }
+    let old = s.tabs[k].notes.lookup(a)
+    if text.is_empty() {
+        if old is .None { return }
+        let _ = s.tabs[k].notes.remove(a)
+    } else {
+        let had = old is .Some(_)
+        let n = (old ?? Note {}).clone()
+        if n.text == text && had { return }
+        n.text = text.clone()
+        n.raw = ""
+        s.tabs[k].notes.insert(a, n)
+    }
+    s.tabs[k].notes_dirty = true
+    s.dirty = true
+}
+
+// ---------- links ----------
+
+/// The link of a cell: its own link, else the link of a `HYPERLINK` formula.
+pub fn Sheet.link_at(s: sheet.model.Sheet, row: u64, col: u64) -> Option<sheet.model.Link> {
+    if s.tabs[s.active].links.lookup(Addr { row, col }) is .Some(l) { return .Some(l) }
+    let raw = s.get(row, col)
+    if !std.text.upper(raw).starts_with("=HYPERLINK(") { return .None }
+    let args = top_args(raw[11..])
+    if args.is_empty() || std.text.trim(args[0]).is_empty() { return .None }
+    let ctx = sheet.formula.Ctx { home: s.active, sheets: s.engine.ctx.sheets.clone(), names: s.engine.ctx.names.clone() }
+    let cache = s.engine.cache.clone()
+    let v = sheet.formula.eval_in(s.engine.book, mut cache, ctx, args[0], Addr { row: s.base() + row, col })
+    let t = sheet.formula.display(v)
+    if t.is_empty() { return .None }
+    if t.starts_with("#") { return .Some(Link { location: t[1..].clone() }) }
+    .Some(Link { target: t.clone() })
+}
+
+/// The arguments of a call, from just after its "(": split at top-level commas.
+pub fn top_args(t: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let depth: u64 = 0
+    let quoted = false
+    let start: u64 = 0
+    let i: u64 = 0
+    while i < t.len() {
+        let c = t.byte(i)
+        if quoted {
+            if c == '"' { quoted = false }
+        } else if c == '"' {
+            quoted = true
+        } else if c == '(' || c == '{' {
+            depth += 1
+        } else if (c == ')' || c == '}') && depth > 0 {
+            depth -= 1
+        } else if c == ')' {
+            out.push(t[start..i].clone())
+            return out
+        } else if c == ',' && depth == 0 {
+            out.push(t[start..i].clone())
+            start = i + 1
+        }
+        i += 1
+    }
+    out.push(t[start..].clone())
+    out
+}
+
+/// Sets a cell's link; `text` (if not empty) becomes the cell's text. The cell gets the link style.
+pub fn Sheet.set_link(mut s: sheet.model.Sheet, row: u64, col: u64, link: sheet.model.Link, text: str) {
+    let k = s.active
+    s.tabs[k].links.insert(Addr { row, col }, link.clone())
+    s.tabs[k].links_dirty = true
+    if !text.is_empty() && text != s.get(row, col) { s.set(row, col, text) }
+    let r = Range { top: row, left: col, bottom: row, right: col }
+    s.format_range(r, .FontColor { argb: LINK_COLOR })
+    s.format_range(r, .Underline { on: true })
+    s.dirty = true
+}
+
+/// Removes a cell's link and the link style.
+pub fn Sheet.remove_link(mut s: sheet.model.Sheet, row: u64, col: u64) {
+    let k = s.active
+    if s.tabs[k].links.remove(Addr { row, col }) is .None { return }
+    s.tabs[k].links_dirty = true
+    let lk = s.look(row, col)
+    let r = Range { top: row, left: col, bottom: row, right: col }
+    if lk.color == LINK_COLOR {
+        s.format_range(r, .FontColor { argb: "" })
+        s.format_range(r, .Underline { on: false })
+    }
+    s.dirty = true
+}
+
+/// Where a place in the workbook points: ("Sheet2!B3", "'My sheet'!A1:C4", "B3" on the active
+/// sheet, or a defined name) to (sheet index, cell).
+pub fn Sheet.find_place(s: sheet.model.Sheet, place: str) -> Option<(u64, sheet.model.Addr)> {
+    let p = std.text.trim(if place.starts_with("#") { place[1..] } else { place })
+    if p.starts_with("=") { p = p[1..].clone() }
+    if p.is_empty() { return .None }
+    let bang = last_bang(p)
+    let k = s.active
+    let cell = p.clone()
+    if bang is .Some(i) {
+        let name = p[0..i].clone()
+        if name.starts_with("'") && name.ends_with("'") && name.len() >= 2 {
+            let inner = name[1..name.len() - 1].clone().replace("''", "'")
+            name = inner
+        }
+        k = s.sheet_index(name) ?? return .None
+        cell = p[i + 1..].clone()
+    }
+    let first = cell.split(":")[0].replace("$$", "")
+    if sheet.formula.parse_ref(first) is .Some(c) { return .Some((k, Addr { row: c.row, col: c.col })) }
+    if bang is .None {
+        for d in s.engine.ctx.names {
+            if std.text.lower(d.0) == std.text.lower(p) && std.text.lower(d.1) != std.text.lower(p) { return s.find_place(d.1) }
+        }
+    }
+    .None
+}
+
+priv fn last_bang(t: str) -> Option<u64> {
+    let i = t.len()
+    while i > 0 {
+        i -= 1
+        if t.byte(i) == '!' { return Option<u64>.Some(i) }
+    }
+    .None
+}
+
+/// Whether a web address may be handed to the system to open.
+pub fn safe_url(t: str) -> bool {
+    let l = std.text.lower(std.text.trim(t))
+    l.starts_with("http://") || l.starts_with("https://") || l.starts_with("mailto:")
+}
+
+// ---------- the used part of a sheet ----------
+
+/// Rows and columns in use on the active sheet (0, 0 when empty).
+pub fn Sheet.used_size(s: sheet.model.Sheet) -> (u64, u64) {
+    let base = s.base()
+    let top = base + sheet.formula.STRIDE
+    let rows: u64 = 0
+    let cols: u64 = 0
+    for a in s.engine.book.cells.keys_view() {
+        if a.row >= base && a.row < top && !s.get(a.row - base, a.col).is_empty() {
+            rows = std.num.max<u64>(rows, a.row - base + 1)
+            cols = std.num.max<u64>(cols, a.col + 1)
+        }
+    }
+    (rows, cols)
+}
+
+priv fn filled(s: sheet.model.Sheet, row: u64, col: u64) -> bool { !s.get(row, col).is_empty() }
+
+/// The block of data around a cell: grows while a neighbouring row or column (diagonals too)
+/// has something in it.
+pub fn Sheet.region(s: sheet.model.Sheet, a: sheet.model.Addr) -> sheet.model.Range {
+    let size = s.used_size()
+    let r = Range { top: a.row, left: a.col, bottom: a.row, right: a.col }
+    if size.0 == 0 { return r }
+    loop {
+        let grown = false
+        let lo_c = if r.left > 0 { r.left - 1 } else { 0 }
+        let hi_c = std.num.min<u64>(r.right + 1, size.1)
+        let lo_r = if r.top > 0 { r.top - 1 } else { 0 }
+        let hi_r = std.num.min<u64>(r.bottom + 1, size.0)
+        if r.top > 0 && (for c in lo_c..hi_c + 1 { if filled(s, r.top - 1, c) { break true } } else { false }) {
+            r.top -= 1
+            grown = true
+        }
+        if r.bottom + 1 < size.0 && (for c in lo_c..hi_c + 1 { if filled(s, r.bottom + 1, c) { break true } } else { false }) {
+            r.bottom += 1
+            grown = true
+        }
+        if r.left > 0 && (for rr in lo_r..hi_r + 1 { if filled(s, rr, r.left - 1) { break true } } else { false }) {
+            r.left -= 1
+            grown = true
+        }
+        if r.right + 1 < size.1 && (for rr in lo_r..hi_r + 1 { if filled(s, rr, r.right + 1) { break true } } else { false }) {
+            r.right += 1
+            grown = true
+        }
+        if !grown { break }
+    }
+    r
+}
+
+// ---------- remove duplicates ----------
+
+/// Removes rows of `r` whose shown text in `cols` matches an earlier row (case ignored); the
+/// rows kept move up inside the range. Returns (rows removed, rows kept).
+pub fn Sheet.remove_duplicates(mut s: sheet.model.Sheet, r: sheet.model.Range, cols: Vec<u64>, header: bool) -> (u64, u64) {
+    let first = r.top + (if header { 1 } else { 0 })
+    if first > r.bottom || cols.is_empty() { return (0, 0) }
+    let seen: Map<str, bool> = Map.new()
+    let keep: Vec<u64> = []
+    for row in first..r.bottom + 1 {
+        let parts: Vec<str> = []
+        for c in cols { parts.push(std.text.lower(s.shown(row, c))) }
+        let key = std.text.join(parts, "\u{1}")
+        if seen.contains(key) { continue }
+        seen.insert(key, true)
+        keep.push(row)
+    }
+    let total = r.bottom - first + 1
+    if keep.len() == total { return (0, total) }
+    let raws: Vec<Vec<str>> = []
+    let styles: Vec<Vec<u64>> = []
+    for row in first..r.bottom + 1 {
+        let rr: Vec<str> = []
+        let ss: Vec<u64> = []
+        for c in r.left..r.right + 1 {
+            rr.push(s.get(row, c))
+            ss.push(s.xf(row, c))
+        }
+        raws.push(move rr)
+        styles.push(move ss)
+    }
+    for i in 0..keep.len() {
+        let from = keep[i] - first
+        let to = first + i
+        if keep[i] == to { continue }
+        for j in 0..r.right - r.left + 1 {
+            s.set(to, r.left + j, sheet.formula.shift_formula(raws[from][j], to.to_i64() - keep[i].to_i64(), 0))
+            if s.xf(to, r.left + j) != styles[from][j] { s.set_xf(to, r.left + j, styles[from][j]) }
+        }
+    }
+    for row in first + keep.len()..r.bottom + 1 {
+        for c in r.left..r.right + 1 {
+            s.set(row, c, "")
+            if s.xf(row, c) != 0 { s.set_xf(row, c, 0) }
+        }
+    }
+    (total - keep.len(), keep.len())
+}
+
+// ---------- text to columns ----------
+
+/// How text to columns splits: delimited (any of `delims`, plus `other`) or fixed width
+/// (break positions in characters).
+pub struct Split {
+    pub fixed: bool = false
+    pub delims: str = "\t"
+    pub other: str = ""
+    pub consecutive: bool = false
+    pub breaks: Vec<u64> = []
+}
+
+/// Splits one cell's text.
+pub fn split_text(t: str, o: sheet.model.Split) -> Vec<str> {
+    if o.fixed { return split_fixed(t, o.breaks) }
+    let ds = "${o.delims}${o.other}"
+    let out: Vec<str> = []
+    let cur = ""
+    let quoted = false
+    let after_delim = false
+    let i: u64 = 0
+    while i < t.len() {
+        let c = t.byte(i)
+        if quoted {
+            if c == '"' && i + 1 < t.len() && t.byte(i + 1) == '"' {
+                cur.push("\"")
+                i += 2
+                continue
+            }
+            if c == '"' { quoted = false } else { cur.push(t[i..i + 1]) }
+            i += 1
+            continue
+        }
+        if c == '"' && cur.is_empty() {
+            quoted = true
+            after_delim = false
+            i += 1
+            continue
+        }
+        if c < 128 && ds.contains(t[i..i + 1]) {
+            if !(o.consecutive && after_delim) { out.push(cur.clone()) }
+            cur = ""
+            after_delim = true
+            i += 1
+            continue
+        }
+        after_delim = false
+        cur.push(t[i..i + 1])
+        i += 1
+    }
+    out.push(cur)
+    out
+}
+
+priv fn split_fixed(t: str, breaks: Vec<u64>) -> Vec<str> {
+    // Break positions count characters; turn them into byte offsets.
+    let starts: Vec<u64> = []
+    let chars: u64 = 0
+    let i: u64 = 0
+    let bs = breaks.clone()
+    std.slice.sort_u64(mut bs)
+    let next: u64 = 0
+    while i <= t.len() {
+        while next < bs.len() && bs[next] == chars {
+            if bs[next] > 0 { starts.push(i) }
+            next += 1
+        }
+        if i == t.len() { break }
+        i += 1
+        while i < t.len() && t.byte(i) >= 128 && t.byte(i) < 192 { i += 1 }
+        chars += 1
+    }
+    let out: Vec<str> = []
+    let from: u64 = 0
+    for st in starts {
+        out.push(std.text.trim(t[from..st]))
+        from = st
+    }
+    out.push(std.text.trim(t[from..]))
+    out
+}
+
+/// Splits the cells of the range's first column into it and the columns to its right.
+/// Returns the most pieces any cell gave.
+pub fn Sheet.text_to_columns(mut s: sheet.model.Sheet, r: sheet.model.Range, o: sheet.model.Split) -> u64 {
+    let most: u64 = 0
+    for row in r.top..r.bottom + 1 {
+        let raw = s.get(row, r.left)
+        if raw.is_empty() { continue }
+        let text = if raw.starts_with("=") { s.shown(row, r.left) } else { raw }
+        let parts = split_text(text, o)
+        most = std.num.max<u64>(most, parts.len())
+        for j in 0..parts.len() {
+            if r.left + j >= COLS { break }
+            if s.get(row, r.left + j) != parts[j] { s.set(row, r.left + j, parts[j]) }
+        }
+    }
+    most
+}
+
+// ---------- CSV ----------
+
+/// Rows of fields from CSV text (quotes, doubled quotes and line breaks inside quotes).
+pub fn csv_rows(text: str, delim: u8) -> Vec<Vec<str>> {
+    let t = if text.starts_with("\u{FEFF}") { text[3..].clone() } else { text.clone() }
+    let rows: Vec<Vec<str>> = []
+    let row: Vec<str> = []
+    let field = ""
+    let quoted = false
+    let at_start = true
+    let n = t.len()
+    let i: u64 = 0
+    while i < n {
+        let c = t.byte(i)
+        if quoted {
+            if c == '"' {
+                if i + 1 < n && t.byte(i + 1) == '"' {
+                    field.push("\"")
+                    i += 2
+                } else {
+                    quoted = false
+                    i += 1
+                }
+                continue
+            }
+            let j = i
+            while j < n && t.byte(j) != '"' { j += 1 }
+            field.push(t[i..j])
+            i = j
+            continue
+        }
+        if c == '"' && at_start {
+            quoted = true
+            at_start = false
+            i += 1
+            continue
+        }
+        if c == delim {
+            row.push(field.clone())
+            field = ""
+            at_start = true
+            i += 1
+            continue
+        }
+        if c == '\r' || c == '\n' {
+            row.push(field.clone())
+            rows.push(std.mem.take(mut row))
+            field = ""
+            at_start = true
+            if c == '\r' && i + 1 < n && t.byte(i + 1) == '\n' { i += 1 }
+            i += 1
+            continue
+        }
+        let j = i
+        while j < n {
+            let d = t.byte(j)
+            if d == delim || d == '\r' || d == '\n' { break }
+            j += 1
+        }
+        field.push(t[i..j])
+        at_start = false
+        i = j
+    }
+    if !field.is_empty() || !row.is_empty() || !at_start {
+        row.push(field)
+        rows.push(row)
+    }
+    rows
+}
+
+/// The delimiter a CSV text uses: the one of comma, semicolon, tab and bar that gives the most
+/// rows with the same number of fields (more than one), comma when none does.
+pub fn csv_delimiter(text: str) -> u8 {
+    let sample = if text.len() > 8192 { text[0..text.floor_char_boundary(8192)].clone() } else { text.clone() }
+    let best: u8 = ','
+    let best_score: u64 = 0
+    let cands: Vec<u8> = [',', ';', '\t', '|']
+    for d in cands {
+        let rows = csv_rows(sample, d)
+        if rows.is_empty() { continue }
+        let n = rows[0].len()
+        if n < 2 { continue }
+        let same: u64 = 0
+        for r in rows {
+            if r.len() == n { same += 1 }
+        }
+        let score = same * 100 + n
+        if score > best_score {
+            best_score = score
+            best = d
+        }
+    }
+    best
+}
+
+/// A workbook of one sheet from CSV text. Returns it and the delimiter used.
+pub fn csv_sheet(text: str, name: str, now: f64) -> (sheet.model.Sheet, u8) {
+    let d = csv_delimiter(text)
+    let s = Sheet.new()
+    s.engine.cache.now = now
+    let nm = name.clone()
+    for bad in ["[", "]", ":", "*", "?", "/", "\\"] { nm = nm.replace(bad, "_") }
+    if nm.len() > 31 { nm = nm[0..nm.floor_char_boundary(31)].clone() }
+    s.tabs[0].name = if nm.is_empty() { "Sheet1" } else { nm }
+    s.sync_names()
+    let rows = csv_rows(text, d)
+    for r in 0..rows.len() {
+        for c in 0..rows[r].len() {
+            if !rows[r][c].is_empty() && c < COLS { s.set(r, c, rows[r][c]) }
+        }
+    }
+    s.dirty = false
+    (s, d)
+}
+
+/// The active sheet as CSV text: values as shown, UTF-8 with a byte order mark, CRLF line ends.
+pub fn Sheet.csv_text(s: sheet.model.Sheet, delim: u8) -> str {
+    let size = s.used_size()
+    let d = if delim == '\t' { "\t" } else if delim == ';' { ";" } else if delim == '|' { "|" } else { "," }
+    let out = "\u{FEFF}"
+    for r in 0..size.0 {
+        let fields: Vec<str> = []
+        for c in 0..size.1 { fields.push(csv_field(s.shown(r, c), d)) }
+        out.push(std.text.join(fields, d))
+        out.push("\r\n")
+    }
+    out
+}
+
+priv fn csv_field(t: str, d: str) -> str {
+    if t.contains(d) || t.contains("\"") || t.contains("\n") || t.contains("\r") { return "\"${t.replace("\"", "\"\"")}\"" }
+    t.clone()
+}
+
+// ---------- undo and line moves ----------
+
+/// Whether two tabs have the same notes and links.
+pub fn same_notes(a: sheet.model.Tab, b: sheet.model.Tab) -> bool {
+    if a.notes.len() != b.notes.len() || a.links.len() != b.links.len() { return false }
+    for k in a.notes.keys_view() {
+        let x = a.notes.lookup(k) ?? Note {}
+        let .Some(y) = b.notes.lookup(k) else { return false }
+        if x.text != y.text || x.raw != y.raw { return false }
+    }
+    for k in a.links.keys_view() {
+        let x = a.links.lookup(k) ?? Link {}
+        let .Some(y) = b.links.lookup(k) else { return false }
+        if x.target != y.target || x.location != y.location || x.tooltip != y.tooltip { return false }
+    }
+    true
+}

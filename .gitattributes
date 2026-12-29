@@ -1,1 +1,3 @@
 * text=auto eol=lf
+# CSV fixtures keep their exact bytes (CRLF line ends are part of what the tests check).
+testdata/public/*.csv -text

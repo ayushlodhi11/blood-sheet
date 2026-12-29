@@ -44,12 +44,38 @@ pub fn step(mut s: sheet.input.State, move msg: sheet.input.Msg, mut cmds: ui.Cm
     }
     let want = std.mem.replace(mut s.want_file, "")
     if want == "open" {
-        let path = ask_path("POSIX path of (choose file with prompt \"Open a spreadsheet\" of type {\"org.openxmlformats.spreadsheetml.sheet\", \"xlsx\"})")
+        let path = ask_path("POSIX path of (choose file with prompt \"Open a spreadsheet\" of type {\"org.openxmlformats.spreadsheetml.sheet\", \"xlsx\", \"public.comma-separated-values-text\", \"csv\", \"public.tab-separated-values-text\", \"tsv\"})")
         if !path.is_empty() { open_file(mut s, path) }
     } else if want == "save" || want == "save_as" {
         save_file(mut s, want == "save_as")
     }
+    let url = std.mem.replace(mut s.want_url, "")
+    if !url.is_empty() && sheet.model.safe_url(url) {
+        let c = std.sys.command("/usr/bin/open")
+        std.sys.arg(mut c, url)
+        match try std.sys.Process.run_status(c) {
+            .Ok(_) => {}
+            .Err(_) => s.status = "Cannot open $url"
+        }
+    }
     show_title(mut s, host)
+}
+
+/// Whether a path names a CSV or TSV file.
+pub fn is_csv(path: str) -> bool {
+    let l = std.text.lower(path)
+    l.ends_with(".csv") || l.ends_with(".tsv") || l.ends_with(".txt")
+}
+
+/// A file name without its folder and extension.
+pub fn stem(path: str) -> str {
+    let b = base_name(path)
+    let i = b.len()
+    while i > 0 {
+        i -= 1
+        if b.byte(i) == '.' { return b[0..i].clone() }
+    }
+    b
 }
 
 /// Window title: file name, with a dot while there are unsaved edits.
@@ -83,6 +109,18 @@ pub fn open_file(mut s: sheet.input.State, path: str) needs { std.sys.Fs } {
         s.status = "Cannot read ${base_name(path)}"
         return
     }
+    if is_csv(path) {
+        let made = sheet.model.csv_sheet(std.text.from_utf8_lossy(data.view_of()), stem(path), s.sheet.engine.cache.now)
+        s.editing = false
+        s.sheet = made.0
+        s.file = path.clone()
+        s.overwrite_ok = false
+        sheet.input.select_tab(mut s, 0)
+        let d = made.1
+        let dn = if d == ';' { "semicolons" } else if d == '\t' { "tabs" } else if d == '|' { "bars" } else { "commas" }
+        s.status = "Opened ${base_name(path)}: ${s.sheet.count()} cells, split at $dn"
+        return
+    }
     let fresh = sheet.model.Sheet.new()
     fresh.engine.cache.now = s.sheet.engine.cache.now
     match try sheet.xlsx.open_bytes(mut fresh, data) {
@@ -106,9 +144,24 @@ priv fn save_file(mut s: sheet.input.State, ask: bool) needs { std.sys.Fs, std.s
     let path = s.file.clone()
     if ask || path.is_empty() {
         let suggested = if path.is_empty() { "Untitled.xlsx" } else { base_name(path) }
-        path = ask_path("POSIX path of (choose file name with prompt \"Save as .xlsx\" default name \"$suggested\")")
+        path = ask_path("POSIX path of (choose file name with prompt \"Save as .xlsx (or end the name with .csv for CSV)\" default name \"$suggested\")")
         if path.is_empty() { return }
-        if !std.text.lower(path).ends_with(".xlsx") { path.push(".xlsx") }
+        if !std.text.lower(path).ends_with(".xlsx") && !is_csv(path) { path.push(".xlsx") }
+    }
+    if is_csv(path) {
+        commit_edit(mut s)
+        let delim: u8 = if std.text.lower(path).ends_with(".tsv") { '\t' } else { ',' }
+        let text = s.sheet.csv_text(delim)
+        match try std.sys.Fs.write(path, std.bytes.of_str(text)) {
+            .Ok(_) => {
+                s.file = path.clone()
+                s.sheet.dirty = false
+                let n = s.sheet.tabs.len()
+                s.status = "Saved ${base_name(path)} as CSV: only the active sheet's values${if n > 1 { " (other sheets not saved)" } else { "" }}; formatting is not kept"
+            }
+            .Err(_) => s.status = "Cannot write ${base_name(path)}"
+        }
+        return
     }
     // Saving over the opened file when it holds parts we only carry along: say so once.
     if path == s.file && !s.sheet.doc.notice.is_empty() && !s.overwrite_ok {
@@ -184,6 +237,23 @@ priv fn file_demo(mut s: sheet.input.State) {
                 sheet.input.update(mut s, sheet.input.Msg.Tool { op: "cf_manage", arg: "" })
             } else {
                 sheet.input.update(mut s, sheet.input.Msg.Tool { op: "menu", arg: "cf" })
+            }
+        } else if parts.len() > 1 && (parts[1] == "note" || parts[1] == "link" || parts[1] == "dedup" || parts[1] == "t2c" || parts[1] == "freeze") {
+            // Stage 9 dialogs on notes_links.xlsx.
+            if parts[1] == "note" {
+                s.cur = sheet.model.Addr { row: 0, col: 0 }
+                s.ext = s.cur
+            } else if parts[1] == "link" {
+                s.cur = sheet.model.Addr { row: 3, col: 1 }
+                s.ext = s.cur
+                sheet.input.update(mut s, sheet.input.Msg.Tool { op: "link_open", arg: "" })
+            } else if parts[1] == "dedup" || parts[1] == "t2c" {
+                sheet.input.select_tab(mut s, std.num.min<u64>(1, s.sheet.tabs.len() - 1))
+                s.cur = sheet.model.Addr { row: 1, col: if parts[1] == "t2c" { 3 } else { 0 } }
+                s.ext = if parts[1] == "t2c" { sheet.model.Addr { row: 6, col: 3 } } else { s.cur }
+                sheet.input.update(mut s, sheet.input.Msg.Tool { op: if parts[1] == "t2c" { "t2c_open" } else { "dedup_open" }, arg: "" })
+            } else {
+                sheet.input.update(mut s, sheet.input.Msg.Tool { op: "menu", arg: "freeze" })
             }
         } else if parts.len() > 1 && parts[1] == "context" {
             let (x, y) = sheet.input.cell_origin(s, s.cur)

@@ -1,4 +1,38 @@
-# Handoff: stage 8 (conditional formatting)
+# Handoff: stage 9 (notes, links, CSV, remove duplicates, text to columns, freeze menu)
+
+## Status (stage 9)
+
+Done:
+- Notes (`notes.blood`, `xlsx_notes.blood`): read from the comments part; a red marker in the
+  cell corner and the active cell's note beside it; new, edit and delete from the Insert tab and
+  the cell menu (Shift+Return for a new line). Rich-text notes that were not edited are written
+  back as they were.
+- Links: web, mail and in-workbook links read and written (relationships and `location`);
+  `HYPERLINK` formulas show their name and carry a link. Cmd+K, Insert tab or cell menu; Cmd+click
+  or "Open link" follows (places select the sheet and cell; only http, https and mailto go to
+  `/usr/bin/open`). The status bar shows the selected cell's link.
+- CSV: open by extension (.csv, .tsv, .txt) with delimiter detection, quotes and a byte order
+  mark; save when the name ends in .csv or .tsv (active sheet, shown values, UTF-8 with byte order
+  mark, CRLF).
+- Data tab: Remove duplicates (region around one cell, headers guessed, columns to compare, case
+  ignored) and Text to columns (delimited or fixed width, with a preview). View tab: Freeze menu.
+  Insert tab: Hide and unhide moved into a menu to make room for Note, Delete note and Link.
+- Data bars stop short of the widest number in their column (the coordinator's stage 8 nit).
+- Fixtures `testdata/public/notes_links.xlsx` and `people.csv`; demos
+  `BLOOD_SHEET_UI="insert:note|link|dedup|t2c"`, `"view:freeze"`; `docs/stage9.png`.
+
+Checked: `blood test` 97 pass; `blood lint` 0 findings; build and make-app 0.9.0 (3.5 MB app,
+1.8 MB zip); harness public 10 files 567/567 and private 5 files 1,558/1,558, nothing lost;
+openpyxl style check public 581/581 and private 1,558/1,558, edits 10/10 and 5/5. An edited file
+and a new workbook with notes and links read back in openpyxl and pass a package check.
+
+Open:
+- Threaded comments are kept but not shown, and are dropped from a sheet's relationships when its
+  notes are edited. A link on a range is read at its top-left cell.
+- Editing notes rewrites the sheet's VML drawing for notes only (form controls in it would go).
+- Opening a browser from a link was not run by hand (the app runs `/usr/bin/open`).
+- Stage 10 next: basic charts.
+
 
 ## Status (stage 8)
 

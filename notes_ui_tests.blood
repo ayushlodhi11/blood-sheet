@@ -1,0 +1,152 @@
+namespace sheet.input
+
+priv fn k9(mut s: State, k: ui.KeyIn, shift: bool) {
+    update(mut s, Msg.Key { key: k, mods: ui.Mods { shift }, w: 1000.0, h: 600.0 })
+}
+
+priv fn op9(mut s: State, op: str, arg: str) {
+    update(mut s, Msg.Tool { op: op.clone(), arg: arg.clone() })
+}
+
+priv fn typed9(mut s: State, t: str) {
+    update(mut s, Msg.Text { text: t.clone(), w: 1000.0, h: 600.0 })
+}
+
+priv fn at9(mut s: State, row: u64, col: u64) {
+    s.cur = sheet.model.Addr { row, col }
+    s.ext = s.cur
+}
+
+test "S9-2 note dialog: type with Shift+Return lines, OK is one undo step, Escape changes nothing" {
+    let s = State {}
+    at9(mut s, 1, 1)
+    op9(mut s, "note_open", "")
+    assert s.dlg == "note"
+    typed9(mut s, "First")
+    k9(mut s, .Enter, true)
+    typed9(mut s, "second x")
+    k9(mut s, .Backspace, false)
+    k9(mut s, .Backspace, false)
+    k9(mut s, .Enter, false)
+    assert s.dlg.is_empty()
+    assert (s.sheet.note_at(1, 1) ?? sheet.model.Note {}).text == "First\nsecond"
+    // The cell menu offers edit and delete for a cell with a note.
+    update(mut s, Msg.Context { x: 0.0, y: 0.0, w: 1000.0, h: 600.0 })
+    s.menu = "ctx_cell"
+    let ops: Vec<str> = []
+    for m in menu_list(s) { ops.push(m.1.clone()) }
+    assert ops.contains("note_delete") && ops.contains("link_open")
+    s.menu = ""
+    op9(mut s, "note_open", "")
+    assert s.fv1 == "First\nsecond"
+    typed9(mut s, "!!")
+    k9(mut s, .Escape, false)
+    assert (s.sheet.note_at(1, 1) ?? sheet.model.Note {}).text == "First\nsecond"
+    op9(mut s, "undo", "")
+    assert s.sheet.note_at(1, 1) is .None
+    op9(mut s, "redo", "")
+    op9(mut s, "note_delete", "")
+    assert s.sheet.note_at(1, 1) is .None
+    op9(mut s, "undo", "")
+    assert s.sheet.note_at(1, 1) is .Some(_)
+}
+
+test "S9-5 S9-6 link dialog, Cmd+K, follow and remove" {
+    let s = State {}
+    s.sheet.set(5, 2, "target")
+    at9(mut s, 0, 0)
+    update(mut s, Msg.Key { key: .Char { ch: 'k' }, mods: ui.Mods { cmd: true }, w: 1000.0, h: 600.0 })
+    assert s.dlg == "link" && s.ffield == 0
+    typed9(mut s, "Docs")
+    k9(mut s, .Tab, false)
+    typed9(mut s, "example.com/docs")
+    k9(mut s, .Enter, false)
+    assert s.dlg.is_empty()
+    let l = s.sheet.link_at(0, 0) ?? sheet.model.Link {}
+    assert l.target == "https://example.com/docs" && s.sheet.get(0, 0) == "Docs"
+    assert s.sheet.look(0, 0).color == sheet.model.LINK_COLOR && s.sheet.look(0, 0).underline
+    assert link_hint(s).contains("https://example.com/docs")
+    op9(mut s, "link_follow", "")
+    assert s.want_url == "https://example.com/docs"
+    s.want_url = ""
+    // A place in the workbook, on a second sheet.
+    op9(mut s, "sheet_add", "")
+    select_tab(mut s, 0)
+    at9(mut s, 1, 0)
+    op9(mut s, "link_open", "")
+    op9(mut s, "link_mode", "place")
+    op9(mut s, "link_sheet", "1")
+    k9(mut s, .Backspace, false)
+    k9(mut s, .Backspace, false)
+    typed9(mut s, "C6")
+    k9(mut s, .Enter, false)
+    let p = s.sheet.link_at(1, 0) ?? sheet.model.Link {}
+    assert p.location == "${s.sheet.tabs[1].name}!C6" && s.sheet.get(1, 0) == p.location
+    op9(mut s, "link_follow", "")
+    assert s.sheet.active == 1 && s.cur == sheet.model.Addr { row: 5, col: 2 }
+    // Cmd+click on a link follows it; an unsafe address is not opened.
+    select_tab(mut s, 0)
+    s.sheet.set(2, 0, "=HYPERLINK(\"file:///etc/hosts\",\"local\")")
+    at9(mut s, 2, 0)
+    op9(mut s, "link_follow", "")
+    assert s.want_url.is_empty() && s.status.contains("Not opened")
+    // Remove link: one undo step.
+    at9(mut s, 0, 0)
+    op9(mut s, "link_remove", "")
+    assert s.sheet.link_at(0, 0) is .None && s.sheet.look(0, 0).color != sheet.model.LINK_COLOR
+    op9(mut s, "undo", "")
+    assert s.sheet.link_at(0, 0) is .Some(_)
+    // An empty address keeps the dialog open.
+    at9(mut s, 3, 0)
+    op9(mut s, "link_open", "")
+    k9(mut s, .Enter, false)
+    assert s.dlg == "link" && s.status.contains("web address")
+    k9(mut s, .Escape, false)
+    assert s.sheet.link_at(3, 0) is .None
+}
+
+test "S9-9 S9-10 S9-11 remove duplicates and text to columns dialogs, freeze menu" {
+    let s = State {}
+    let rows: Vec<str> = ["Name,City", "Ana,Lisbon", "Ben,Porto", "ana,LISBON", "Cleo,Faro"]
+    for i in 0..rows.len() { s.sheet.set(i, 0, rows[i]) }
+    // Text to columns on column A, comma guessed from the first cell.
+    at9(mut s, 0, 0)
+    s.ext = sheet.model.Addr { row: 4, col: 0 }
+    op9(mut s, "t2c_open", "")
+    assert s.dlg == "t2c" && s.t2c_delims == ","
+    k9(mut s, .Enter, false)
+    assert s.sheet.get(0, 1) == "City" && s.sheet.get(3, 1) == "LISBON"
+    op9(mut s, "undo", "")
+    assert s.sheet.get(0, 1).is_empty() && s.sheet.get(0, 0) == "Name,City"
+    op9(mut s, "redo", "")
+    // Text to columns refuses a selection of two columns.
+    s.ext = sheet.model.Addr { row: 0, col: 1 }
+    op9(mut s, "t2c_open", "")
+    assert s.dlg.is_empty() && s.status.contains("one column")
+    // Remove duplicates from a single cell: the region around it, headers guessed.
+    at9(mut s, 2, 1)
+    op9(mut s, "dedup_open", "")
+    assert s.dlg == "dedup" && s.dd_range.name() == "A1:B5" && s.dd_header && s.dd_cols.len() == 2
+    op9(mut s, "dd_none", "")
+    k9(mut s, .Enter, false)
+    assert s.dlg == "dedup" && s.status.contains("at least one")
+    op9(mut s, "dd_col", "0")
+    op9(mut s, "dd_col", "1")
+    k9(mut s, .Enter, false)
+    assert s.status.contains("Removed 1 duplicate row") && s.sheet.get(3, 0) == "Cleo" && s.sheet.get(4, 0).is_empty()
+    op9(mut s, "undo", "")
+    assert s.sheet.get(3, 0) == "ana"
+    // Freeze menu.
+    op9(mut s, "menu", "freeze")
+    let ops: Vec<str> = []
+    for m in menu_list(s) { ops.push(m.1.clone()) }
+    assert ops == ["freeze", "freeze_top", "freeze_col", "unfreeze"]
+    op9(mut s, "freeze_top", "")
+    assert s.sheet.tabs[0].freeze_rows == 1
+    // Data and Insert tabs carry the new tools.
+    let data: Vec<str> = []
+    for b in ribbon_tools("data") { data.push(b.2.clone()) }
+    let ins: Vec<str> = []
+    for b in ribbon_tools("insert") { ins.push(b.2.clone()) }
+    assert data.contains("dedup_open") && data.contains("t2c_open") && ins.contains("note_open") && ins.contains("link_open") && ins.contains("note_delete")
+}

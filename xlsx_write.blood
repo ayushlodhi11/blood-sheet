@@ -52,7 +52,11 @@ pub fn save_bytes(s: sheet.model.Sheet) -> Vec<u8> {
     }
     let out: Vec<sheet.xlsx.ZipEntry> = []
     if !s.doc.loaded {
-        return zip(new_package(s, sheet_xml, ss))
+        let pk = new_package(s, sheet_xml, ss)
+        let paths: Vec<str> = []
+        for k in 0..s.tabs.len() { paths.push("xl/worksheets/sheet${k + 1}.xml") }
+        write_notes_links(mut pk, s, paths)
+        return zip(pk)
     }
     for p in s.doc.parts {
         if p.name.ends_with("calcChain.xml") { continue }
@@ -80,6 +84,9 @@ pub fn save_bytes(s: sheet.model.Sheet) -> Vec<u8> {
     }
     // A file without a styles part gets one once cells carry styles.
     if s.doc.styles_path.is_empty() && s.styles.xfs.len() > 1 { add_styles_part(mut out, s) }
+    let paths: Vec<str> = []
+    for p in s.doc.sheets { paths.push(p.path.clone()) }
+    write_notes_links(mut out, s, paths)
     zip(out)
 }
 

@@ -151,7 +151,7 @@ pub fn draw(s: sheet.input.State, mut v: ui.View<sheet.input.Msg>) {
             }
             for m in tab.merges { seen.push(sheet.model.Addr { row: m.top, col: m.left }) }
         }
-        let marks = s.sheet.cf_marks(seen)
+        let marks = bar_room(mut v, s, s.sheet.cf_marks(seen))
         v.stack("grid", ui.Box { h: .Fixed(grid_h) }) { mut v =>
             // Cells: gaps of 1pt over a line-coloured background draw the grid lines.
             v.col("cells", ui.Box { h: .Fill, gap: 1.0, style: lines }) { mut v =>
@@ -249,7 +249,7 @@ pub fn draw(s: sheet.input.State, mut v: ui.View<sheet.input.Msg>) {
             if menu_rect is .Some(mr) { menu(mut v, s, pal, mr) }
             if dlg_rect is .Some(dr) {
                 v.rect("shade", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.srgb(20u8, 24u8, 32u8, 0.18)) }) })
-                if s.dlg == "cf" { cf_dialog(mut v, s, pal, dr) } else if s.dlg == "cfm" { cfm_dialog(mut v, s, pal, dr) } else { format_dialog(mut v, s, pal, dr) }
+                if s.dlg == "cf" { cf_dialog(mut v, s, pal, dr) } else if s.dlg == "cfm" { cfm_dialog(mut v, s, pal, dr) } else if s.dlg == "note" || s.dlg == "link" || s.dlg == "dedup" || s.dlg == "t2c" { s9_dialog(mut v, s, pal, dr) } else { format_dialog(mut v, s, pal, dr) }
             }
         }
         v.on_input { move e =>
@@ -266,6 +266,8 @@ pub fn draw(s: sheet.input.State, mut v: ui.View<sheet.input.Msg>) {
                         .Take
                     } else if button is .Right || (button is .Left && e.mods.ctrl) {
                         .Send(sheet.input.Msg.Context { x: e.x, y: e.y, w, h })
+                    } else if button is .Left && e.mods.cmd {
+                        .Send(sheet.input.Msg.CmdClick { x: e.x, y: e.y, w, h })
                     } else if button is .Left {
                         .Send(sheet.input.Msg.Press { x: e.x, y: e.y, w, h, shift: e.mods.shift, clicks })
                     } else {
@@ -320,7 +322,8 @@ pub fn draw(s: sheet.input.State, mut v: ui.View<sheet.input.Msg>) {
         }
         // Status bar.
         let mode = if s.editing { "Edit" } else { "Ready" }
-        let note = if s.status.is_empty() { "" } else { "  ·  ${s.status}" }
+        let hint = if s.status.is_empty() && !s.editing { sheet.input.link_hint(s) } else { "" }
+        let note = if !s.status.is_empty() { "  ·  ${s.status}" } else if !hint.is_empty() { "  ·  $hint" } else { "" }
         let fmt = s.sheet.look(s.cur.row, s.cur.col).fmt
         put(mut v, "status", "$mode  ·  ${s.sheet.count()} cells  ·  $fmt$note", .Fill, .Fixed(STATUS_H), status, t_hdr, .Start)
     }
@@ -360,6 +363,11 @@ priv fn border_lines(s: sheet.input.State, rows: Vec<u64>, cols: Vec<u64>, xs: V
             let id = s.sheet.xf(r, c)
             if id == 0 { continue }
             let lk = s.sheet.look(r, c)
+    // A HYPERLINK formula in a cell without its own colour looks like a link.
+    if lk.color.is_empty() && std.text.upper(s.sheet.get(r, c)).starts_with("=HYPERLINK(") {
+        lk.color = sheet.model.LINK_COLOR
+        lk.underline = true
+    }
             if lk.left.style.is_empty() && lk.right.style.is_empty() && lk.top.style.is_empty() && lk.bottom.style.is_empty() { continue }
             let m = s.sheet.merge_at(r, c)
             let inside_l = if m is .Some(g) { c > g.left } else { false }
@@ -450,8 +458,11 @@ priv fn cf_cell(mut v: ui.View<sheet.input.Msg>, key: str, mk: sheet.model.CfMar
     v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(h), style: box }) { mut v =>
         if mk.bar >= 0.0 {
             let bar = v.style(ui.Style { bg: .Some(hex_color(mk.bar_color, (255, 255, 255), 0.35)), border_w: 1.0, border: .Some(hex_color(mk.bar_color, (0, 0, 0), 0.0)), radius: 1.5 })
-            let x0 = mk.bar_start.to_f32() * inner
-            let bw = std.f32.max(mk.bar.to_f32() * inner, 1.0)
+            // Bars share the cell with the value: they stay left of the column's widest value.
+            let room = if mk.hide_value { 0.0 } else { mk.room.to_f32() }
+            let span = std.f32.max(inner - room - 4.0, inner * 0.3)
+            let x0 = mk.bar_start.to_f32() * span
+            let bw = std.f32.max(mk.bar.to_f32() * span, 1.0)
             v.row("bar", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { left: x0 - 2.0, top: 2.0, right: 0.0, bottom: 2.0, specified: true } }) { mut v =>
                 v.rect("b", ui.Box { w: .Fixed(bw), h: .Fill, style: bar })
             }
@@ -885,6 +896,7 @@ priv fn smart_overlays(mut v: ui.View<sheet.input.Msg>, s: sheet.input.State, pa
             }
         }
     }
+    notes_overlay(mut v, s, rows, cols, xs, ys, ws)
     // The fill handle.
     if !s.editing {
         let br = s.selection().bottom_right()
@@ -1000,7 +1012,7 @@ priv fn value_field(mut v: ui.View<sheet.input.Msg>, key: str, label: str, text:
     v.row(key, ui.Box { w: .Fill, h: .Fixed(28.0), gap: 8.0, align: .Center }) { mut v =>
         put(mut v, "l", label, .Fixed(70.0), .Fixed(26.0), ui.StyleId.none(), lk.tm, .Start)
         put(mut v, "f", if on { "$text|" } else { text }, .Fixed(240.0), .Fixed(26.0), if on { lk.field_on } else { lk.field }, lk.t, .Start)
-        v.on_click(sheet.input.Msg.Tool { op: "cf_field", arg: idx.clone() })
+        v.on_click(sheet.input.Msg.Tool { op: "ffield", arg: idx.clone() })
     }
 }
 
@@ -1044,13 +1056,13 @@ priv fn cf_options(mut v: ui.View<sheet.input.Msg>, s: sheet.input.State, lk: sh
         }
         choices(mut v, "ops", a, r.op, "cf_op", 46.0, lk)
         choices(mut v, "ops2", b, r.op, "cf_op", 96.0, lk)
-        value_field(mut v, "v1", if sheet.input.cf_two_values(r) { "From" } else { "Value" }, s.cf_v1, s.cf_field == 0, "0", lk)
-        if sheet.input.cf_two_values(r) { value_field(mut v, "v2", "To", s.cf_v2, s.cf_field == 1, "1", lk) }
+        value_field(mut v, "v1", if sheet.input.cf_two_values(r) { "From" } else { "Value" }, s.fv1, s.ffield == 0, "0", lk)
+        if sheet.input.cf_two_values(r) { value_field(mut v, "v2", "To", s.fv2, s.ffield == 1, "1", lk) }
     } else if k == "containsText" || k == "notContainsText" || k == "beginsWith" || k == "endsWith" {
-        value_field(mut v, "v1", "Text", s.cf_v1, true, "0", lk)
+        value_field(mut v, "v1", "Text", s.fv1, true, "0", lk)
     } else if k == "expression" {
         put(mut v, "h", "Format cells where this formula is true (written for the top-left cell)", .Fill, .Fixed(18.0), ui.StyleId.none(), lk.tm, .Start)
-        value_field(mut v, "v1", "Formula", s.cf_v1, true, "0", lk)
+        value_field(mut v, "v1", "Formula", s.fv1, true, "0", lk)
     } else if k == "timePeriod" {
         let ps = sheet.model.cf_periods()
         let a: Vec<(str, str)> = []
@@ -1062,7 +1074,7 @@ priv fn cf_options(mut v: ui.View<sheet.input.Msg>, s: sheet.input.State, lk: sh
         choices(mut v, "p2", b, r.period, "cf_period", 76.0, lk)
     } else if k == "top10" {
         choices(mut v, "tb", [("top", "Top"), ("bottom", "Bottom")], if r.bottom { "bottom" } else { "top" }, "cf_flag", 80.0, lk)
-        value_field(mut v, "v1", "How many", s.cf_v1, true, "0", lk)
+        value_field(mut v, "v1", "How many", s.fv1, true, "0", lk)
         choices(mut v, "pc", [("percent", "% of the cells")], if r.percent { "percent" } else { "" }, "cf_flag", 140.0, lk)
     } else if k == "aboveAverage" {
         choices(mut v, "ab", [("above", "Above"), ("below", "Below")], if r.above { "above" } else { "below" }, "cf_flag", 80.0, lk)
@@ -1177,6 +1189,164 @@ priv fn cfm_dialog(mut v: ui.View<sheet.input.Msg>, s: sheet.input.State, pal: s
                 if rules.len() > 11 { put(mut v, "more", "Rules ${first + 1} to ${std.num.min<u64>(rules.len(), first + 11)} of ${rules.len()} (Up and Down keys scroll)", .Fill, .Fixed(18.0), ui.StyleId.none(), lk.tm, .Start) }
             }
             dlg_foot(mut v, lk)
+        }
+    }
+}
+
+/// Marks each data bar with the width of the widest value shown in its column (on screen), so
+/// the bars can stop short of the numbers.
+priv fn bar_room(mut v: ui.View<sheet.input.Msg>, s: sheet.input.State, marks: Map<sheet.model.Addr, sheet.model.CfMark>) -> Map<sheet.model.Addr, sheet.model.CfMark> {
+    let widest: Map<u64, f64> = Map.new()
+    for a in marks.keys_view() {
+        let m = marks.lookup(a) ?? sheet.model.CfMark {}
+        if m.bar < 0.0 || m.hide_value { continue }
+        let lk = s.sheet.look(a.row, a.col)
+        let tw = v.measure_text(s.sheet.shown(a.row, a.col), ui.Font { size_pt: sheet.model.ui_size(lk.size), face: if lk.bold { ui.FACE_BOLD } else { ui.FACE_REGULAR }, explicit_face: lk.bold }).to_f64()
+        if tw > (widest.lookup(a.col) ?? 0.0) { widest.insert(a.col, tw) }
+    }
+    if widest.len() == 0 { return marks.clone() }
+    let out: Map<sheet.model.Addr, sheet.model.CfMark> = Map.new()
+    for a in marks.keys_view() {
+        let m = marks.lookup(a) ?? sheet.model.CfMark {}
+        if m.bar >= 0.0 { m.room = widest.lookup(a.col) ?? 0.0 }
+        out.insert(a, m)
+    }
+    out
+}
+
+/// Note markers (a small red square in the top-right corner of each visible cell with a note),
+/// and the note of the active cell in a box beside it.
+priv fn notes_overlay(mut v: ui.View<sheet.input.Msg>, s: sheet.input.State, rows: Vec<u64>, cols: Vec<u64>, xs: Vec<f32>, ys: Vec<f32>, ws: Vec<f32>) {
+    let notes = s.sheet.tabs[s.sheet.active].notes
+    if notes.len() == 0 { return }
+    let red = v.style(ui.Style { bg: .Some(rgb(217, 48, 37)) })
+    let n: u64 = 0
+    for i in 0..rows.len() {
+        for j in 0..cols.len() {
+            if notes.lookup(sheet.model.Addr { row: rows[i], col: cols[j] }) is .None { continue }
+            v.col("nm$n", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: xs[j] + ws[j] - 7.0, top: ys[i], right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
+                v.rect("m", ui.Box { w: .Fixed(6.0), h: .Fixed(6.0), style: red })
+            }
+            n += 1
+        }
+    }
+    if s.editing || !s.dlg.is_empty() || !s.menu.is_empty() { return }
+    let .Some(note) = notes.lookup(s.cur) else { return }
+    let (cx, cy) = sheet.input.cell_origin(s, s.cur)
+    if cx < 0.0 { return }
+    let box = v.style(ui.Style { bg: .Some(rgb(255, 251, 214)), border_w: 1.0, border: .Some(rgb(201, 183, 96)), radius: 4.0, pad: ui.Insets.xy(8.0, 6.0), shadow_blur: 8.0, shadow_dy: 2.0, shadow_alpha: 0.18 })
+    let ink = v.style(ui.Style { color: .Some(rgb(60, 52, 20)), font: ui.Font { size_pt: 11.0 } })
+    let lines = note.text.replace("\r", "").split("\n")
+    let shown: Vec<str> = []
+    for l in lines {
+        if shown.len() < 8 { shown.push(short(l, 40)) }
+    }
+    v.col("note", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: cx + sheet.input.col_w(s, s.cur.col) + 6.0, top: cy, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
+        v.col("box", ui.Box { w: .Fixed(220.0), h: .Hug, gap: 2.0, style: box }) { mut v =>
+            for k in 0..shown.len() { v.text_box("l$k", shown[k], .Fill, .Hug, ink) }
+        }
+    }
+}
+
+/// The note, link, remove duplicates and text to columns dialogs.
+priv fn s9_dialog(mut v: ui.View<sheet.input.Msg>, s: sheet.input.State, pal: sheet.view.Pal, dr: (f32, f32, f32, f32)) {
+    let lk = dlg_look(mut v, pal)
+    let here = sheet.model.addr_name(s.cur.row, s.cur.col)
+    let title = if s.dlg == "note" { "Note on $here" } else if s.dlg == "link" { "Link in $here" } else if s.dlg == "dedup" { "Remove duplicates in ${s.dd_range.name()}" } else { "Text to columns: ${s.selection().name()}" }
+    v.col("dlg", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: dr.0, top: dr.1, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
+        v.col("panel", ui.Box { w: .Fixed(dr.2), h: .Fixed(dr.3), gap: 10.0, style: lk.panel }) { mut v =>
+            put(mut v, "title", title, .Fill, .Fixed(22.0), ui.StyleId.none(), lk.title, .Start)
+            v.col("body", ui.Box { w: .Fill, h: .Fixed(CF_H - 104.0), gap: 8.0, style: lk.well }) { mut v =>
+                if s.dlg == "note" { note_body(mut v, s, lk) }
+                else if s.dlg == "link" { link_body(mut v, s, lk) }
+                else if s.dlg == "dedup" { dedup_body(mut v, s, lk) }
+                else { t2c_body(mut v, s, lk) }
+            }
+            dlg_foot(mut v, lk)
+        }
+    }
+}
+
+priv fn note_body(mut v: ui.View<sheet.input.Msg>, s: sheet.input.State, lk: sheet.view.DlgLook) {
+    put(mut v, "h", "Type the note. Shift+Return starts a new line; an empty note is deleted.", .Fill, .Fixed(18.0), ui.StyleId.none(), lk.tm, .Start)
+    let lines = "${s.fv1}|".split("\n")
+    v.col("area", ui.Box { w: .Fill, h: .Fixed(200.0), gap: 2.0, style: lk.field_on }) { mut v =>
+        let first = if lines.len() > 10 { lines.len() - 10 } else { 0 }
+        for k in first..lines.len() { v.text_box("l$k", lines[k], .Fill, .Hug, lk.t) }
+    }
+}
+
+priv fn link_body(mut v: ui.View<sheet.input.Msg>, s: sheet.input.State, lk: sheet.view.DlgLook) {
+    choices(mut v, "mode", [("url", "Web or mail address"), ("place", "Place in this workbook")], if s.link_place { "place" } else { "url" }, "link_mode", 170.0, lk)
+    value_field(mut v, "v1", "Text", s.fv1, s.ffield == 0, "0", lk)
+    if s.link_place {
+        put(mut v, "sh", "Sheet", .Fill, .Fixed(18.0), ui.StyleId.none(), lk.tm, .Start)
+        let items: Vec<(str, str)> = []
+        for k in 0..std.num.min<u64>(s.sheet.tabs.len(), 6) { items.push(("$k", short(s.sheet.tabs[k].name, 12))) }
+        choices(mut v, "sheets", items, "${s.link_sheet}", "link_sheet", 92.0, lk)
+        value_field(mut v, "v2", "Cell", s.fv2, s.ffield == 1, "1", lk)
+    } else {
+        value_field(mut v, "v2", "Address", s.fv2, s.ffield == 1, "1", lk)
+        put(mut v, "tip", "Such as https://example.com or name@example.com", .Fill, .Fixed(18.0), ui.StyleId.none(), lk.tm, .Start)
+    }
+    if s.sheet.tabs[s.sheet.active].links.lookup(s.cur) is .Some(_) {
+        put(mut v, "rm", "Remove link", .Fixed(110.0), .Fixed(24.0), lk.btn, lk.t, .Center)
+        v.on_click(sheet.input.Msg.Tool { op: "link_remove", arg: "" })
+    }
+}
+
+priv fn dedup_body(mut v: ui.View<sheet.input.Msg>, s: sheet.input.State, lk: sheet.view.DlgLook) {
+    v.row("top", ui.Box { w: .Fill, h: .Fixed(26.0), gap: 6.0 }) { mut v =>
+        put(mut v, "hd", if s.dd_header { "☑ My data has headers" } else { "☐ My data has headers" }, .Fixed(180.0), .Fixed(24.0), if s.dd_header { lk.btn_on } else { lk.btn }, lk.t, .Center)
+        v.on_click(sheet.input.Msg.Tool { op: "dd_header", arg: "" })
+        put(mut v, "all", "Select all", .Fixed(90.0), .Fixed(24.0), lk.btn, lk.t, .Center)
+        v.on_click(sheet.input.Msg.Tool { op: "dd_all", arg: "" })
+        put(mut v, "none", "Unselect all", .Fixed(100.0), .Fixed(24.0), lk.btn, lk.t, .Center)
+        v.on_click(sheet.input.Msg.Tool { op: "dd_none", arg: "" })
+    }
+    put(mut v, "h", "Columns to compare (shown text, case ignored)", .Fill, .Fixed(18.0), ui.StyleId.none(), lk.tm, .Start)
+    let n = std.num.min<u64>(s.dd_cols.len(), 10)
+    v.col("cols", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+        for i in 0..n {
+            let c = s.dd_range.left + i
+            let head = if s.dd_header { s.sheet.shown(s.dd_range.top, c) } else { "" }
+            let label = "${if s.dd_cols[i] { "☑" } else { "☐" }}  Column ${sheet.model.col_name(c)}${if head.is_empty() { "" } else { "  ($head)" }}"
+            put(mut v, "c$i", short(label, 48), .Fixed(320.0), .Fixed(20.0), if s.dd_cols[i] { lk.btn_on } else { lk.btn }, lk.t, .Start)
+            v.on_click(sheet.input.Msg.Tool { op: "dd_col", arg: "$i" })
+        }
+    }
+    if s.dd_cols.len() > 10 { put(mut v, "more", "and ${s.dd_cols.len() - 10} more columns (all compared unless unselected above)", .Fill, .Fixed(18.0), ui.StyleId.none(), lk.tm, .Start) }
+}
+
+priv fn t2c_body(mut v: ui.View<sheet.input.Msg>, s: sheet.input.State, lk: sheet.view.DlgLook) {
+    choices(mut v, "mode", [("delim", "Delimited"), ("fixed", "Fixed width")], if s.t2c_fixed { "fixed" } else { "delim" }, "t2c_mode", 110.0, lk)
+    if s.t2c_fixed {
+        value_field(mut v, "v2", "Breaks", s.fv2, true, "1", lk)
+        put(mut v, "tip", "Character positions to break at, such as 5, 12", .Fill, .Fixed(18.0), ui.StyleId.none(), lk.tm, .Start)
+    } else {
+        v.row("ds", ui.Box { w: .Fill, h: .Fixed(26.0), gap: 4.0 }) { mut v =>
+            for d in [("\t", "Tab"), (";", "Semicolon"), (",", "Comma"), (" ", "Space")] {
+                let on = s.t2c_delims.contains(d.0)
+                put(mut v, "d${d.1}", "${if on { "☑" } else { "☐" }} ${d.1}", .Fixed(96.0), .Fixed(24.0), if on { lk.btn_on } else { lk.btn }, lk.t, .Center)
+                v.on_click(sheet.input.Msg.Tool { op: "t2c_delim", arg: d.0.clone() })
+            }
+            put(mut v, "cs", "${if s.t2c_consec { "☑" } else { "☐" }} Consecutive as one", .Fixed(150.0), .Fixed(24.0), if s.t2c_consec { lk.btn_on } else { lk.btn }, lk.t, .Center)
+            v.on_click(sheet.input.Msg.Tool { op: "t2c_consec", arg: "" })
+        }
+        value_field(mut v, "v1", "Other", s.fv1, true, "0", lk)
+    }
+    put(mut v, "ph", "Preview", .Fill, .Fixed(18.0), ui.StyleId.none(), lk.tm, .Start)
+    let r = s.selection()
+    let o = sheet.input.t2c_split(s)
+    let cell = v.style(ui.Style { bg: .Some(rgb(255, 255, 255)), border_w: 1.0, border: .Some(rgb(222, 225, 230)), pad: ui.Insets.xy(4.0, 0.0), clip_children: true })
+    v.col("prev", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
+        for i in 0..std.num.min<u64>(r.bottom - r.top + 1, 5) {
+            let raw = s.sheet.get(r.top + i, r.left)
+            let text = if raw.starts_with("=") { s.sheet.shown(r.top + i, r.left) } else { raw }
+            let parts = sheet.model.split_text(text, o)
+            v.row("r$i", ui.Box { w: .Fill, h: .Fixed(20.0), gap: 1.0 }) { mut v =>
+                for j in 0..std.num.min<u64>(parts.len(), 6) { put(mut v, "c$j", short(parts[j], 14), .Fixed(90.0), .Fixed(20.0), cell, lk.t, .Start) }
+            }
         }
     }
 }

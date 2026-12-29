@@ -47,6 +47,11 @@ pub struct Tab {
     /// Conditional formats and list validations read from the sheet (drawn; the XML is kept).
     pub cf: Vec<sheet.model.CfRule> = []
     pub lists: Vec<sheet.model.ListRule> = []
+    /// Notes and links by cell; changed in the app: written from the model on save.
+    pub notes: Map<sheet.model.Addr, sheet.model.Note> = Map.new()
+    pub links: Map<sheet.model.Addr, sheet.model.Link> = Map.new()
+    pub notes_dirty: bool = false
+    pub links_dirty: bool = false
 }
 
 /// UI points of a column `chars` characters wide (the .xlsx width unit is

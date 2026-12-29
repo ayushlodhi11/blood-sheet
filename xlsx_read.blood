@@ -209,6 +209,7 @@ pub fn open_bytes(mut s: sheet.model.Sheet, data: Vec<u8>) fails { sheet.xlsx.Zi
         let xml = part_text(parts, sheet_paths[k])
         let part = SheetPart { path: sheet_paths[k].clone(), xml: xml.clone(), sheet_id: sheet_attrs[k].0.clone(), rid: sheet_attrs[k].1.clone(), state: sheet_attrs[k].2.clone() }
         arrays += read_sheet(mut s, mut doc, k, xml, sst, mut part)
+        read_notes_links(mut s.tabs[k], parts, sheet_paths[k], xml)
         doc.sheets.push(move part)
     }
     s.engine.finish_load()

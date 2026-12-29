@@ -19,6 +19,8 @@ pub enum Msg {
     Init
     /// A press on the grid at (x, y) relative to the grid, which is (w, h) big.
     Press { x: f32, y: f32, w: f32, h: f32, shift: bool, clicks: u32 }
+    /// Cmd+click on the grid: follows a link there, else acts as a press.
+    CmdClick { x: f32, y: f32, w: f32, h: f32 }
     Key { key: ui.KeyIn, mods: ui.Mods, w: f32, h: f32 }
     Text { text: str, w: f32, h: f32 }
     Wheel { dx: f32, dy: f32, w: f32, h: f32 }
@@ -115,10 +117,23 @@ pub struct State {
     /// the typed values and which one has focus; the manage dialog's working list ("cfm").
     pub cf_draft: sheet.model.CfRule = sheet.model.CfRule {}
     pub cf_fmt: str = "red"
-    pub cf_v1: str = ""
-    pub cf_v2: str = ""
-    pub cf_field: u64 = 0
+    pub fv1: str = ""
+    pub fv2: str = ""
+    pub ffield: u64 = 0
     pub cf_work: Vec<sheet.model.CfRule> = []
+    /// Link dialog: a place in this workbook (else a web address), and its sheet.
+    pub link_place: bool = false
+    pub link_sheet: u64 = 0
+    /// Remove duplicates dialog: the range, "has headers", and the columns compared.
+    pub dd_range: sheet.model.Range = sheet.model.Range { top: 0, left: 0, bottom: 0, right: 0 }
+    pub dd_header: bool = true
+    pub dd_cols: Vec<bool> = []
+    /// Text to columns dialog: fixed width (else delimited), the delimiters, consecutive as one.
+    pub t2c_fixed: bool = false
+    pub t2c_delims: str = "\t"
+    pub t2c_consec: bool = false
+    /// A web or mail address for the host loop to open.
+    pub want_url: str = ""
     pub cf_pick: u64 = 0
     /// What the last copy's cells showed, for Paste values.
     pub clip_values: str = ""
@@ -300,7 +315,7 @@ pub fn full_cols(w: f32) -> u64 {
 pub fn handles_key(key: ui.KeyIn, mods: ui.Mods) -> bool {
     if mods.cmd {
         match key {
-            .Char { ch } => ch == 'c' || ch == 'v' || ch == 'x' || ch == 'o' || ch == 's' || ch == 'S' || ch == 'b' || ch == 'i' || ch == 'u' || ch == 'z' || ch == 'Z' || ch == 'y' || ch == 'f' || ch == 'F' || ch == 'h' || ch == 'H' || ch == 'g' || ch == 'G' || ch == '1' || ch == 'a' || ch == 'd' || ch == 'r'
+            .Char { ch } => ch == 'c' || ch == 'v' || ch == 'x' || ch == 'o' || ch == 's' || ch == 'S' || ch == 'b' || ch == 'i' || ch == 'u' || ch == 'z' || ch == 'Z' || ch == 'y' || ch == 'f' || ch == 'F' || ch == 'h' || ch == 'H' || ch == 'g' || ch == 'G' || ch == '1' || ch == 'a' || ch == 'd' || ch == 'r' || ch == 'k'
             .Up | .Down | .Left | .Right | .Home | .End => true
             _ => false
         }
@@ -455,6 +470,21 @@ priv fn step(mut s: sheet.input.State, move msg: sheet.input.Msg) {
             }
         }
         .Tool { op, arg } => tool(mut s, op, arg)
+        .CmdClick { x, y, w, h } => {
+            s.grid_w = w
+            s.grid_h = h
+            if !s.dlg.is_empty() { return }
+            let at = hit(s, x, y)
+            if at is .Some(a) {
+                if s.sheet.link_at(a.row, a.col) is .Some(_) {
+                    s.cur = a
+                    s.ext = a
+                    follow_link(mut s)
+                    return
+                }
+            }
+            update(mut s, Msg.Press { x, y, w, h, shift: false, clicks: 1 })
+        }
         .Key { key, mods, w, h } => {
             s.grid_w = w
             s.grid_h = h
@@ -505,8 +535,8 @@ priv fn step(mut s: sheet.input.State, move msg: sheet.input.Msg) {
 priv fn type_text(mut s: sheet.input.State, text: str) {
     // A dialog is modal: typing does not reach the grid behind it. Typing
     // with a menu open closes the menu and is dropped.
-    if s.dlg == "cf" {
-        if s.cf_field == 0 { s.cf_v1.push(text) } else { s.cf_v2.push(text) }
+    if typing_dialog(s.dlg) {
+        if s.ffield == 0 { s.fv1.push(text) } else { s.fv2.push(text) }
         return
     }
     if !s.dlg.is_empty() { return }
@@ -676,13 +706,14 @@ priv fn cancel(mut s: sheet.input.State) {
 priv fn on_key(mut s: sheet.input.State, key: ui.KeyIn, mods: ui.Mods) {
     if !s.dlg.is_empty() {
         match key {
-            .Backspace if s.dlg == "cf" => {
-                if s.cf_field == 0 { s.cf_v1 = sheet.model.drop_last_char(s.cf_v1) } else { s.cf_v2 = sheet.model.drop_last_char(s.cf_v2) }
+            .Backspace if typing_dialog(s.dlg) => {
+                if s.ffield == 0 { s.fv1 = sheet.model.drop_last_char(s.fv1) } else { s.fv2 = sheet.model.drop_last_char(s.fv2) }
             }
-            .Tab if s.dlg == "cf" => s.cf_field = 1 - s.cf_field
+            .Tab if typing_dialog(s.dlg) && s.dlg != "note" => s.ffield = 1 - s.ffield
+            .Enter if s.dlg == "note" && mods.shift => s.fv1.push("\n")
             .Up if s.dlg == "cfm" => s.cf_pick = if s.cf_pick > 0 { s.cf_pick - 1 } else { 0 }
             .Down if s.dlg == "cfm" => s.cf_pick = std.num.min<u64>(s.cf_pick + 1, if s.cf_work.is_empty() { 0 } else { s.cf_work.len() - 1 })
-            .Space if s.dlg == "cf" => type_text(mut s, " ")
+            .Space if typing_dialog(s.dlg) => type_text(mut s, " ")
             .Enter => tool(mut s, "dlg_ok", "")
             .Escape => tool(mut s, "dlg_cancel", "")
             _ => {}
@@ -748,6 +779,10 @@ priv fn on_key(mut s: sheet.input.State, key: ui.KeyIn, mods: ui.Mods) {
             }
             .Char { ch } if ch == 'd' || ch == 'r' => {
                 tool(mut s, if ch == 'd' { "fill_down" } else { "fill_right" }, "")
+                return
+            }
+            .Char { ch } if ch == 'k' => {
+                tool(mut s, "link_open", "")
                 return
             }
             _ => {}
@@ -1199,7 +1234,8 @@ pub fn ribbon_tools(tab: str) -> Vec<(str, str, str, f32)> {
             ("ir", "Insert rows above", "insert_rows", 128.0), ("ic", "Insert columns left", "insert_cols", 140.0), ("|1", "", "", 9.0),
             ("dr", "Delete rows", "delete_rows", 92.0), ("dc", "Delete columns", "delete_cols", 112.0), ("|2", "", "", 9.0),
             ("ns", "New sheet", "sheet_add", 84.0), ("|3", "", "", 9.0),
-            ("hr", "Hide rows", "hide_rows", 80.0), ("hc", "Hide columns", "hide_cols", 100.0), ("ur", "Unhide rows", "unhide_rows", 94.0), ("uc", "Unhide columns", "unhide_cols", 114.0), ("fw", "Fit width", "autofit", 74.0),
+            ("hide", "Hide and unhide ▾", "menu:hide", 130.0), ("fw", "Fit width", "autofit", 74.0), ("|4", "", "", 9.0),
+            ("note", "Note…", "note_open", 60.0), ("dn", "Delete note", "note_delete", 90.0), ("link", "Link…", "link_open", 58.0),
         ]
     }
     if tab == "formulas" {
@@ -1214,12 +1250,13 @@ pub fn ribbon_tools(tab: str) -> Vec<(str, str, str, f32)> {
             ("sa", "Sort A→Z", "sort_asc", 78.0), ("sd", "Sort Z→A", "sort_desc", 78.0), ("|1", "", "", 9.0),
             ("filter", "Filter", "filter_toggle", 58.0), ("|2", "", "", 9.0),
             ("find", "Find", "find_bar", 50.0), ("repl", "Replace", "replace_bar", 70.0), ("|3", "", "", 9.0),
-            ("cf", "Conditional formatting ▾", "menu:cf", 176.0), ("cfm", "Manage rules…", "cf_manage", 110.0),
+            ("cf", "Conditional formatting ▾", "menu:cf", 176.0), ("cfm", "Manage rules…", "cf_manage", 110.0), ("|4", "", "", 9.0),
+            ("dup", "Remove duplicates…", "dedup_open", 138.0), ("t2c", "Text to columns…", "t2c_open", 124.0),
         ]
     }
     if tab == "view" {
         return [
-            ("freeze", "Freeze panes", "freeze", 104.0), ("ft", "Freeze top row", "freeze_top", 112.0), ("fc", "Freeze first column", "freeze_col", 140.0), ("uf", "Unfreeze", "unfreeze", 76.0), ("|1", "", "", 9.0),
+            ("freeze", "Freeze ▾", "menu:freeze", 76.0), ("|1", "", "", 9.0),
             ("grid", "Gridlines", "gridlines", 80.0), ("sf", "Show formulas", "show_formulas", 112.0),
         ]
     }
@@ -1273,6 +1310,10 @@ pub fn menu_list(s: sheet.input.State) -> Vec<(str, str, str)> {
         out.push(("Paste formulas", "paste_formulas", ""))
         out.push(("Paste formats", "paste_formats", ""))
         out.push(("Paste transposed", "paste_transpose", ""))
+    } else if m == "freeze" {
+        out = [("Freeze panes at the selection", "freeze", ""), ("Freeze top row", "freeze_top", ""), ("Freeze first column", "freeze_col", ""), ("Unfreeze panes", "unfreeze", "")]
+    } else if m == "hide" {
+        out = [("Hide rows", "hide_rows", ""), ("Hide columns", "hide_cols", ""), ("Unhide rows", "unhide_rows", ""), ("Unhide columns", "unhide_cols", "")]
     } else if m == "cf" {
         out = [("Greater than…", "cf_new", "gt"), ("Less than…", "cf_new", "lt"), ("Between…", "cf_new", "between"), ("Equal to…", "cf_new", "eq"), ("Text that contains…", "cf_new", "text"), ("A date occurring…", "cf_new", "date"), ("Duplicate values…", "cf_new", "dup"), ("-", "", "")]
         out.push(("Top and bottom ▸", "menu", "cf_top"))
@@ -1319,6 +1360,20 @@ pub fn menu_list(s: sheet.input.State) -> Vec<(str, str, str)> {
         }
         out.push(("Clear contents", "clear", ""))
         out.push(("-", "", ""))
+        if m == "ctx_cell" {
+            let has_link = s.sheet.link_at(s.cur.row, s.cur.col) is .Some(_)
+            let has_note = s.sheet.note_at(s.cur.row, s.cur.col) is .Some(_)
+            if has_link {
+                out.push(("Open link", "link_follow", ""))
+                out.push(("Edit link…", "link_open", ""))
+                out.push(("Remove link", "link_remove", ""))
+            } else {
+                out.push(("Insert link…", "link_open", ""))
+            }
+            out.push((if has_note { "Edit note…" } else { "New note…" }, "note_open", ""))
+            if has_note { out.push(("Delete note", "note_delete", "")) }
+            out.push(("-", "", ""))
+        }
         out.push(("Format cells…", "format_cells", ""))
         if m != "ctx_row" {
             out.push(("Sort A→Z", "sort_asc", ""))
@@ -1590,6 +1645,7 @@ priv fn dialog_tool(mut s: sheet.input.State, op: str, arg: str) -> bool {
         s.draft_border = ""
         return true
     }
+    if s9_tool(mut s, op, arg) { return true }
     if cf_tool(mut s, op, arg) { return true }
     if !op.starts_with("dlg_") && !op.starts_with("d_") { return false }
     if s.dlg.is_empty() { return true }
@@ -1597,6 +1653,10 @@ priv fn dialog_tool(mut s: sheet.input.State, op: str, arg: str) -> bool {
     else if op == "dlg_cancel" { s.dlg = "" }
     else if op == "dlg_ok" && s.dlg == "cf" { cf_ok(mut s) }
     else if op == "dlg_ok" && s.dlg == "cfm" { cfm_ok(mut s) }
+    else if op == "dlg_ok" && s.dlg == "note" { note_ok(mut s) }
+    else if op == "dlg_ok" && s.dlg == "link" { link_ok(mut s) }
+    else if op == "dlg_ok" && s.dlg == "dedup" { dedup_ok(mut s) }
+    else if op == "dlg_ok" && s.dlg == "t2c" { t2c_ok(mut s) }
     else if op == "dlg_ok" { apply_draft(mut s) }
     else if op == "d_fmt" { s.draft.fmt = arg.clone() }
     else if op == "d_h" { s.draft.h = arg.clone() }
@@ -2014,8 +2074,8 @@ pub fn cf_two_values(r: sheet.model.CfRule) -> bool { r.kind == "cellIs" && (r.o
 priv fn cf_open(mut s: sheet.input.State, quick: str) {
     let sel = s.selection()
     let r = sheet.model.CfRule { ranges: [sel], kind: "cellIs", op: "greaterThan" }
-    s.cf_v1 = ""
-    s.cf_v2 = ""
+    s.fv1 = ""
+    s.fv2 = ""
     if quick == "lt" { r.op = "lessThan" }
     if quick == "eq" { r.op = "equal" }
     if quick == "between" { r.op = "between" }
@@ -2027,11 +2087,11 @@ priv fn cf_open(mut s: sheet.input.State, quick: str) {
     if quick == "dup" { r.kind = "duplicateValues" }
     if quick.starts_with("top") || quick.starts_with("bottom") {
         r = sheet.model.cf_quick(if quick.starts_with("top") { "top" } else { "bottom" }, sel, if quick.ends_with("%") { "%" } else { "" })
-        s.cf_v1 = "10"
+        s.fv1 = "10"
     }
     s.cf_draft = r
     s.cf_fmt = "red"
-    s.cf_field = 0
+    s.ffield = 0
     s.dlg = "cf"
 }
 
@@ -2073,7 +2133,7 @@ priv fn cf_tool(mut s: sheet.input.State, op: str, arg: str) -> bool {
         if arg == "colorScale" { r = sheet.model.cf_quick("scale", r.ranges[0], "gyr") }
         if arg == "dataBar" { r = sheet.model.cf_quick("bar", r.ranges[0], "blue") }
         if arg == "iconSet" { r = sheet.model.cf_quick("icons", r.ranges[0], "3TrafficLights1") }
-        if arg == "top10" { s.cf_v1 = "10" }
+        if arg == "top10" { s.fv1 = "10" }
         s.cf_draft = r
     } else if op == "cf_op" {
         s.cf_draft.op = arg.clone()
@@ -2081,8 +2141,6 @@ priv fn cf_tool(mut s: sheet.input.State, op: str, arg: str) -> bool {
         s.cf_draft.period = arg.clone()
     } else if op == "cf_fmt" {
         s.cf_fmt = arg.clone()
-    } else if op == "cf_field" {
-        s.cf_field = if arg == "1" { 1 } else { 0 }
     } else if op == "cf_flag" {
         if arg == "bottom" { s.cf_draft.bottom = !s.cf_draft.bottom }
         if arg == "percent" { s.cf_draft.percent = !s.cf_draft.percent }
@@ -2132,11 +2190,11 @@ pub fn cf_preset(key: str) -> sheet.xlsx.Dxf {
 /// The rule the new-rule dialog would add, with its typed values in place.
 pub fn cf_built(s: sheet.input.State) -> sheet.model.CfRule {
     let r = s.cf_draft.clone()
-    let v1 = std.text.trim(s.cf_v1)
+    let v1 = std.text.trim(s.fv1)
     let k = r.kind
     if k == "cellIs" {
         r.f1 = cf_operand(v1)
-        r.f2 = cf_operand(std.text.trim(s.cf_v2))
+        r.f2 = cf_operand(std.text.trim(s.fv2))
     } else if k == "containsText" || k == "notContainsText" || k == "beginsWith" || k == "endsWith" {
         r.text = v1.clone()
     } else if k == "expression" {
@@ -2186,4 +2244,229 @@ priv fn cfm_ok(mut s: sheet.input.State) {
     s.sheet.dirty = true
     s.sheet.end()
     s.status = "Rules updated: ${s.cf_work.len()} on this sheet"
+}
+
+// ---------- stage 9: notes, links, remove duplicates, text to columns ----------
+
+/// Dialogs whose fields take typed text.
+pub fn typing_dialog(d: str) -> bool { d == "cf" || d == "note" || d == "link" || d == "t2c" }
+
+/// Stage 9 commands. Returns whether `op` was one.
+priv fn s9_tool(mut s: sheet.input.State, op: str, arg: str) -> bool {
+    let row = s.cur.row
+    let col = s.cur.col
+    if op == "ffield" {
+        s.ffield = if arg == "1" { 1 } else { 0 }
+    } else if op == "note_open" {
+        s.fv1 = (s.sheet.note_at(row, col) ?? sheet.model.Note {}).text
+        s.ffield = 0
+        s.dlg = "note"
+    } else if op == "note_delete" {
+        if s.sheet.note_at(row, col) is .None {
+            s.status = "No note in ${sheet.model.addr_name(row, col)}"
+            return true
+        }
+        s.sheet.begin("Delete note")
+        s.sheet.set_note(row, col, "")
+        s.sheet.end()
+        s.status = "Deleted the note in ${sheet.model.addr_name(row, col)}"
+    } else if op == "link_open" {
+        let l = s.sheet.tabs[s.sheet.active].links.lookup(sheet.model.Addr { row, col }) ?? sheet.model.Link {}
+        s.fv1 = s.sheet.shown(row, col)
+        s.link_place = !l.location.is_empty()
+        s.link_sheet = s.sheet.active
+        s.fv2 = l.target.clone()
+        if s.link_place {
+            if s.sheet.find_place(l.location) is .Some(p) {
+                s.link_sheet = p.0
+                s.fv2 = sheet.model.addr_name(p.1.row, p.1.col)
+            } else {
+                s.fv2 = l.location.clone()
+            }
+        }
+        s.ffield = if s.fv1.is_empty() { 0 } else { 1 }
+        s.dlg = "link"
+    } else if op == "link_mode" {
+        s.link_place = arg == "place"
+        s.fv2 = if s.link_place { "A1" } else { "" }
+        s.ffield = 1
+    } else if op == "link_sheet" {
+        s.link_sheet = std.f64.trunc(sheet.formula.parse_number(arg) ?? 0.0).to_u64()
+    } else if op == "link_remove" {
+        if s.sheet.tabs[s.sheet.active].links.lookup(sheet.model.Addr { row, col }) is .None {
+            s.dlg = ""
+            s.status = "No link in ${sheet.model.addr_name(row, col)}"
+            return true
+        }
+        s.dlg = ""
+        s.sheet.begin("Remove link")
+        s.sheet.remove_link(row, col)
+        s.sheet.end()
+        s.status = "Removed the link in ${sheet.model.addr_name(row, col)}"
+    } else if op == "link_follow" {
+        follow_link(mut s)
+    } else if op == "dedup_open" {
+        let r = s.selection()
+        if r.top == r.bottom && r.left == r.right { r = s.sheet.region(s.cur) }
+        if r.top == r.bottom {
+            s.status = "Select the rows to check for duplicates"
+            return true
+        }
+        s.dd_range = r
+        s.dd_cols = []
+        for _ in r.left..r.right + 1 { s.dd_cols.push(true) }
+        // Headers when the first row is all text and the next row is not.
+        let all_text = for c in r.left..r.right + 1 { if s.sheet.get(r.top, c).is_empty() || s.sheet.is_number(r.top, c) { break false } } else { true }
+        let next_num = for c in r.left..r.right + 1 { if s.sheet.is_number(r.top + 1, c) { break true } } else { false }
+        s.dd_header = all_text && (next_num || r.bottom > r.top + 1)
+        s.dlg = "dedup"
+    } else if op == "dd_col" {
+        let i = std.f64.trunc(sheet.formula.parse_number(arg) ?? 0.0).to_u64()
+        if i < s.dd_cols.len() { s.dd_cols[i] = !s.dd_cols[i] }
+    } else if op == "dd_header" {
+        s.dd_header = !s.dd_header
+    } else if op == "dd_all" || op == "dd_none" {
+        for i in 0..s.dd_cols.len() { s.dd_cols[i] = op == "dd_all" }
+    } else if op == "t2c_open" {
+        let r = s.selection()
+        if r.left != r.right {
+            s.status = "Text to columns works on one column at a time"
+            return true
+        }
+        let first = s.sheet.get(r.top, r.left)
+        s.t2c_fixed = false
+        s.t2c_consec = false
+        s.t2c_delims = if first.contains("\t") { "\t" } else if first.contains(";") { ";" } else if first.contains(",") { "," } else if first.contains(" ") { " " } else { "\t" }
+        s.fv1 = ""
+        s.fv2 = ""
+        s.ffield = 0
+        s.dlg = "t2c"
+    } else if op == "t2c_mode" {
+        s.t2c_fixed = arg == "fixed"
+        s.ffield = if s.t2c_fixed { 1 } else { 0 }
+    } else if op == "t2c_delim" {
+        s.t2c_delims = if s.t2c_delims.contains(arg) { s.t2c_delims.replace(arg, "") } else { "${s.t2c_delims}$arg" }
+    } else if op == "t2c_consec" {
+        s.t2c_consec = !s.t2c_consec
+    } else {
+        return false
+    }
+    true
+}
+
+/// Follows the active cell's link: a place selects its sheet and cell; a web or mail address goes
+/// to the host loop when it is safe to open.
+priv fn follow_link(mut s: sheet.input.State) {
+    let .Some(l) = s.sheet.link_at(s.cur.row, s.cur.col) else {
+        s.status = "No link here"
+        return
+    }
+    if !l.location.is_empty() {
+        let .Some(p) = s.sheet.find_place(l.location) else {
+            s.status = "Cannot find ${l.location}"
+            return
+        }
+        if p.0 != s.sheet.active { select_tab(mut s, p.0) }
+        s.cur = p.1
+        s.ext = p.1
+        s.status = "Went to ${l.location}"
+        return
+    }
+    if sheet.model.safe_url(l.target) {
+        s.want_url = l.target.clone()
+        s.status = "Opening ${l.target}"
+    } else {
+        s.status = "Not opened: only http, https and mailto links open from here (${l.target})"
+    }
+}
+
+/// A short description of a cell's link for the status bar, or "".
+pub fn link_hint(s: sheet.input.State) -> str {
+    let .Some(l) = s.sheet.link_at(s.cur.row, s.cur.col) else { return "" }
+    let to = if !l.location.is_empty() { l.location.clone() } else { l.target.clone() }
+    "Link to $to: Cmd+click to open${if l.tooltip.is_empty() { "" } else { " (${l.tooltip})" }}"
+}
+
+priv fn note_ok(mut s: sheet.input.State) {
+    s.dlg = ""
+    let row = s.cur.row
+    let col = s.cur.col
+    let text = s.fv1.clone()
+    s.sheet.begin(if text.is_empty() { "Delete note" } else { "Note" })
+    s.sheet.set_note(row, col, text)
+    s.sheet.end()
+    s.status = if s.fv1.is_empty() { "Note removed" } else { "Note saved in ${sheet.model.addr_name(row, col)}" }
+}
+
+priv fn link_ok(mut s: sheet.input.State) {
+    let row = s.cur.row
+    let col = s.cur.col
+    let addr = std.text.trim(s.fv2)
+    if addr.is_empty() {
+        s.status = if s.link_place { "Type a cell, such as A1" } else { "Type a web address" }
+        return
+    }
+    let l = sheet.model.Link {}
+    if s.link_place {
+        if sheet.formula.parse_ref(addr.split(":")[0].replace("$$", "")) is .None {
+            s.status = "\"$addr\" is not a cell reference"
+            return
+        }
+        let name = s.sheet.tabs[std.num.min<u64>(s.link_sheet, s.sheet.tabs.len() - 1)].name
+        let plain = for ch in [" ", "-", "'", "!", "(", ")", ",", ";", "&", "+"] { if name.contains(ch) { break false } } else { true }
+        l.location = if plain { "$name!$addr" } else { "'${name.replace("'", "''")}'!$addr" }
+    } else {
+        l.target = if addr.contains("@") && !addr.contains(":") { "mailto:$addr" } else if !addr.contains(":") { "https://$addr" } else { addr.clone() }
+    }
+    s.dlg = ""
+    let text = if s.fv1.is_empty() { if s.link_place { l.location.clone() } else { addr.clone() } } else { s.fv1.clone() }
+    s.sheet.begin("Link")
+    s.sheet.set_link(row, col, l, text)
+    s.sheet.end()
+    s.status = "Linked ${sheet.model.addr_name(row, col)}"
+}
+
+priv fn dedup_ok(mut s: sheet.input.State) {
+    let cols: Vec<u64> = []
+    for i in 0..s.dd_cols.len() {
+        if s.dd_cols[i] { cols.push(s.dd_range.left + i) }
+    }
+    if cols.is_empty() {
+        s.status = "Pick at least one column"
+        return
+    }
+    s.dlg = ""
+    s.sheet.begin("Remove duplicates")
+    let got = s.sheet.remove_duplicates(s.dd_range, cols, s.dd_header)
+    s.sheet.end()
+    s.status = if got.0 == 0 { "No duplicate rows found; ${got.1} rows checked" } else { "Removed ${got.0} duplicate row${if got.0 == 1 { "" } else { "s" }}; ${got.1} unique rows remain" }
+}
+
+/// The split the text to columns dialog would use.
+pub fn t2c_split(s: sheet.input.State) -> sheet.model.Split {
+    let breaks: Vec<u64> = []
+    for p in s.fv2.replace(";", ",").replace(" ", ",").split(",") {
+        if sheet.formula.parse_number(p) is .Some(n) {
+            if n >= 1.0 { breaks.push(std.f64.trunc(n).to_u64()) }
+        }
+    }
+    sheet.model.Split { fixed: s.t2c_fixed, delims: s.t2c_delims.clone(), other: s.fv1.clone(), consecutive: s.t2c_consec, breaks }
+}
+
+priv fn t2c_ok(mut s: sheet.input.State) {
+    let o = t2c_split(s)
+    if o.fixed && o.breaks.is_empty() {
+        s.status = "Type break positions, such as 5, 12"
+        return
+    }
+    if !o.fixed && o.delims.is_empty() && o.other.is_empty() {
+        s.status = "Pick a delimiter"
+        return
+    }
+    s.dlg = ""
+    let r = s.selection()
+    s.sheet.begin("Text to columns")
+    let n = s.sheet.text_to_columns(r, o)
+    s.sheet.end()
+    s.status = "Split ${r.name()} into $n column${if n == 1 { "" } else { "s" }}"
 }

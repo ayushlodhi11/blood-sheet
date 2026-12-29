@@ -1,0 +1,74 @@
+{
+ "sheets": [
+  {
+   "index": 0,
+   "formulas": [
+    {
+     "sheet": 0,
+     "ref": "B5",
+     "formula": "HYPERLINK(\"https://example.org/page\",\"Example page\")",
+     "ftype": null,
+     "shared_child": false,
+     "cached": "Example page",
+     "cached_type": "str"
+    },
+    {
+     "sheet": 0,
+     "ref": "B6",
+     "formula": "HYPERLINK(\"#Data!C3\",\"Data C3\")",
+     "ftype": null,
+     "shared_child": false,
+     "cached": "Data C3",
+     "cached_type": "str"
+    }
+   ],
+   "values": {
+    "A1": "Kind",
+    "B1": "Link",
+    "A2": "Web",
+    "B2": "Example site",
+    "A3": "Mail",
+    "B3": "Write to us",
+    "A4": "Place",
+    "B4": "Go to Data",
+    "A5": "Formula",
+    "A6": "Formula place"
+   }
+  },
+  {
+   "index": 1,
+   "formulas": [],
+   "values": {
+    "A1": "Name",
+    "B1": "City",
+    "C1": "Score",
+    "D1": "Full",
+    "A2": "Ana",
+    "B2": "Lisbon",
+    "C2": 7.0,
+    "D2": "Ana,Lisbon,7",
+    "A3": "Ben",
+    "B3": "Porto",
+    "C3": 5.0,
+    "D3": "Ben,Porto,5",
+    "A4": "ana",
+    "B4": "lisbon",
+    "C4": 7.0,
+    "D4": "ana,lisbon,7",
+    "A5": "Cleo",
+    "B5": "Faro",
+    "C5": 9.0,
+    "D5": "Cleo,Faro,9",
+    "A6": "Ben",
+    "B6": "Porto",
+    "C6": 5.0,
+    "D6": "Ben,Porto,5",
+    "A7": "Dan",
+    "B7": "Porto",
+    "C7": 5.0,
+    "D7": "Dan,Porto,5"
+   }
+  }
+ ],
+ "edit_pairs": []
+}

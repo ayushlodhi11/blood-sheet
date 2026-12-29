@@ -1,4 +1,4 @@
-# Fidelity scorecard: stage 8 (conditional formatting)
+# Fidelity scorecard: stage 9 (notes, links, CSV, remove duplicates, text to columns)
 
 Made with `BLOOD_SHEET_ENGINE="$PWD/sheet --headless" python3 -I scripts/real_xlsx_check.py <folder> --phase all`
 (definitions in [SPEC.md](./SPEC.md)) and the openpyxl style check
@@ -8,6 +8,7 @@ Made with `BLOOD_SHEET_ENGINE="$PWD/sheet --headless" python3 -I scripts/real_xl
 
 | File | OPEN | FORMULA | EDIT | SAVE | REOPEN value | Formula round-trip | Format | Merges and widths | Lost |
 |---|---|---|---|---|---|---|---|---|---|
+| notes_links.xlsx | 100.0% (40/40) | 100.0% (2/2) | n/a | written | 100.0% | 100.0% | 100.0% | equal | none |
 | conditional.xlsx | 100.0% (240/240) | 100.0% (10/10) | n/a | written | 100.0% | 100.0% | 100.0% | equal | none |
 | arith.xlsx | 100.0% (41/41) | 100.0% (15/15) | 100.0% (32/32) | written | 100.0% | 100.0% | 100.0% | equal | none |
 | formats.xlsx | 100.0% (24/24) | 100.0% (1/1) | 100.0% (2/2) | written | 100.0% | 100.0% | 100.0% | equal | none |
@@ -26,13 +27,17 @@ sheet, an autofilter and a frozen row. Every saved file passes the package check
 `conditional.xlsx` has one column per rule type: 24 rules in the 2007 format plus an `x14` data
 bar (negative colour, axis) and an `x14`-only icon set (3 stars), with 5 formats in `<dxfs>`.
 
+`notes_links.xlsx` has notes (one with rich text runs) on two sheets, web, mail and in-workbook
+links, two `HYPERLINK` formulas, rows with duplicates and a column of text to split. `people.csv`
+is the CSV fixture (semicolons, quotes, a line break inside quotes, accented letters).
+
 \* The harness's small evaluator computes expected values only for SUM/AVERAGE/MIN/MAX/COUNT
 and arithmetic; dependents that use other functions are counted as UNPROVEN, not as passes.
 The new functions are checked by `formula_more_tests.blood` against documented examples instead.
 
 ### Style check with openpyxl (an independent reader)
 
-- Public: 541 of 541 cell styles equal (100%); layout equal in 9 of 9 files; edits 9 of 9 correct.
+- Public: 581 of 581 cell styles equal (100%); layout equal in 10 of 10 files; edits 10 of 10 correct.
 - What it compares is described in the stage 4 notes: font, fill, borders, number format and
   alignment per cell; merges, widths, heights, hidden rows and columns, panes, autofilter and tab
   colour per sheet; with `--edits`, five toolbar commands on one cell.
@@ -44,6 +49,32 @@ The new functions are checked by `formula_more_tests.blood` against documented e
   features 0; lost zip parts 0; package problems 0
 - openpyxl style check: 1,558 of 1,558 cell styles equal (100%); layout equal in 5 of 5; edits 5 of 5
 - none of these files contains formulas, so FORMULA and EDIT are n/a for them
+
+## Stage 9 checks (`blood test`, 97 tests)
+
+| SPEC | What | How it is checked | Result |
+|---|---|---|---|
+| S9-1 | notes read from the comments part; red marker in the corner; the active cell's note in a box beside it | `notes_tests.blood` (text, author, rich-text runs kept); `docs/stage9.png` | pass |
+| S9-2 | new, edit, delete note; Shift+Return for a new line; one undo step; Escape changes nothing | `notes_ui_tests.blood` | pass |
+| S9-3 | notes and links follow inserted and deleted rows | `notes_tests.blood` | pass |
+| S9-4 | links read (web and mail through relationships, places, tooltip), drawn blue and underlined; `HYPERLINK` shows its name and carries its link | `notes_tests.blood`; `docs/stage9.png` | pass |
+| S9-5 | Cmd+K, Insert tab and cell menu: text, web address or place (sheet and cell); link style; remove link; one undo step | `notes_ui_tests.blood` | pass |
+| S9-6 | Cmd+click or "Open link": places select their sheet and cell; only http, https and mailto addresses go to the system (`/usr/bin/open`); the status bar shows the link | `notes_ui_tests.blood` (a `file:` link is refused) | pass; opening a browser was not run by hand |
+| S9-7 | notes and links round-trip (edited, added, deleted, moved; new workbook; added sheet); untouched comments, drawing and relationship parts kept byte for byte; deleting every note removes the parts | `notes_tests.blood`; an edited file and a new one also read back in openpyxl with every note and link, and pass a package check (content types and relationship targets) | pass |
+| S9-8 | CSV open (byte order mark, quotes, doubled quotes, line breaks, delimiter detection) and save (shown values, byte order mark, CRLF, quoting) | `notes_tests.blood` on `people.csv`, and a save and read back | pass |
+| S9-9 | remove duplicates: region around one cell, headers guessed, columns to compare, case ignored, one undo step, counts in the status | `notes_tests.blood`, `notes_ui_tests.blood` | pass |
+| S9-10 | text to columns: delimited (tab, semicolon, comma, space, other, consecutive, quotes) and fixed width; preview; one undo step | `notes_tests.blood`, `notes_ui_tests.blood` | pass |
+| S9-11 | View tab "Freeze ▾" menu | `notes_ui_tests.blood` | pass |
+| S9-12 | no regressions | all 97 tests; harness and style check at 100% on public (10) and private (5) | pass |
+
+Also fixed in stage 9: data bars no longer cover numbers. Bars stay left of the widest value in
+their column, because the drawing layer always paints shapes over text. `docs/stage8.png` was
+retaken.
+
+Not done in stage 9: threaded comments (the newer kind) are kept but not shown, and are dropped
+from a sheet's relationships when its notes are edited; a link on a range of cells is read at its
+top-left cell only; when notes are edited, a sheet's VML drawing is rewritten for notes only, so
+form controls drawn in the same VML part would be lost (none of the test files has any).
 
 ## Stage 8 checks (`blood test`, 87 tests)
 
@@ -120,16 +151,16 @@ with tests; the screenshot was retaken.
 
 ## Size and speed
 
-Sizes are for the stage 8 build; times and memory were measured at stage 5 on the Mac Studio
+Sizes are for the stage 9 build; times and memory were measured at stage 5 on the Mac Studio
 (Apple silicon) with `/usr/bin/time -l`, release build of Blood 0.0.26.
 The 100k-cell file is 10,000 rows by 10 columns: 9 numbers and one `=SUM(A1:I1)` per row
 (10,000 formulas), saved by openpyxl without cached values, so opening computes every formula.
 
 | What | Value |
 |---|---|
-| `Blood Sheet.app` on disk | 3.4 MB |
-| Zip to share (`dist/Blood-Sheet-macOS.zip`) | 1.7 MB (1,728,430 bytes) |
-| Binary (`Contents/MacOS/blood-sheet`) | 3.28 MB (3,281,088 bytes) |
+| `Blood Sheet.app` on disk | 3.5 MB |
+| Zip to share (`dist/Blood-Sheet-macOS.zip`) | 1.8 MB (1,817,081 bytes) |
+| Binary (`Contents/MacOS/blood-sheet`) | 3.45 MB (3,445,664 bytes) |
 | Startup to first frame | about 0.3 s (screenshot mode exits after 1.08 s, of which 0.8 s is a fixed wait before the capture) |
 | Startup with the 100k-cell file | about 0.5 s to first frame (1.28 s in screenshot mode) |
 | Memory (max RSS), app with an empty sheet | 136 MB |
@@ -145,14 +176,14 @@ The 100k-cell file is 10,000 rows by 10 columns: 9 numbers and one `=SUM(A1:I1)`
 |---|---|---|
 | Formula engine (parse, evaluate, 301 functions, names and hints, engine) | formula_parse, formula_eval, formula_more, formula_value, formula_engine, formula_names | 3,992 |
 | Number formats | number_format | 884 |
-| Workbook model, sheet operations, undo, find, sort, filter, lines, fill, hide, autofit, conditional formats | model, sheet_ops, sheet_lines, sheet_fill, cf | 2,332 |
-| xlsx read and write (zip, XML, styles, sheets, conditional formats) | xlsx_zip, xlsx_xml, xlsx_read, xlsx_write, xlsx_sheets, styles, xlsx_cf | 2,738 |
-| UI (input, view, tool tabs, menus, dialogs, editing helpers, app entry) | input, view, main | 3,669 |
+| Workbook model, sheet operations, undo, find, sort, filter, lines, fill, hide, autofit, conditional formats, notes, links, CSV, data tools | model, sheet_ops, sheet_lines, sheet_fill, cf, notes | 2,880 |
+| xlsx read and write (zip, XML, styles, sheets, conditional formats, notes and links) | xlsx_zip, xlsx_xml, xlsx_read, xlsx_write, xlsx_sheets, styles, xlsx_cf, xlsx_notes | 3,113 |
+| UI (input, view, tool tabs, menus, dialogs, editing helpers, app entry) | input, view, main | 4,192 |
 | Headless harness entry | headless | 213 |
-| Tests | *_tests | 2,208 |
-| Total | 36 files | 16,042 |
+| Tests | *_tests | 2,563 |
+| Total | 40 files | 17,843 |
 
-Scripts (Python and shell, harness, fixtures, icon, bundle, name check): 1,295 lines.
+Scripts (Python and shell, harness, fixtures, icon, bundle, name check): 1,358 lines.
 
 ## Not proven here
 

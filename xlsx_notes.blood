@@ -1,0 +1,367 @@
+/// Stage 9: reading and writing cell notes (the legacy comments part plus its VML drawing) and
+/// hyperlinks (the worksheet's `<hyperlinks>` plus relationships for web addresses).
+namespace sheet.xlsx
+
+pub const REL_COMMENTS: str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments"
+pub const REL_VML: str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/vmlDrawing"
+pub const REL_LINK: str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink"
+pub const CT_COMMENTS: str = "application/vnd.openxmlformats-officedocument.spreadsheetml.comments+xml"
+pub const CT_VML: str = "application/vnd.openxmlformats-officedocument.vmlDrawing"
+
+// ---------- reading ----------
+
+/// Reads the notes and links of one worksheet into its tab.
+pub fn read_notes_links(mut t: sheet.model.Tab, parts: Vec<sheet.xlsx.ZipEntry>, sheet_path: str, xml: str) {
+    let rels = rels_of(parts, sheet_path)
+    if xml.contains("<hyperlink") || xml.contains(":hyperlink") {
+        let r = XReader.new(xml)
+        loop {
+            let e = r.next()
+            if e.kind == XKind.End { break }
+            if (e.kind == XKind.Empty || e.kind == XKind.Open) && e.name == "hyperlink" {
+                let rg = range_pos(attr(e.attrs, "ref") ?? "") ?? continue
+                let l = sheet.model.Link { location: attr(e.attrs, "location") ?? "", display: attr(e.attrs, "display") ?? "", tooltip: attr(e.attrs, "tooltip") ?? "" }
+                let id = attr(e.attrs, "id") ?? ""
+                if !id.is_empty() {
+                    for rel in rels {
+                        if rel.0 == id { l.target = rel.2.clone() }
+                    }
+                }
+                t.links.insert(sheet.model.Addr { row: rg.top, col: rg.left }, l)
+            }
+        }
+    }
+    for rel in rels {
+        if rel.1.ends_with("/comments") { read_comments(mut t, text_of(parts, rel.2)) }
+    }
+}
+
+priv fn text_of(parts: Vec<sheet.xlsx.ZipEntry>, name: str) -> str {
+    for p in parts {
+        if p.name == name { return std.text.from_utf8_lossy(p.data.view_of()) }
+    }
+    ""
+}
+
+priv fn read_comments(mut t: sheet.model.Tab, xml: str) {
+    let authors: Vec<str> = []
+    let r = XReader.new(xml)
+    loop {
+        let e = r.next()
+        if e.kind == XKind.End { break }
+        if e.kind == XKind.Open && e.name == "author" {
+            let name = ""
+            loop {
+                let x = r.next()
+                if x.kind == XKind.Text { name.push(x.text) } else { break }
+            }
+            authors.push(name)
+        } else if e.kind == XKind.Empty && e.name == "author" {
+            authors.push("")
+        } else if (e.kind == XKind.Open || e.kind == XKind.Empty) && e.name == "comment" {
+            let start = e.start
+            if e.kind == XKind.Open { r.skip() }
+            let raw = xml[start..r.pos].clone()
+            let a = cell_pos(attr(e.attrs, "ref") ?? "") ?? continue
+            let ai = std.f64.trunc(sheet.formula.parse_number(attr(e.attrs, "authorId") ?? "0") ?? 0.0).to_u64()
+            let author = if ai < authors.len() { authors[ai].clone() } else { "" }
+            t.notes.insert(a, sheet.model.Note { text: comment_text(raw), author, raw })
+        }
+    }
+}
+
+/// The plain text of a `<comment>`: every `<t>` outside phonetic runs.
+pub fn comment_text(raw: str) -> str {
+    let out = ""
+    let r = XReader.new(raw)
+    let in_t = false
+    let skip_depth: u64 = 0
+    loop {
+        let e = r.next()
+        if e.kind == XKind.End { break }
+        if e.kind == XKind.Open && (e.name == "rPh" || e.name == "phoneticPr") { skip_depth += 1 }
+        if e.kind == XKind.Close && (e.name == "rPh" || e.name == "phoneticPr") && skip_depth > 0 { skip_depth -= 1 }
+        if e.kind == XKind.Open && e.name == "t" { in_t = true }
+        if e.kind == XKind.Close && e.name == "t" { in_t = false }
+        if e.kind == XKind.Text && in_t && skip_depth == 0 { out.push(e.text) }
+    }
+    out
+}
+
+// ---------- writing ----------
+
+priv struct Rel {
+    id: str
+    kind: str
+    target: str
+    mode: str = ""
+}
+
+priv fn entry_ix(out: Vec<sheet.xlsx.ZipEntry>, name: str) -> Option<u64> {
+    for i in 0..out.len() {
+        if out[i].name == name { return Option<u64>.Some(i) }
+    }
+    .None
+}
+
+priv fn entry_text(out: Vec<sheet.xlsx.ZipEntry>, name: str) -> str {
+    match entry_ix(out, name) {
+        .Some(i) => std.text.from_utf8_lossy(out[i].data.view_of())
+        .None => ""
+    }
+}
+
+priv fn put_entry(mut out: Vec<sheet.xlsx.ZipEntry>, name: str, text: str) {
+    match entry_ix(out, name) {
+        .Some(i) => out[i].data = std.bytes.of_str(text)
+        .None => out.push(ZipEntry { name: name.clone(), data: std.bytes.of_str(text) })
+    }
+}
+
+priv fn drop_entries(out: Vec<sheet.xlsx.ZipEntry>, names: Vec<str>) -> Vec<sheet.xlsx.ZipEntry> {
+    let kept: Vec<sheet.xlsx.ZipEntry> = []
+    for e in out {
+        if !names.contains(e.name) { kept.push(e.clone()) }
+    }
+    kept
+}
+
+priv fn folder(path: str) -> str {
+    let i = path.len()
+    while i > 0 {
+        i -= 1
+        if path.byte(i) == '/' { return path[0..i].clone() }
+    }
+    ""
+}
+
+/// xl/worksheets/sheet1.xml -> xl/worksheets/_rels/sheet1.xml.rels
+pub fn rels_path_for(part: str) -> str {
+    let dir = folder(part)
+    if dir.is_empty() { "_rels/$part.rels" } else { "$dir/_rels/${part[dir.len() + 1..]}.rels" }
+}
+
+priv fn parse_rels(xml: str) -> Vec<sheet.xlsx.Rel> {
+    let out: Vec<sheet.xlsx.Rel> = []
+    let r = XReader.new(xml)
+    loop {
+        let e = r.next()
+        if e.kind == XKind.End { break }
+        if (e.kind == XKind.Empty || e.kind == XKind.Open) && e.name == "Relationship" {
+            out.push(Rel { id: attr(e.attrs, "Id") ?? "", kind: attr(e.attrs, "Type") ?? "", target: attr(e.attrs, "Target") ?? "", mode: attr(e.attrs, "TargetMode") ?? "" })
+        }
+    }
+    out
+}
+
+priv fn rels_xml(rels: Vec<sheet.xlsx.Rel>) -> str {
+    let out = XML_HEAD.clone()
+    out.push("<Relationships xmlns=\"$NS_PKG_REL\">")
+    for r in rels {
+        out.push("<Relationship Id=\"${escape(r.id)}\" Type=\"${escape(r.kind)}\" Target=\"${escape(r.target)}\"${if r.mode.is_empty() { "" } else { " TargetMode=\"${escape(r.mode)}\"" }}/>")
+    }
+    out.push("</Relationships>")
+    out
+}
+
+priv fn fresh_id(rels: Vec<sheet.xlsx.Rel>, prefix: str) -> str {
+    let n: u64 = 1
+    loop {
+        let id = "$prefix$n"
+        let used = for r in rels { if r.id == id { break true } } else { false }
+        if !used { return id }
+        n += 1
+    }
+}
+
+priv fn free_path(out: Vec<sheet.xlsx.ZipEntry>, stem: str, ext: str) -> str {
+    let n: u64 = 1
+    loop {
+        let p = "$stem$n$ext"
+        if entry_ix(out, p) is .None { return p }
+        n += 1
+    }
+}
+
+/// Elements that come after `<hyperlinks>` and after `<legacyDrawing>` in a worksheet.
+priv fn after_links() -> Vec<str> {
+    ["printOptions", "pageMargins", "pageSetup", "headerFooter", "rowBreaks", "colBreaks", "customProperties", "cellWatches", "ignoredErrors", "smartTags", "drawing", "legacyDrawing", "legacyDrawingHF", "drawingHF", "picture", "oleObjects", "controls", "webPublishItems", "tableParts", "extLst"]
+}
+
+priv fn after_legacy() -> Vec<str> {
+    ["legacyDrawingHF", "drawingHF", "picture", "oleObjects", "controls", "webPublishItems", "tableParts", "extLst"]
+}
+
+priv fn with_rel_ns(xml: str) -> str {
+    if xml.contains("xmlns:r=") { return xml.clone() }
+    xml.replace("<worksheet ", "<worksheet xmlns:r=\"$NS_REL\" ")
+}
+
+/// The id of the worksheet's `<legacyDrawing>`, or "".
+priv fn legacy_id(xml: str) -> str {
+    let r = XReader.new(xml)
+    loop {
+        let e = r.next()
+        if e.kind == XKind.End { break }
+        if (e.kind == XKind.Empty || e.kind == XKind.Open) && e.name == "legacyDrawing" { return attr(e.attrs, "id") ?? "" }
+    }
+    ""
+}
+
+priv fn sorted_cells<T>(m: Map<sheet.model.Addr, T>) -> Vec<sheet.model.Addr> {
+    let ks: Vec<sheet.model.Addr> = []
+    for k in m.keys_view() {
+        let j = ks.len()
+        while j > 0 && (ks[j - 1].row > k.row || (ks[j - 1].row == k.row && ks[j - 1].col > k.col)) { j -= 1 }
+        ks.push(k)
+        let i = ks.len() - 1
+        while i > j {
+            ks.swap(i - 1, i)
+            i -= 1
+        }
+    }
+    ks
+}
+
+/// Writes notes and links for every sheet that changed them (every sheet with any, in a new
+/// workbook). `paths` are the worksheet part names, by sheet.
+pub fn write_notes_links(mut out: Vec<sheet.xlsx.ZipEntry>, s: sheet.model.Sheet, paths: Vec<str>) {
+    for k in 0..s.tabs.len() {
+        if k >= paths.len() { break }
+        let t = s.tabs[k]
+        let fresh = !s.doc.loaded
+        let do_links = t.links_dirty || (fresh && !t.links.is_empty())
+        let do_notes = t.notes_dirty || (fresh && !t.notes.is_empty())
+        if !do_links && !do_notes { continue }
+        let path = paths[k].clone()
+        if entry_ix(out, path) is .None { continue }
+        let rpath = rels_path_for(path)
+        let rels = parse_rels(entry_text(out, rpath))
+        let xml = entry_text(out, path)
+        let ct = entry_text(out, "[Content_Types].xml")
+        if do_links {
+            let kept: Vec<sheet.xlsx.Rel> = []
+            for r in rels {
+                if r.kind != REL_LINK { kept.push(r.clone()) }
+            }
+            rels = kept
+            let body = ""
+            for a in sorted_cells(t.links) {
+                let l = t.links.lookup(a) ?? sheet.model.Link {}
+                let el = "<hyperlink ref=\"${sheet.model.addr_name(a.row, a.col)}\""
+                if !l.target.is_empty() {
+                    let id = fresh_id(rels, "rIdH")
+                    rels.push(Rel { id: id.clone(), kind: REL_LINK, target: l.target.clone(), mode: "External" })
+                    el.push(" r:id=\"$id\"")
+                }
+                if !l.location.is_empty() { el.push(" location=\"${escape(l.location)}\"") }
+                if !l.display.is_empty() { el.push(" display=\"${escape(l.display)}\"") }
+                if !l.tooltip.is_empty() { el.push(" tooltip=\"${escape(l.tooltip)}\"") }
+                el.push("/>")
+                body.push(el)
+            }
+            xml = replace_element(xml, "hyperlinks", if body.is_empty() { "" } else { "<hyperlinks>$body</hyperlinks>" }, after_links())
+        }
+        if do_notes {
+            let dir = folder(path)
+            let up = folder(dir)
+            let comments_path = ""
+            let vml_path = ""
+            let vid = legacy_id(xml)
+            for r in rels {
+                if r.kind == REL_COMMENTS { comments_path = resolve(dir, r.target) }
+                if r.kind == REL_VML && r.id == vid { vml_path = resolve(dir, r.target) }
+            }
+            // Old notes parts go; threaded comments would no longer match the notes.
+            let kept: Vec<sheet.xlsx.Rel> = []
+            for r in rels {
+                if r.kind != REL_COMMENTS && !(r.kind == REL_VML && r.id == vid) && !r.kind.ends_with("/threadedComment") { kept.push(r.clone()) }
+            }
+            rels = kept
+            if t.notes.is_empty() {
+                xml = replace_element(xml, "legacyDrawing", "", after_legacy())
+                let gone: Vec<str> = []
+                if !comments_path.is_empty() {
+                    gone.push(comments_path.clone())
+                    ct = drop_elements(ct, Drop { tag: "Override", key: "PartName", needle: "/$comments_path" })
+                }
+                if !vml_path.is_empty() { gone.push(vml_path.clone()) }
+                out = drop_entries(out, gone)
+            } else {
+                let base = if up.is_empty() { dir.clone() } else { up.clone() }
+                let pre = if base.is_empty() { "" } else { "$base/" }
+                if comments_path.is_empty() { comments_path = free_path(out, "${pre}comments", ".xml") }
+                if vml_path.is_empty() { vml_path = free_path(out, "${pre}drawings/vmlDrawing", ".vml") }
+                let cid = fresh_id(rels, "rIdN")
+                rels.push(Rel { id: cid, kind: REL_COMMENTS, target: relative_to(dir, comments_path) })
+                let nvid = fresh_id(rels, "rIdV")
+                rels.push(Rel { id: nvid.clone(), kind: REL_VML, target: relative_to(dir, vml_path) })
+                xml = replace_element(with_rel_ns(xml), "legacyDrawing", "<legacyDrawing r:id=\"$nvid\"/>", after_legacy())
+                put_entry(mut out, comments_path, comments_xml(t))
+                put_entry(mut out, vml_path, vml_xml(t, k))
+                if !ct.contains("PartName=\"/$comments_path\"") { ct = ct.replace("</Types>", "<Override PartName=\"/$comments_path\" ContentType=\"$CT_COMMENTS\"/></Types>") }
+                if !ct.contains("Extension=\"vml\"") { ct = ct.replace("</Types>", "<Default Extension=\"vml\" ContentType=\"$CT_VML\"/></Types>") }
+            }
+        }
+        if do_links { xml = with_rel_ns(xml) }
+        put_entry(mut out, path, xml)
+        put_entry(mut out, "[Content_Types].xml", ct)
+        if rels.is_empty() {
+            out = drop_entries(out, [rpath])
+        } else {
+            put_entry(mut out, rpath, rels_xml(rels))
+        }
+    }
+}
+
+/// A part name as a target relative to folder `dir` (both under the package root).
+pub fn relative_to(dir: str, path: str) -> str {
+    let d = if dir.is_empty() { "" } else { "$dir/" }
+    if !d.is_empty() && path.starts_with(d) { return path[d.len()..].clone() }
+    let up = folder(dir)
+    if dir.is_empty() { return path.clone() }
+    "../${relative_to(up, path)}"
+}
+
+priv fn comments_xml(t: sheet.model.Tab) -> str {
+    let authors: Vec<str> = []
+    let cells = sorted_cells(t.notes)
+    for a in cells {
+        let n = t.notes.lookup(a) ?? sheet.model.Note {}
+        if !authors.contains(n.author) { authors.push(n.author.clone()) }
+    }
+    let out = XML_HEAD.clone()
+    out.push("<comments xmlns=\"$NS_MAIN\"><authors>")
+    for au in authors { out.push("<author>${escape_text(au)}</author>") }
+    out.push("</authors><commentList>")
+    for a in cells {
+        let n = t.notes.lookup(a) ?? sheet.model.Note {}
+        let ai = for i in 0..authors.len() { if authors[i] == n.author { break i } } else { 0 }
+        let name = sheet.model.addr_name(a.row, a.col)
+        if !n.raw.is_empty() {
+            out.push(set_head_attr(set_head_attr(n.raw, "ref", name), "authorId", "$ai"))
+        } else {
+            out.push("<comment ref=\"$name\" authorId=\"$ai\" shapeId=\"0\"><text><t xml:space=\"preserve\">${escape_text(n.text)}</t></text></comment>")
+        }
+    }
+    out.push("</commentList></comments>")
+    out
+}
+
+priv fn vml_xml(t: sheet.model.Tab, k: u64) -> str {
+    let out = "<xml xmlns:v=\"urn:schemas-microsoft-com:vml\" xmlns:o=\"urn:schemas-microsoft-com:office:office\" xmlns:x=\"urn:schemas-microsoft-com:office:excel\">"
+    out.push("<o:shapelayout v:ext=\"edit\"><o:idmap v:ext=\"edit\" data=\"${k + 1}\"/></o:shapelayout>")
+    out.push("<v:shapetype id=\"_x0000_t202\" coordsize=\"21600,21600\" o:spt=\"202\" path=\"m,l,21600r21600,l21600,xe\"><v:stroke joinstyle=\"miter\"/><v:path gradientshapeok=\"t\" o:connecttype=\"rect\"/></v:shapetype>")
+    let i: u64 = 0
+    for a in sorted_cells(t.notes) {
+        let id = (k + 1) * 1024 + i + 1
+        out.push("<v:shape id=\"_x0000_s$id\" type=\"#_x0000_t202\" style=\"position:absolute;margin-left:59.25pt;margin-top:1.5pt;width:108pt;height:59.25pt;z-index:${i + 1};visibility:hidden\" fillcolor=\"#ffffe1\" o:insetmode=\"auto\">")
+        out.push("<v:fill color2=\"#ffffe1\"/><v:shadow on=\"t\" color=\"black\" obscured=\"t\"/><v:path o:connecttype=\"none\"/>")
+        out.push("<v:textbox style=\"mso-direction-alt:auto\"><div style=\"text-align:left\"></div></v:textbox>")
+        out.push("<x:ClientData ObjectType=\"Note\"><x:MoveWithCells/><x:SizeWithCells/><x:Anchor>${a.col + 1}, 15, ${a.row}, 10, ${a.col + 3}, 15, ${a.row + 4}, 4</x:Anchor><x:AutoFill>False</x:AutoFill><x:Row>${a.row}</x:Row><x:Column>${a.col}</x:Column></x:ClientData>")
+        out.push("</v:shape>")
+        i += 1
+    }
+    out.push("</xml>")
+    out
+}

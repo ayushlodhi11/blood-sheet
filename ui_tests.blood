@@ -26,8 +26,16 @@ test "S6-1 five tool tabs hold every earlier toolbar command" {
     let tabs = ribbon_tabs()
     assert tabs.len() == 5
     let ops: Vec<str> = []
+    // Every command is on a tab, directly or in one of the tab's menus.
     for t in tabs {
-        for b in ribbon_tools(t.0) { ops.push(b.2.clone()) }
+        for b in ribbon_tools(t.0) {
+            ops.push(b.2.clone())
+            if b.2.starts_with("menu:") {
+                s.menu = b.2[5..].clone()
+                for it in menu_list(s) { ops.push(it.1.clone()) }
+                s.menu = ""
+            }
+        }
     }
     let need: Vec<str> = ["bold", "italic", "underline", "strike", "menu:fill", "menu:color", "menu:border", "align:left", "align:center", "align:right", "wrap", "merge", "menu:format", "freeze", "undo", "redo", "sort_asc", "sort_desc", "filter_toggle", "find_bar", "replace_bar", "cut", "copy", "menu:paste", "menu:size", "format_cells", "menu:clear", "insert_rows", "insert_cols", "delete_rows", "delete_cols", "sheet_add", "autosum:SUM", "menu:fn", "show_formulas", "recalc", "freeze_top", "freeze_col", "unfreeze", "gridlines"]
     for n in need { assert ops.contains(n) }

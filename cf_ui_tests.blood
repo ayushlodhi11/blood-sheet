@@ -64,7 +64,7 @@ test "S8-3 S8-4 quick rules and the new-rule dialog: type a value, pick a format
     k8(mut s, .Tab)
     typed8(mut s, "301")
     k8(mut s, .Backspace)
-    assert s.cf_v1 == "20" && s.cf_v2 == "30"
+    assert s.fv1 == "20" && s.fv2 == "30"
     k8(mut s, .Enter)
     assert s.dlg.is_empty() && s.sheet.tabs[0].cf.len() == 1
     assert fill8(s, 1) == "FFFFC7CE" && fill8(s, 2) == "FFFFC7CE" && fill8(s, 3) == ""

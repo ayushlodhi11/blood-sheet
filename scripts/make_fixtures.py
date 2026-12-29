@@ -15,10 +15,10 @@ class Styles:
     def _idx(self, lst, x):
         if x not in lst: lst.append(x)
         return lst.index(x)
-    def get(self, bold=False, fill=None, border=False, fmt=None, wrap=False, align=None, color=None):
-        key = (bold, fill, border, fmt, wrap, align, color)
+    def get(self, bold=False, fill=None, border=False, fmt=None, wrap=False, align=None, color=None, underline=False):
+        key = (bold, fill, border, fmt, wrap, align, color, underline)
         if key in self.cache: return self.cache[key]
-        f = '<font>%s%s<sz val="11"/><name val="Calibri"/></font>' % ("<b/>" if bold else "", '<color rgb="%s"/>' % color if color else "")
+        f = '<font>%s%s%s<sz val="11"/><name val="Calibri"/></font>' % ("<b/>" if bold else "", "<u/>" if underline else "", '<color rgb="%s"/>' % color if color else "")
         fi = self._idx(self.fonts, f)
         fl = self._idx(self.fills, '<fill><patternFill patternType="solid"><fgColor rgb="%s"/></patternFill></fill>' % fill) if fill else 0
         b = self._idx(self.borders, '<border>' + ''.join('<%s style="thin"><color auto="1"/></%s>' % (s, s) for s in ("left", "right", "top", "bottom")) + '<diagonal/></border>') if border else 0
@@ -67,7 +67,9 @@ def write_xlsx(path, sheets, st, inline=False, names=(), theme=None):
     for i, sh in enumerate(sheets, 1):
         rows = {}
         for ref in sorted(sh.cells, key=key): rows.setdefault(key(ref)[0], []).append(ref)
-        x = ['<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">']
+        links = getattr(sh, "links", []); notes = getattr(sh, "notes", [])
+        rns = ' xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"' if (links or notes) else ''
+        x = ['<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"%s>' % rns]
         if sh.tab: x.append('<sheetPr><tabColor rgb="%s"/></sheetPr>' % sh.tab)
         x.append('<sheetViews><sheetView workbookViewId="0"%s>' % (' tabSelected="1"' if i == 1 else ''))
         if sh.freeze:
@@ -100,11 +102,48 @@ def write_xlsx(path, sheets, st, inline=False, names=(), theme=None):
         if sh.merges: x.append('<mergeCells count="%d">%s</mergeCells>' % (len(sh.merges), ''.join('<mergeCell ref="%s"/>' % m for m in sh.merges)))
         for n, (sq, rule) in enumerate(sh.cf, 1): x.append('<conditionalFormatting sqref="%s">%s</conditionalFormatting>' % (sq, rule.replace("PRI", str(n))))
         if sh.dv: x.append('<dataValidations count="%d">%s</dataValidations>' % (len(sh.dv), ''.join(sh.dv)))
+        srels = []
+        if links:
+            hl = []
+            for ref, target, location, display, tip in links:
+                a = '<hyperlink ref="%s"' % ref
+                if target:
+                    srels.append('<Relationship Id="rId%d" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="%s" TargetMode="External"/>' % (len(srels) + 1, escape(target)))
+                    a += ' r:id="rId%d"' % len(srels)
+                if location: a += ' location="%s"' % escape(location, {'"': "&quot;"})
+                if display: a += ' display="%s"' % escape(display, {'"': "&quot;"})
+                if tip: a += ' tooltip="%s"' % escape(tip, {'"': "&quot;"})
+                hl.append(a + '/>')
+            x.append('<hyperlinks>%s</hyperlinks>' % ''.join(hl))
+        if links or notes: x.append('<pageMargins left="0.7" right="0.7" top="0.75" bottom="0.75" header="0.3" footer="0.3"/>')
+        if notes:
+            srels.append('<Relationship Id="rId%d" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments" Target="../comments%d.xml"/>' % (len(srels) + 1, i))
+            srels.append('<Relationship Id="rId%d" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/vmlDrawing" Target="../drawings/vmlDrawing%d.vml"/>' % (len(srels) + 1, i))
+            x.append('<legacyDrawing r:id="rId%d"/>' % len(srels))
+            authors = []
+            for _, au, _ in notes:
+                if au not in authors: authors.append(au)
+            cl = []
+            for ref, au, body in notes:
+                text = body if body.startswith("<") else '<t xml:space="preserve">%s</t>' % escape(body)
+                cl.append('<comment ref="%s" authorId="%d" shapeId="0"><text>%s</text></comment>' % (ref, authors.index(au), text))
+            parts['xl/comments%d.xml' % i] = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?><comments xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><authors>%s</authors><commentList>%s</commentList></comments>'
+                                              % (''.join('<author>%s</author>' % escape(a) for a in authors), ''.join(cl)))
+            shapes = []
+            for n, (ref, _, _) in enumerate(notes, 1):
+                r, c = key(ref)
+                shapes.append('<v:shape id="_x0000_s%d" type="#_x0000_t202" style="position:absolute;margin-left:59.25pt;margin-top:1.5pt;width:108pt;height:59.25pt;z-index:%d;visibility:hidden" fillcolor="#ffffe1" o:insetmode="auto"><v:fill color2="#ffffe1"/><v:shadow on="t" color="black" obscured="t"/><v:path o:connecttype="none"/><v:textbox style="mso-direction-alt:auto"><div style="text-align:left"></div></v:textbox><x:ClientData ObjectType="Note"><x:MoveWithCells/><x:SizeWithCells/><x:Anchor>%d, 15, %d, 10, %d, 15, %d, 4</x:Anchor><x:AutoFill>False</x:AutoFill><x:Row>%d</x:Row><x:Column>%d</x:Column></x:ClientData></v:shape>'
+                              % (1024 * i + n, n, c, r - 1, c + 2, r + 3, r - 1, c - 1))
+            parts['xl/drawings/vmlDrawing%d.vml' % i] = ('<xml xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel"><o:shapelayout v:ext="edit"><o:idmap v:ext="edit" data="%d"/></o:shapelayout><v:shapetype id="_x0000_t202" coordsize="21600,21600" o:spt="202" path="m,l,21600r21600,l21600,xe"><v:stroke joinstyle="miter"/><v:path gradientshapeok="t" o:connecttype="rect"/></v:shapetype>%s</xml>' % (i, ''.join(shapes)))
         if getattr(sh, "ext", None): x.append(sh.ext)
         x.append('</worksheet>')
         parts['xl/worksheets/sheet%d.xml' % i] = ''.join(x)
+        if srels:
+            parts['xl/worksheets/_rels/sheet%d.xml.rels' % i] = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">%s</Relationships>' % ''.join(srels)
     ct = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>'
           + ''.join('<Override PartName="/xl/worksheets/sheet%d.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>' % i for i in range(1, len(sheets) + 1))
+          + ('<Default Extension="vml" ContentType="application/vnd.openxmlformats-officedocument.vmlDrawing"/>' if any(getattr(s, "notes", []) for s in sheets) else '')
+          + ''.join('<Override PartName="/xl/comments%d.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.comments+xml"/>' % i for i, s in enumerate(sheets, 1) if getattr(s, "notes", []))
           + ('<Override PartName="/xl/theme/theme1.xml" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/>' if theme else '')
           + '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/><Override PartName="/xl/sharedStrings.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml"/></Types>')
     wb = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>'
@@ -365,10 +404,34 @@ def fx_conditional(out):
     s.cols = [(1, 4, 11), (5, 17, 9), (18, 19, 11), (20, 22, 9)]
     write_xlsx(os.path.join(out, "conditional.xlsx"), [s], st)
 
+def fx_notes_links(out):
+    st = Styles(); h = st.get(bold=True); ln = st.get(color="FF0563C1", underline=True)
+    s = Sheet("Links")
+    s.put("A1", 's', "Kind", style=h); s.put("B1", 's', "Link", style=h)
+    rows = [("Web", "Example site"), ("Mail", "Write to us"), ("Place", "Go to Data")]
+    for i, (k, v) in enumerate(rows, 2): s.put("A%d" % i, 's', k); s.put("B%d" % i, 's', v, style=ln)
+    s.put("A5", 's', "Formula"); s.put("B5", 's', "Example page", f='HYPERLINK("https://example.org/page","Example page")', style=ln)
+    s.put("A6", 's', "Formula place"); s.put("B6", 's', "Data C3", f='HYPERLINK("#Data!C3","Data C3")', style=ln)
+    s.links = [("B2", "https://example.com/", None, None, "Opens the example site"), ("B3", "mailto:team@example.com", None, None, None), ("B4", None, "Data!A1", "Go to Data", None)]
+    s.notes = [("A1", "Reviewer", '<r><rPr><b/><sz val="9"/><rFont val="Tahoma"/></rPr><t>Reviewer:</t></r><r><rPr><sz val="9"/><rFont val="Tahoma"/></rPr><t xml:space="preserve">\nKinds of link</t></r>'),
+               ("B4", "Reviewer", "Jumps to the data sheet"), ("A6", "Editor", "Formula with a place")]
+    s.cols = [(1, 1, 14), (2, 2, 18)]
+    d = Sheet("Data")
+    for c, v in zip("ABCD", ("Name", "City", "Score", "Full")): d.put(c + "1", 's', v, style=h)
+    people = [("Ana", "Lisbon", 7), ("Ben", "Porto", 5), ("ana", "lisbon", 7), ("Cleo", "Faro", 9), ("Ben", "Porto", 5), ("Dan", "Porto", 5)]
+    for i, (n, c, sc) in enumerate(people, 2):
+        d.put("A%d" % i, 's', n); d.put("B%d" % i, 's', c); d.put("C%d" % i, 'n', sc); d.put("D%d" % i, 's', "%s,%s,%d" % (n, c, sc))
+    d.notes = [("C1", "Reviewer", "Scores out of 10")]
+    d.cols = [(1, 4, 12)]
+    write_xlsx(os.path.join(out, "notes_links.xlsx"), [s, d], st)
+    csv = 'Name;City;Note;Score\r\n"Ana Silva";Lisboa;"Likes ""fado""";7\r\nBruno;\u00c9vora;"Two\r\nlines";5\r\n"Chlo\u00e9";"Paris; France";;9\r\n'
+    with open(os.path.join(out, "people.csv"), "w", encoding="utf-8", newline="") as f:
+        f.write(csv)
+
 if __name__ == "__main__":
     out = sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "testdata", "public")
     os.makedirs(out, exist_ok=True)
     only = sys.argv[2:]   # optional fixture names, e.g. "styles"
-    for fn in (fx_arith, fx_functions, fx_formats, fx_layout, fx_types, fx_styles, fx_sheets, fx_conditional):
+    for fn in (fx_arith, fx_functions, fx_formats, fx_layout, fx_types, fx_styles, fx_sheets, fx_conditional, fx_notes_links):
         if not only or fn.__name__[3:] in only: fn(out)
     print("wrote", sorted(f for f in os.listdir(out) if f.endswith(".xlsx")))

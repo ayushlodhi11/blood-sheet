@@ -135,6 +135,14 @@ priv fn Sheet.move_lines(mut s: sheet.model.Sheet, rows: bool, at: u64, n: u64, 
         lists.push(ListRule { ranges: rs, source: adjust_bare(r.source, k, k, name, rows, at, n, del) })
     }
     t.lists = lists
+    if !t.notes.is_empty() {
+        t.notes = moved_cells(mut t.notes, rows, at, n, del)
+        t.notes_dirty = true
+    }
+    if !t.links.is_empty() {
+        t.links = moved_cells(mut t.links, rows, at, n, del)
+        t.links_dirty = true
+    }
     s.tabs[k] = t
     // Other sheets' rules may point here too.
     for j in 0..s.tabs.len() {
@@ -304,4 +312,19 @@ priv fn shift_defined_names(xml: str, k: u64, name: str, rows: bool, at: u64, n:
 priv fn pos_of(t: str, pat: str) -> Option<u64> {
     let i = t.find(pat) ?? return Option<u64>.None
     Option<u64>.Some(i)
+}
+
+/// Cell-keyed entries after inserting or deleting `n` rows or columns at `at`.
+priv fn moved_cells<T>(mut m: Map<sheet.model.Addr, T>, rows: bool, at: u64, n: u64, del: bool) -> Map<sheet.model.Addr, T> {
+    let out: Map<sheet.model.Addr, T> = Map.new()
+    let ks: Vec<sheet.model.Addr> = []
+    for k in m.keys_view() { ks.push(k) }
+    for k in ks {
+        let .Some(v) = m.remove(k) else { continue }
+        let i = if rows { k.row } else { k.col }
+        if sheet.formula.moved_index(i, at, n, del) is .Some(j) {
+            out.insert(if rows { Addr { row: j, col: k.col } } else { Addr { row: k.row, col: j } }, move v)
+        }
+    }
+    out
 }
