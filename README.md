@@ -1,82 +1,135 @@
+<div align="center">
+
 # Blood Sheet
 
-A small spreadsheet app for macOS, written in [Blood](https://blood-lang.org).
-It opens a native window (GPU-drawn through Blood's `ui` package), with a
-layout you will know from other spreadsheets and its own clean style.
+**A native spreadsheet app for macOS, written entirely in [Blood](https://blood-lang.org).**
 
-This is a fun project and an early stage. Stage 4 draws and edits formatting.
+![Platform: macOS](https://img.shields.io/badge/platform-macOS-000000?logo=apple&logoColor=white)
+![Language: Blood](https://img.shields.io/badge/language-Blood-c0392b)
+![License: MIT](https://img.shields.io/badge/license-MIT-blue)
+![Status: pre-alpha fun project](https://img.shields.io/badge/status-pre--alpha%20%C2%B7%20fun%20project-orange)
+![Tests: 56 passing](https://img.shields.io/badge/tests-56%20passing-brightgreen)
 
-![Blood Sheet, stage 4: number formats, fills, borders, a merged title and a frozen header](docs/stage4.png)
+<img src="docs/images/stage4-formatting-1400.png" alt="Blood Sheet showing number formats, fills, borders, a merged title and a frozen header" width="900">
 
-## Formatting (stage 4)
+</div>
 
-- Reads `styles.xml` into a style model: fonts (bold, italic, underline, strike, size, colour),
-  solid fills (RGB, theme colour with tint, indexed palette), borders per side (thin, medium,
-  thick, dashed, dotted, double and the dash-dot kinds), alignment (horizontal, vertical, wrap,
-  indent) and number formats.
-- Number formats follow the documented spreadsheet rules: built-in ids, `General`, `0`, `0.00`,
-  `#,##0`, `#,##0.00`, `%`, `0.00%`, currency (`$`, `₹`, `€` and `[$€-407]` style tags), dates
-  (`d/m/yyyy`, `dd-mmm-yy`, `yyyy-mm-dd`, 1900 system with its leap-year bug), times (`h:mm`,
-  `h:mm:ss AM/PM`, `[h]`), text `@`, sections with `[Red]` and parentheses, scientific, fractions.
-- The grid draws all of it: merged ranges as one cell, wrapped text that grows its row, frozen
-  rows and columns with a divider line, hidden rows and columns, autofilter arrows, tab colours.
-- Toolbar: B, I, U, S, fill colour, font colour, borders, left/centre/right, wrap, merge/unmerge,
-  a number-format menu and freeze panes. Cmd+B / Cmd+I / Cmd+U toggle on the selection. Drag a
-  column header's right edge to resize the column.
-- Saving keeps the original `styles.xml` byte for byte when nothing was formatted; edits only
-  append fonts, fills, borders and cell formats, and identical styles share one entry.
+## What it is
 
-## Files (stage 3)
+Blood Sheet is a small spreadsheet for macOS: a grid, a formula bar, formulas, and `.xlsx` files you can open, edit and save.
+It is one native binary that draws its own window on the GPU through Blood's `ui` package, with no web view.
+It is a **fun project built on a pre-alpha language**: expect rough edges, and do not trust it with data you cannot lose.
 
-- Cmd+O opens an `.xlsx` file, Cmd+S saves, Cmd+Shift+S saves as (macOS file dialogs);
-  `./sheet file.xlsx` opens one at start. The title shows the file name, with a dot while there are unsaved edits
-- Several sheets, with tabs at the bottom: click one to switch. Formulas reach other sheets (`=Data!A1`,
-  `='My data'!B2`) and defined names (`=TotalValue`)
-- Shared and inline strings, numbers (they round-trip exactly), booleans, errors, text that looks like a
-  number (kept as text, shown with a leading `'` in the formula bar)
-- Formulas keep their text; cells show the result saved in the file until something they depend on
-  changes (or F9 recalculates everything). Shared formulas expand to one formula per cell
-- Column widths, hidden columns, row heights and frozen rows/columns are drawn; merged ranges are kept
-- Saving keeps everything the app does not model (styles, colours, borders, conditional formats, data
-  validation, autofilters, charts, ...) by writing those parts back unchanged; only the cell data is
-  rewritten. Saved formulas carry their results, and the file asks other apps to recalculate on open
-- Fidelity scorecard: [docs/SCORECARD.md](docs/SCORECARD.md); 100% on every measured phase
+## Features
 
-![Blood Sheet, stage 2: formulas](docs/stage2.png)
+| Area | What works today |
+|---|---|
+| **Grid and editing** | Columns A to XFD, rows 1 to 1,048,576 (the `.xlsx` limits), only visible cells drawn. Name box, formula bar, range selection, in-cell edit (F2 / double-click), copy / cut / paste through the system clipboard as tab-separated text, scrolling, column resize by dragging the header edge |
+| **Formulas** | 63 functions, `$` references, ranges, cross-sheet references (`=Data!A1`), defined names, error values (`#DIV/0!`, `#REF!`, `#N/A`, ... and `#CIRC!`), recalculation through a dependency graph, relative references move on paste |
+| **Files (`.xlsx`)** | Open, Save, Save As (Cmd+O / Cmd+S / Cmd+Shift+S), several sheets with tabs, shared and inline strings, shared formulas, merged ranges, frozen panes, hidden rows and columns. Saving keeps every part the app does not model |
+| **Formatting** | Bold, italic, underline, strike, font size and colour, solid fills, borders per side, alignment, wrap, merge, number formats (`General`, currency, percent, dates, times, scientific, fractions, `[Red]` sections), freeze panes |
+| **Stage 5 (in progress)** | 🚧 sheet operations (add / rename / delete), undo and redo, find, sort and filter, conditional formatting, data validation, a double-clickable `.app` bundle, more functions |
 
-## Formulas (stage 2)
+<details>
+<summary>The 63 functions</summary>
 
-- A cell that starts with `=` is a formula: the cell shows the result, the formula bar shows the formula
-- Numbers, `"text"`, `TRUE`/`FALSE`; `+ - * / ^ &`, `= <> < > <= >=`, unary minus, `%`, parentheses
-- References `A1`, `$A$1`, `$A1`, `A$1`, and ranges `A1:B5`
-- About 60 functions: `SUM AVERAGE MIN MAX COUNT COUNTA COUNTBLANK PRODUCT ROUND ROUNDUP ROUNDDOWN
-  INT ABS MOD POWER SQRT PI IF IFS IFERROR AND OR NOT XOR SUMIF COUNTIF AVERAGEIF SUMIFS COUNTIFS
-  VLOOKUP HLOOKUP INDEX MATCH XLOOKUP LEN LEFT RIGHT MID UPPER LOWER TRIM CONCAT CONCATENATE
-  TEXTJOIN SUBSTITUTE FIND SEARCH VALUE TEXT TODAY NOW DATE YEAR MONTH DAY ISBLANK ISNUMBER
-  ISTEXT ISERROR ISERR ISNA NA`
-- Criteria (`">10"`, `"<>x"`, `"B*"`, `"?????"`) and wildcard lookups work as in other spreadsheets
-- Error values `#DIV/0!`, `#REF!`, `#NAME?`, `#VALUE!`, `#N/A`, `#NUM!`, and `#CIRC!` for circular references
-- Recalculation follows a dependency graph: only cells that depend on a change recompute
-- Copy a formula and paste it elsewhere: relative references move, `$` parts stay
-- Numbers show in "General" style: `0.3`, not `0.30000000000000004`; big and tiny numbers use `1.23457E+11`
-- Dates are serial numbers (`DATE(2024,1,1)` is 45292); `TEXT(x,"yyyy-mm-dd")`, `"#,##0.00"`, `"0%"` format them
+`SUM AVERAGE MIN MAX COUNT COUNTA COUNTBLANK PRODUCT ROUND ROUNDUP ROUNDDOWN INT ABS MOD POWER SQRT PI IF IFS IFERROR AND OR NOT XOR SUMIF COUNTIF AVERAGEIF SUMIFS COUNTIFS SUMPRODUCT VLOOKUP HLOOKUP INDEX MATCH XLOOKUP LEN LEFT RIGHT MID UPPER LOWER TRIM CONCAT CONCATENATE TEXTJOIN SUBSTITUTE FIND SEARCH VALUE TEXT TODAY NOW DATE YEAR MONTH DAY ISBLANK ISNUMBER ISTEXT ISERROR ISERR ISNA NA`
 
-## Grid (stage 1)
+Criteria (`">10"`, `"<>x"`, `"B*"`) and wildcard lookups work as in other spreadsheets. List taken from `known()` in [formula_eval.blood](formula_eval.blood).
 
-- Native macOS window, columns A to XFD, rows 1 to 1,048,576 (the .xlsx limits); only the visible cells are drawn
-- Click a cell to select it; Shift+click or Shift+arrows select a range
-- Name box (`B3`, or `B2:C4` for a range) and a formula bar with the raw cell text
-- Type to edit; Enter moves down, Tab moves right (Shift goes back), Escape cancels
-- Arrows, Page Up/Down, Home, Cmd+arrows jump to an edge
-- Delete clears the selection; Backspace clears the cell and starts editing; F2 or double-click edits in place
-- Cmd+C, Cmd+X, Cmd+V for one cell or a block, through the system clipboard as tab-separated text
-  (so a block pastes into other spreadsheet apps, and back)
-- Mouse wheel or trackpad scrolls
+</details>
 
-## Run it
+## Screenshots
 
-Blood is pre-alpha. This project is pinned to **blood 0.0.26** (see [BLOOD_VERSION](BLOOD_VERSION)).
-You need macOS 15 or newer on Apple silicon, plus the Xcode Command Line Tools.
+<table>
+  <tr>
+    <td width="50%"><img src="docs/images/stage1-grid-1400.png" alt="Stage 1: the grid"><br><sub><b>Stage 1.</b> Native grid, name box, formula bar.</sub></td>
+    <td width="50%"><img src="docs/images/stage2-formulas-1400.png" alt="Stage 2: formulas"><br><sub><b>Stage 2.</b> Formulas and live recalculation.</sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/images/stage3-xlsx-sheets-1400.png" alt="Stage 3: an opened .xlsx with two sheet tabs"><br><sub><b>Stage 3.</b> Open and save <code>.xlsx</code>, sheet tabs, custom widths.</sub></td>
+    <td width="50%"><img src="docs/images/stage4-formatting-1400.png" alt="Stage 4: formatting"><br><sub><b>Stage 4.</b> Number formats, fills, borders, merges, frozen header.</sub></td>
+  </tr>
+</table>
+
+Screenshot mode: `BLOOD_SHEET_SHOT=out.png ./sheet [file.xlsx]` types a short demo, saves the window as a PNG and quits. Full-size originals are next to the 1400 px versions in [docs/images](docs/images).
+
+## How it compares to Excel
+
+✅ works · 🟡 partly, or kept on save but not drawn · ❌ not there
+
+| Feature | Blood Sheet | Notes |
+|---|:---:|---|
+| Cell grid, formula bar, name box, clipboard | ✅ | Full `.xlsx` size limits |
+| Formulas and recalculation | ✅ | 63 functions, dependency graph. Excel has hundreds |
+| Array formulas, dynamic arrays | 🟡 | Array formulas kept as text, not evaluated |
+| Open and save `.xlsx` | ✅ | Unmodelled parts are written back unchanged |
+| Several sheets | ✅ | Tabs, cross-sheet references. Add / rename / delete is stage 5 |
+| Number formats | ✅ | Built-ins and custom codes, 1900 date system |
+| Fonts, fills, borders, alignment, merge | ✅ | Solid fills only; gradient fills, diagonal borders, rotated text, rich text runs are kept but not drawn |
+| Freeze panes, hidden rows and columns, autofilter arrows | ✅ | Filtering itself is stage 5 |
+| Undo / redo, find | 🚧 | Stage 5 |
+| Sort and filter | 🚧 | Stage 5 |
+| Conditional formatting | 🟡 | Kept on save, not drawn. Drawing is stage 5 |
+| Data validation | 🟡 | Kept on save. Stage 5 |
+| Charts, images | 🟡 | Kept on save, not shown |
+| Pivot tables | ❌ | Kept on save, not shown |
+| Macros (VBA) | ❌ | Not supported |
+| Comments, hyperlinks | ❌ | Ideas list |
+| Collaboration, cloud sync | ❌ | Out of scope |
+
+## Size and speed
+
+Measured on the stage-4 build (Apple silicon Mac, `blood 0.0.26`). Stage 5 is being built now, so these are a snapshot.
+
+| What | Number | Command |
+|---|---|---|
+| Binary `./sheet` | **2.6 MB** | `du -h sheet` |
+| `Blood Sheet.app` bundle | **2.6 MB** | `du -h "build/Blood Sheet.app"` |
+| Source, app modules (16 files) | **6,925 lines** | `wc -l $(ls *.blood \| grep -v _tests)` |
+| Source, tests (5 files) | **997 lines** | `wc -l *_tests.blood` |
+| Open a 100,000-cell sheet (headless) | **0.05 s** | `time ./sheet --headless open big.xlsx out.json` [^1] |
+| Save the same sheet (headless) | **0.08 s** | `time ./sheet --headless save big.xlsx out.xlsx` [^1] |
+| Memory use of the running app | *updated after stage 5* | not measured yet |
+| `.app` size after stage 5 | *updated after stage 5* | |
+
+Lines per module:
+
+| Module | Lines | Module | Lines |
+|---|---:|---|---:|
+| `formula_eval.blood` | 1,058 | `xlsx_write.blood` | 522 |
+| `number_format.blood` | 877 | `view.blood` | 486 |
+| `styles.blood` | 813 | `model.blood` | 428 |
+| `input.blood` | 680 | `xlsx_read.blood` | 387 |
+| `formula_parse.blood` | 527 | `main.blood` | 251 |
+| `formula_value.blood` | 247 | `xlsx_xml.blood` | 211 |
+| `headless.blood` | 213 | `xlsx_zip.blood` | 129 |
+| `formula_engine.blood` | 90 | `package.blood` | 6 |
+
+[^1]: Generated file: one sheet, 10 columns by 10,000 rows of numbers (100,000 cells, 536 KB zipped), made with a short Python `zipfile` script. Single run, wall-clock time of the headless mode, which uses the same open and save code as the app but draws nothing.
+
+## How Blood apps are made
+
+Blood is a pre-alpha, memory-safe language with no garbage collector. It ships a native UI library, [`ui`](https://github.com/anomalyco/blood/tree/dev/pkg/ui), that draws desktop windows **on the GPU**. It is not a web view (the browser version is a separate package, `ui.web`).
+
+So Blood Sheet is simply:
+
+1. Blood source files in this folder, one module per file.
+2. `blood build -o sheet` compiles them into **one native executable**.
+3. The `ui` package opens the window and draws every cell, toolbar button and menu itself. Only visible cells are drawn, which is why a million-row grid stays light.
+4. `scripts/make-app.sh` wraps that executable into `build/Blood Sheet.app`.
+
+The `ui` package contains native code, so the project manifest allows it ([package.blood](package.blood)).
+
+Learn more:
+- [blood-lang.org](https://blood-lang.org) and its machine-readable summary, [llms.txt](https://blood-lang.org/llms.txt)
+- [The Blood repository](https://github.com/anomalyco/blood)
+- [UI package docs](https://github.com/anomalyco/blood/tree/dev/pkg/ui)
+- [The language guide](https://github.com/anomalyco/blood/tree/dev/docs/guide)
+
+## Quick start
+
+Needs macOS 15 or newer on Apple silicon and the Xcode Command Line Tools. Blood is pinned to **0.0.26** (see [BLOOD_VERSION](BLOOD_VERSION)).
 
 ```sh
 # 1. Install Blood (read the script first; it installs to ~/.blood)
@@ -85,52 +138,72 @@ sh install.sh --version 0.0.26
 export PATH="$HOME/.blood/bin:$PATH"
 
 # 2. Test, build, run
-blood test
+blood test                  # 56 tests
 blood build -o sheet
-./sheet
+./sheet                     # or: ./sheet testdata/public/layout.xlsx
 
-# Or build a double-clickable app: build/Blood Sheet.app
+# 3. Optional: a double-clickable app at build/Blood Sheet.app
 ./scripts/make-app.sh
+
+# 4. Fidelity harness on the public fixtures (open, formulas, edit, save, reopen)
+BLOOD_SHEET_ENGINE="$PWD/sheet --headless" python3 -I scripts/real_xlsx_check.py testdata/public --phase all
+python3 scripts/style_check.py testdata/public --engine ./sheet --edits
 ```
 
-Screenshot mode: `BLOOD_SHEET_SHOT=out.png ./sheet` types a short demo, saves the
-window as a PNG, and quits. That is how [docs/stage2.png](docs/stage2.png) was made
-([docs/stage1.png](docs/stage1.png) is the stage-1 grid). With a file,
-`BLOOD_SHEET_SHOT=out.png ./sheet testdata/public/layout.xlsx` made [docs/stage3.png](docs/stage3.png).
+Headless mode for scripts: `./sheet --headless open|recalc|edit|save in.xlsx out [edits.json]`.
 
-Headless mode, for scripts and the test harness:
-`./sheet --headless open|recalc|edit|save in.xlsx out [edits.json]` writes cell values as JSON
-(or an `.xlsx` for `save`). The harness: `BLOOD_SHEET_ENGINE="$PWD/sheet --headless" python3 -I scripts/real_xlsx_check.py testdata/public`.
+## Test scorecard
 
-## Code
+`blood test`: **56 of 56 pass**. The harness reads each `.xlsx`, recalculates, edits, saves and reopens it, and compares with the original (definitions in [docs/SPEC.md](docs/SPEC.md)).
 
-| File | What it holds |
+| Check | Result |
 |---|---|
-| `model.blood` | the workbook: sheets (tabs) and their layout, cell names, copy/paste text |
+| Public fixtures (7 files): open, formulas, edit, save, reopen | 100% on every file; nothing lost; every saved package passes the structure check |
+| Public fixtures: cell styles re-read by openpyxl | 243 of 243 equal |
+| Real-world files (5, kept private; aggregates only): cells matching stored values | 1,558 of 1,558 (100%) |
+| Real-world files: styles re-read by openpyxl | 1,558 of 1,558 equal |
+| Real-world files: lost features / lost zip parts | 0 / 0 |
+
+Not proven: that Excel or Numbers open saved files without a repair prompt (neither was run), and toolbar clicks by hand. Details, per-file table and the allowed loss (`calcChain.xml`) are in [docs/SCORECARD.md](docs/SCORECARD.md).
+
+## Project layout
+
+| Path | What it holds |
+|---|---|
+| `model.blood` | the workbook: sheets and their layout, cell names, copy / paste text |
 | `formula_parse.blood` | formula lexer and parser, references, shifting references on paste |
 | `formula_value.blood` | values and error values, conversions, comparison, "General" number display |
-| `number_format.blood` | number-format codes: sections, colours, digits, dates and times |
-| `formula_eval.blood` | evaluation, the dependency graph and recalculation, circular checks, the functions |
+| `formula_eval.blood` | evaluation, dependency graph, recalculation, circular checks, the functions |
 | `formula_engine.blood` | the engine the sheet talks to: set raw text, read shown values |
-| `xlsx_zip.blood` | reading and writing zip archives (inflate/deflate from Blood's standard library) |
-| `xlsx_xml.blood` | a small XML reader with byte offsets, and escaping |
-| `styles.blood` | the style model: parse `styles.xml` and the theme, resolve colours, apply edits, write back |
-| `xlsx_read.blood` | opening `.xlsx`: workbook, sheets, strings, cells, formulas, layout, defined names |
-| `xlsx_write.blood` | saving `.xlsx`: new `sheetData` spliced into the original parts, or a fresh package |
-| `headless.blood` | the `--headless` command line used by the test harness (and `style` for toolbar edits) |
+| `number_format.blood` | number-format codes: sections, colours, digits, dates and times |
+| `styles.blood` | the style model: parse `styles.xml` and the theme, apply edits, write back |
+| `xlsx_zip.blood`, `xlsx_xml.blood` | zip archives and a small XML reader / escaper |
+| `xlsx_read.blood`, `xlsx_write.blood` | opening and saving `.xlsx` |
 | `input.blood` | app state and the pure update function: selection, editing, keys, scrolling |
-| `view.blood` | drawing: toolbar and menus, name box, formula bar, headers, styled cells, merges, borders |
-| `main.blood` | the window and event loop, plus the system clipboard |
-| `*_tests.blood` | tests for the model, the input logic and the formula engine (`blood test`) |
+| `view.blood` | drawing: toolbar, menus, name box, formula bar, headers, styled cells, borders |
+| `main.blood` | the window, event loop and system clipboard |
+| `headless.blood` | the `--headless` command line used by the test harness |
+| `*_tests.blood` | unit tests, run by `blood test` |
+| `scripts/` | `make-app.sh`, fixture generator, fidelity harness, style check |
+| `testdata/public/` | synthetic fixtures and their expected values |
+| `docs/` | [SPEC](docs/SPEC.md), [SCORECARD](docs/SCORECARD.md), [images](docs/images) |
 
 ## Roadmap
 
-1. Grid and editing (done)
-2. Formulas: references, about 60 functions, recalculation (done)
-3. Open and save `.xlsx` (done)
-4. Formatting: number formats, fonts, fills, borders (this stage)
-5. More functions, undo, find, polish
+| Stage | Scope | |
+|---|---|:---:|
+| 1 | Grid and editing | ✅ |
+| 2 | Formulas: references, functions, recalculation | ✅ |
+| 3 | Open and save `.xlsx` | ✅ |
+| 4 | Formatting: number formats, fonts, fills, borders | ✅ |
+| 5 | Sheet operations, undo, find, sort and filter, conditional formatting, validation, `.app` bundle, more functions | 🚧 |
+
+Ideas after that: charts, pivots, full conditional formatting, comments, hyperlinks.
 
 ## License
 
-MIT
+[MIT](LICENSE)
+
+## Acknowledgements
+
+Built with [Blood](https://blood-lang.org) by anomaly. Thanks to the Blood team for a language that can draw a spreadsheet in a few thousand lines.
