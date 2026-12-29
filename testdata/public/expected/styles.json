@@ -1,0 +1,137 @@
+{
+ "sheets": [
+  {
+   "index": 0,
+   "formulas": [
+    {
+     "sheet": 0,
+     "ref": "B8",
+     "formula": "SUM(B3:B7)",
+     "ftype": null,
+     "shared_child": false,
+     "cached": 1060.0,
+     "cached_type": "n"
+    }
+   ],
+   "values": {
+    "A1": "Fruit price list",
+    "A2": "Fruit",
+    "B2": "Price INR",
+    "C2": "Price EUR",
+    "D2": "Picked",
+    "E2": "Ships",
+    "F2": "Time",
+    "G2": "Clock",
+    "H2": "Code",
+    "I2": "Growth",
+    "J2": "Change",
+    "A3": "Apple",
+    "B3": 40.0,
+    "C3": 0.46,
+    "D3": 45292.0,
+    "E3": 45300.0,
+    "F3": 0.25,
+    "G3": 0.5,
+    "H3": "001",
+    "I3": 12345.0,
+    "J3": -2469.134,
+    "A4": "Banana",
+    "B4": 20.0,
+    "C4": 0.23,
+    "D4": 45309.0,
+    "E4": 45323.0,
+    "F4": 0.3125,
+    "G4": 0.6,
+    "H4": "002",
+    "I4": 123450.0,
+    "J4": -1234.567,
+    "A5": "Cherry",
+    "B5": 320.0,
+    "C5": 3.68,
+    "D5": 45326.0,
+    "E5": 45346.0,
+    "F5": 0.375,
+    "G5": 0.7,
+    "H5": "003",
+    "I5": 1234500.0,
+    "J5": 0.0,
+    "A6": "Date",
+    "B6": 200.0,
+    "C6": 2.3000000000000003,
+    "D6": 45343.0,
+    "E6": 45369.0,
+    "F6": 0.4375,
+    "G6": 0.8,
+    "H6": "004",
+    "I6": 12345000.0,
+    "J6": 1234.567,
+    "A7": "Elderberry",
+    "B7": 480.0,
+    "C7": 5.5200000000000005,
+    "D7": 45360.0,
+    "E7": 45392.0,
+    "F7": 0.5,
+    "G7": 0.9,
+    "H7": "005",
+    "I7": 123450000.0,
+    "J7": 2469.134,
+    "A8": "Total",
+    "A9": "Hidden row",
+    "A10": "Italic note",
+    "B10": "Underlined",
+    "C10": "Struck out",
+    "A11": "Wrapped text grows its row to fit every line",
+    "A12": "Indented",
+    "B12": "Right",
+    "C12": "Centre"
+   }
+  }
+ ],
+ "edit_pairs": [
+  {
+   "sheet": 0,
+   "input": "B3",
+   "old": 40.0,
+   "new": 41.0,
+   "dependents": [
+    {
+     "cell": "B8",
+     "formula": "SUM(B3:B7)",
+     "before": 1060.0,
+     "expected_after": 1061.0,
+     "needs_engine": false
+    }
+   ]
+  },
+  {
+   "sheet": 0,
+   "input": "B4",
+   "old": 20.0,
+   "new": 21.0,
+   "dependents": [
+    {
+     "cell": "B8",
+     "formula": "SUM(B3:B7)",
+     "before": 1060.0,
+     "expected_after": 1061.0,
+     "needs_engine": false
+    }
+   ]
+  },
+  {
+   "sheet": 0,
+   "input": "B5",
+   "old": 320.0,
+   "new": 321.0,
+   "dependents": [
+    {
+     "cell": "B8",
+     "formula": "SUM(B3:B7)",
+     "before": 1060.0,
+     "expected_after": 1061.0,
+     "needs_engine": false
+    }
+   ]
+  }
+ ]
+}

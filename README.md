@@ -4,9 +4,27 @@ A small spreadsheet app for macOS, written in [Blood](https://blood-lang.org).
 It opens a native window (GPU-drawn through Blood's `ui` package), with a
 layout you will know from other spreadsheets and its own clean style.
 
-This is a fun project and an early stage. Stage 3 opens and saves `.xlsx` files.
+This is a fun project and an early stage. Stage 4 draws and edits formatting.
 
-![Blood Sheet, stage 3: an .xlsx file with two sheets](docs/stage3.png)
+![Blood Sheet, stage 4: number formats, fills, borders, a merged title and a frozen header](docs/stage4.png)
+
+## Formatting (stage 4)
+
+- Reads `styles.xml` into a style model: fonts (bold, italic, underline, strike, size, colour),
+  solid fills (RGB, theme colour with tint, indexed palette), borders per side (thin, medium,
+  thick, dashed, dotted, double and the dash-dot kinds), alignment (horizontal, vertical, wrap,
+  indent) and number formats.
+- Number formats follow the documented spreadsheet rules: built-in ids, `General`, `0`, `0.00`,
+  `#,##0`, `#,##0.00`, `%`, `0.00%`, currency (`$`, `₹`, `€` and `[$€-407]` style tags), dates
+  (`d/m/yyyy`, `dd-mmm-yy`, `yyyy-mm-dd`, 1900 system with its leap-year bug), times (`h:mm`,
+  `h:mm:ss AM/PM`, `[h]`), text `@`, sections with `[Red]` and parentheses, scientific, fractions.
+- The grid draws all of it: merged ranges as one cell, wrapped text that grows its row, frozen
+  rows and columns with a divider line, hidden rows and columns, autofilter arrows, tab colours.
+- Toolbar: B, I, U, S, fill colour, font colour, borders, left/centre/right, wrap, merge/unmerge,
+  a number-format menu and freeze panes. Cmd+B / Cmd+I / Cmd+U toggle on the selection. Drag a
+  column header's right edge to resize the column.
+- Saving keeps the original `styles.xml` byte for byte when nothing was formatted; edits only
+  append fonts, fills, borders and cell formats, and identical styles share one entry.
 
 ## Files (stage 3)
 
@@ -91,15 +109,17 @@ Headless mode, for scripts and the test harness:
 | `model.blood` | the workbook: sheets (tabs) and their layout, cell names, copy/paste text |
 | `formula_parse.blood` | formula lexer and parser, references, shifting references on paste |
 | `formula_value.blood` | values and error values, conversions, comparison, "General" number display |
+| `number_format.blood` | number-format codes: sections, colours, digits, dates and times |
 | `formula_eval.blood` | evaluation, the dependency graph and recalculation, circular checks, the functions |
 | `formula_engine.blood` | the engine the sheet talks to: set raw text, read shown values |
 | `xlsx_zip.blood` | reading and writing zip archives (inflate/deflate from Blood's standard library) |
 | `xlsx_xml.blood` | a small XML reader with byte offsets, and escaping |
+| `styles.blood` | the style model: parse `styles.xml` and the theme, resolve colours, apply edits, write back |
 | `xlsx_read.blood` | opening `.xlsx`: workbook, sheets, strings, cells, formulas, layout, defined names |
 | `xlsx_write.blood` | saving `.xlsx`: new `sheetData` spliced into the original parts, or a fresh package |
-| `headless.blood` | the `--headless` command line used by the test harness |
+| `headless.blood` | the `--headless` command line used by the test harness (and `style` for toolbar edits) |
 | `input.blood` | app state and the pure update function: selection, editing, keys, scrolling |
-| `view.blood` | drawing: name box, formula bar, headers, the visible part of the grid |
+| `view.blood` | drawing: toolbar and menus, name box, formula bar, headers, styled cells, merges, borders |
 | `main.blood` | the window and event loop, plus the system clipboard |
 | `*_tests.blood` | tests for the model, the input logic and the formula engine (`blood test`) |
 
@@ -107,8 +127,8 @@ Headless mode, for scripts and the test harness:
 
 1. Grid and editing (done)
 2. Formulas: references, about 60 functions, recalculation (done)
-3. Open and save `.xlsx` (this stage)
-4. Formatting: number formats, fonts, fills, borders
+3. Open and save `.xlsx` (done)
+4. Formatting: number formats, fonts, fills, borders (this stage)
 5. More functions, undo, find, polish
 
 ## License

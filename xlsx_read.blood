@@ -37,6 +37,8 @@ pub struct Doc {
     pub extra: Map<sheet.model.Addr, sheet.xlsx.CellExtra> = Map.new()
     pub workbook_path: str = "xl/workbook.xml"
     pub sst_path: str = ""
+    /// Path of the styles part, or "" when the file has none.
+    pub styles_path: str = ""
     /// Things the file has that the app keeps but does not show or edit.
     pub notice: str = ""
 }
@@ -145,7 +147,13 @@ pub fn open_bytes(mut s: sheet.model.Sheet, data: Vec<u8>) fails { sheet.xlsx.Zi
     let wb_rels = rels_of(parts, doc.workbook_path)
     for rel in wb_rels {
         if rel.1.ends_with("/sharedStrings") { doc.sst_path = rel.2.clone() }
+        if rel.1.ends_with("/styles") { doc.styles_path = rel.2.clone() }
     }
+    let theme_xml = ""
+    for rel in wb_rels {
+        if rel.1.ends_with("/theme") { theme_xml = part_text(parts, rel.2) }
+    }
+    let styles = if doc.styles_path.is_empty() { Styles.new() } else { parse_styles(part_text(parts, doc.styles_path), theme_xml) }
     // Sheets and defined names.
     let tabs: Vec<sheet.model.Tab> = []
     let sheet_paths: Vec<str> = []
@@ -185,6 +193,7 @@ pub fn open_bytes(mut s: sheet.model.Sheet, data: Vec<u8>) fails { sheet.xlsx.Zi
         }
     }
     s.engine.clear()
+    s.styles = move styles
     s.tabs = tabs
     s.active = 0
     s.engine.ctx.names = names
@@ -197,6 +206,13 @@ pub fn open_bytes(mut s: sheet.model.Sheet, data: Vec<u8>) fails { sheet.xlsx.Zi
         doc.sheets.push(move part)
     }
     s.engine.finish_load()
+    s.doc.extra = std.mem.replace(mut doc.extra, Map.new())
+    for k in 0..s.tabs.len() {
+        s.active = k
+        s.fit_rows(.None)
+    }
+    s.active = 0
+    doc.extra = std.mem.replace(mut s.doc.extra, Map.new())
     // Parts the app keeps but cannot show.
     let charts: u64 = 0
     let images: u64 = 0
@@ -232,7 +248,11 @@ priv fn read_sheet(mut s: sheet.model.Sheet, mut doc: sheet.xlsx.Doc, k: u64, xm
         let e = r.next()
         if e.kind == XKind.End { break }
         let open = e.kind == XKind.Open || e.kind == XKind.Empty
-        if open && e.name == "pane" {
+        if open && e.name == "tabColor" {
+            tab.tab_color = attr(e.attrs, "rgb") ?? ""
+        } else if open && e.name == "autoFilter" {
+            tab.filter = range_pos(attr(e.attrs, "ref") ?? "")
+        } else if open && e.name == "pane" {
             let state = attr(e.attrs, "state") ?? ""
             if state.starts_with("frozen") {
                 tab.freeze_rows = std.f64.trunc(sheet.formula.parse_number(attr(e.attrs, "ySplit") ?? "0") ?? 0.0).to_u64()
@@ -243,11 +263,13 @@ priv fn read_sheet(mut s: sheet.model.Sheet, mut doc: sheet.xlsx.Doc, k: u64, xm
             let hi = std.f64.trunc(sheet.formula.parse_number(attr(e.attrs, "max") ?? "1") ?? 1.0).to_u64()
             let w = sheet.formula.parse_number(attr(e.attrs, "width") ?? "")
             let hide = (attr(e.attrs, "hidden") ?? "") == "1"
+            let cst = std.f64.trunc(sheet.formula.parse_number(attr(e.attrs, "style") ?? "0") ?? 0.0).to_u64()
             if lo >= 1 {
                 let top = std.num.min<u64>(hi, lo + 255)
                 for c in lo..top + 1 {
                     if w is .Some(x) { tab.widths.insert(c - 1, x) }
                     if hide { tab.hidden.insert(c - 1, true) }
+                    if cst > 0 { tab.col_styles.insert(c - 1, cst) }
                 }
             }
         } else if open && e.name == "row" {
@@ -255,6 +277,11 @@ priv fn read_sheet(mut s: sheet.model.Sheet, mut doc: sheet.xlsx.Doc, k: u64, xm
             row_ix = if rn is .Some(x) { std.f64.trunc(x).to_u64() - 1 } else { row_ix + (if part.rows.len() == 0 { 0 } else { 1 }) }
             next_col = 0
             part.rows.insert(row_ix, e.attrs.clone())
+            if (attr(e.attrs, "hidden") ?? "") == "1" { tab.hidden_rows.insert(row_ix, true) }
+            if (attr(e.attrs, "customFormat") ?? "") == "1" {
+                let rs = std.f64.trunc(sheet.formula.parse_number(attr(e.attrs, "s") ?? "0") ?? 0.0).to_u64()
+                if rs > 0 { tab.row_styles.insert(row_ix, rs) }
+            }
             if (attr(e.attrs, "customHeight") ?? "") == "1" {
                 if sheet.formula.parse_number(attr(e.attrs, "ht") ?? "") is .Some(h) { tab.heights.insert(row_ix, h) }
             }

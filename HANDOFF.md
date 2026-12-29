@@ -1,6 +1,36 @@
-# Handoff: stage 3 (open and save .xlsx)
+# Handoff: stage 4 (formatting)
 
-## Status
+## Status (stage 4)
+
+Done: `styles.blood` parses `styles.xml` and `theme1.xml` (fonts, fills incl. theme + tint and the
+indexed palette, borders per side, alignment, number formats) into `Look`s the view draws.
+`number_format.blood` renders format codes (sections, conditions, colours, digits, grouping,
+scaling, percent, scientific, fractions, currency tags, dates/times with the 1900 leap-year bug).
+The view draws per-cell fill, font colour, bold, italic (Helvetica Neue italic faces registered at
+start; the system faces have none), underline and strike (1pt rules), size, alignment and indent,
+wrapping; merged ranges as one box; borders on canvas layers of at most 240 strokes each; frozen
+panes with a divider; hidden rows/columns skipped; autofilter arrows; tab colours. Toolbar: B I U S,
+fill, font colour, borders menu, left/centre/right, wrap, merge/unmerge, number-format menu,
+freeze. Cmd+B/I/U. Column resize by dragging the header edge. Merged selection snaps to the range.
+
+Saving: an unformatted file copies `styles.xml` byte for byte. Edits append fonts, fills, borders,
+numFmts and xfs (deduplicated by their XML) and update the counts, so existing style ids keep
+their meaning. `<cols>`, `<mergeCells>` and `<sheetView>/<pane>` are rewritten only when they
+changed (`cols_dirty`, `merges_dirty`, `panes_dirty`); otherwise the sheet XML outside
+`sheetData` stays byte for byte.
+
+Checked: `blood test` 56 pass, `blood lint` 0 findings, `blood build`, `./scripts/make-app.sh`.
+Harness all phases on public (7 files) and private (5): format match 100% wherever comparable,
+nothing lost. openpyxl style check: public 243/243, private 1,558/1,558, edits 7/7 and 5/5.
+`docs/stage4.png`: the public fixture `styles.xlsx`.
+
+Limits (stage 4): only solid fills (patterns other than solid draw as their fg colour or none);
+gradient fills, diagonal borders, rotated text, shrink-to-fit, rich text runs and conditional
+formats are kept on save but not drawn. Each toolbar command adds one cell format, so a chain of
+commands leaves unused intermediate entries in the table (identical results are shared).
+Row heights cannot be dragged yet; freeze uses the active cell.
+
+## Status (stage 3)
 
 Done: Cmd+O / Cmd+S / Cmd+Shift+S with macOS file dialogs (through `osascript`), a window title
 with the file name and a dot while edited, `./sheet file.xlsx` to open at start. Reading: workbook,
@@ -130,15 +160,15 @@ no undo, no save or load.
 ```sh
 export PATH="$HOME/.blood/bin:$PATH"   # blood 0.0.26, see BLOOD_VERSION
 cd blood-sheet
-blood test                                        # 43 tests
+blood test                                        # 56 tests
 blood build -o sheet && ./sheet                   # the app (Cmd+O to open an .xlsx)
 ./sheet testdata/public/layout.xlsx               # open a file at start
 ./scripts/make-app.sh                             # build/Blood Sheet.app
 BLOOD_SHEET_ENGINE="$PWD/sheet --headless" python3 -I scripts/real_xlsx_check.py testdata/public
-BLOOD_SHEET_SHOT="$PWD/docs/stage3.png" ./sheet testdata/public/layout.xlsx   # redo the screenshot
+python3 scripts/style_check.py testdata/public --engine ./sheet --edits   # openpyxl style check
+BLOOD_SHEET_SHOT="$PWD/docs/stage4.png" "build/Blood Sheet.app/Contents/MacOS/blood-sheet" "$PWD/testdata/public/styles.xlsx"   # redo the screenshot
 ```
 
-## Next (stage 4: formatting)
+## Next (stage 5: polish)
 
-Draw what `styles.xml` says (number formats via `format_text`, bold, fills, borders, wrap,
-alignment), draw merged ranges, and add the stage-4 tests in `docs/SPEC.md`.
+Undo/redo, find, more functions, row-height drag, insert/delete rows and sheets.

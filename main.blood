@@ -146,6 +146,7 @@ priv fn commit_edit(mut s: sheet.input.State) {
 priv fn file_demo(mut s: sheet.input.State) {
     s.cur = sheet.model.Addr { row: 2, col: 3 }
     s.ext = s.cur
+    sheet.input.reveal(mut s, s.cur)
 }
 
 /// Demo mode: types a few rows through the same messages real keys send.
@@ -238,6 +239,11 @@ priv fn run(shot: str, now: f64, file: str) -> u8 needs { ui.WindowHost, std.sys
         host = r.window_handle(ui.app.MAIN)
         if !started && host != 0 {
             started = true
+            // Italic faces for cells (the system faces have no italic).
+            let it = std.bytes.of_str("HelveticaNeue-Italic")
+            let _ = ui.WindowHost.font(host, sheet.view.FACE_ITALIC.to_u64(), it.view_of(), 0)
+            let bi = std.bytes.of_str("HelveticaNeue-BoldItalic")
+            let _ = ui.WindowHost.font(host, sheet.view.FACE_BOLD_ITALIC.to_u64(), bi.view_of(), 3)
             let _ = r.send(mut s, ui.app.MAIN, sheet.input.Msg.Init) { mut st, move msg, mut cmds => step(mut st, move msg, mut cmds, host) }
         }
     }

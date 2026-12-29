@@ -26,7 +26,42 @@ pub struct Tab {
     pub freeze_rows: u64 = 0
     pub freeze_cols: u64 = 0
     pub merges: Vec<sheet.model.Range> = []
+    /// Hidden rows.
+    pub hidden_rows: Map<u64, bool> = Map.new()
+    /// Style ids that rows and columns give their blank cells.
+    pub row_styles: Map<u64, u64> = Map.new()
+    pub col_styles: Map<u64, u64> = Map.new()
+    /// Row heights (UI points) that wrapped text or large fonts need; custom heights win.
+    pub auto_heights: Map<u64, f32> = Map.new()
+    /// The autofilter range, if any (arrows only; filtering is stage 5).
+    pub filter: Option<sheet.model.Range> = Option.None
+    /// Tab colour (ARGB), or "".
+    pub tab_color: str = ""
+    /// Layout changed in the app: these parts of the sheet are rewritten on save.
+    pub cols_dirty: bool = false
+    pub merges_dirty: bool = false
+    pub panes_dirty: bool = false
 }
+
+/// UI points of a column `chars` characters wide (the .xlsx width unit is
+/// about 7 pixels a character plus 5 pixels of padding; the grid draws 1.5 points a pixel).
+pub fn width_pt(chars: f64) -> f32 {
+    let pt = (chars.to_f32() * 7.0 + 5.0) * 1.5
+    if pt < 8.0 { 8.0 } else { pt }
+}
+
+/// Inverse of `width_pt`, rounded to 2 decimals.
+pub fn width_chars(pt: f32) -> f64 {
+    let c = ((pt / 1.5 - 5.0) / 7.0).to_f64()
+    std.f64.round(std.f64.max(c, 0.0) * 100.0) / 100.0
+}
+
+/// Default column width in characters and row height in UI points.
+pub const DEFAULT_WIDTH: f64 = 8.43
+pub const ROW_PT: f32 = 24.0
+
+/// UI font size for a font size in the file (11 pt draws at 13 pt).
+pub fn ui_size(sz: f64) -> f32 { (sz * 13.0 / 11.0).to_f32() }
 
 /// A workbook: sheets (tabs), one of them active. Every cell's raw text and
 /// computed value live in one formula engine, sheet k at rows k * STRIDE.
@@ -39,6 +74,8 @@ pub struct Sheet {
     pub doc: sheet.xlsx.Doc = sheet.xlsx.Doc {}
     /// Edited since the last open or save.
     pub dirty: bool = false
+    /// Cell styles (fonts, fills, borders, alignment, number formats).
+    pub styles: sheet.xlsx.Styles = sheet.xlsx.Styles.new()
 }
 
 pub fn Sheet.new() -> sheet.model.Sheet {
@@ -70,9 +107,200 @@ pub fn Sheet.set(mut s: sheet.model.Sheet, row: u64, col: u64, text: str) {
     s.engine.set(b + row, col, text)
 }
 
-/// The text a cell shows: the formula result for "=..." cells.
+/// The text a cell shows: the result for "=..." cells, in the cell's number format.
 pub fn Sheet.shown(s: sheet.model.Sheet, row: u64, col: u64) -> str {
-    sheet.formula.display(s.engine.peek(s.base() + row, col))
+    s.shown_fmt(row, col).text
+}
+
+/// The shown text and any colour its number format asks for.
+pub fn Sheet.shown_fmt(s: sheet.model.Sheet, row: u64, col: u64) -> sheet.formula.Shown {
+    let v = s.engine.peek(s.base() + row, col)
+    if v is .Empty { return sheet.formula.Shown { text: "" } }
+    let id = s.xf(row, col)
+    if id == 0 { return sheet.formula.Shown { text: sheet.formula.display(v) } }
+    sheet.formula.format_value(v, s.styles.fmt_code(s.styles.xfs[std.num.min<u64>(id, s.styles.xfs.len() - 1)].num))
+}
+
+/// The style id of a cell on the active sheet: its own, else its row's, else its column's.
+pub fn Sheet.xf(s: sheet.model.Sheet, row: u64, col: u64) -> u64 {
+    if s.doc.extra.get_view(Addr { row: s.base() + row, col }) is .Some(x) {
+        if !x.style.is_empty() { return std.f64.trunc(sheet.formula.parse_number(x.style) ?? 0.0).to_u64() }
+    }
+    let t = s.tabs[s.active]
+    if t.row_styles.lookup(row) is .Some(r) { return r }
+    if t.col_styles.lookup(col) is .Some(c) { return c }
+    0
+}
+
+/// Gives a cell on the active sheet style `id`.
+pub fn Sheet.set_xf(mut s: sheet.model.Sheet, row: u64, col: u64, id: u64) {
+    let a = Addr { row: s.base() + row, col }
+    let x = s.doc.extra.remove(a) ?? sheet.xlsx.CellExtra {}
+    let old = x.style.clone()
+    x.style = if id == 0 && !s.tabs[s.active].row_styles.contains(row) && !s.tabs[s.active].col_styles.contains(col) { "" } else { "$id" }
+    if x.style != old { s.dirty = true }
+    if !x.style.is_empty() || !x.t.is_empty() || !x.f_xml.is_empty() { s.doc.extra.insert(a, move x) }
+}
+
+/// How a cell on the active sheet draws.
+pub fn Sheet.look(s: sheet.model.Sheet, row: u64, col: u64) -> sheet.xlsx.Look {
+    s.styles.look(s.xf(row, col))
+}
+
+/// Applies a formatting change to every cell of a range on the active sheet.
+pub fn Sheet.format_range(mut s: sheet.model.Sheet, r: sheet.model.Range, e: sheet.xlsx.Edit) {
+    // Each distinct old style maps to one new style, so a range shares entries.
+    let seen: Map<u64, u64> = Map.new()
+    for row in r.top..r.bottom + 1 {
+        for col in r.left..r.right + 1 {
+            let old = s.xf(row, col)
+            let new_id = match seen.lookup(old) {
+                .Some(n) => n
+                .None => {
+                    let n = s.styles.apply(old, e)
+                    seen.insert(old, n)
+                    n
+                }
+            }
+            s.set_xf(row, col, new_id)
+        }
+    }
+    s.fit_rows(.Some(r))
+}
+
+/// Borders on a range: "all" lines, the "outline" only, or "none".
+pub fn Sheet.border_range(mut s: sheet.model.Sheet, r: sheet.model.Range, kind: str, style: str) {
+    for row in r.top..r.bottom + 1 {
+        for col in r.left..r.right + 1 {
+            let e: sheet.xlsx.Edit = if kind == "none" {
+                .Sides { left: .Some(""), right: .Some(""), top: .Some(""), bottom: .Some("") }
+            } else if kind == "outline" {
+                .Sides {
+                    left: if col == r.left { .Some(style.clone()) } else { .None }
+                    right: if col == r.right { .Some(style.clone()) } else { .None }
+                    top: if row == r.top { .Some(style.clone()) } else { .None }
+                    bottom: if row == r.bottom { .Some(style.clone()) } else { .None }
+                }
+            } else if kind == "bottom" {
+                .Sides { left: .None, right: .None, top: .None, bottom: if row == r.bottom { .Some(style.clone()) } else { .None } }
+            } else {
+                .Sides { left: .Some(style.clone()), right: .Some(style.clone()), top: .Some(style.clone()), bottom: .Some(style.clone()) }
+            }
+            let n = s.styles.apply(s.xf(row, col), e)
+            s.set_xf(row, col, n)
+        }
+    }
+}
+
+/// The merged range covering a cell on the active sheet, if any.
+pub fn Sheet.merge_at(s: sheet.model.Sheet, row: u64, col: u64) -> Option<sheet.model.Range> {
+    for m in s.tabs[s.active].merges {
+        if m.contains(row, col) { return .Some(m) }
+    }
+    .None
+}
+
+/// Merges a range (dropping merges it overlaps); the top-left cell keeps its value.
+pub fn Sheet.merge(mut s: sheet.model.Sheet, r: sheet.model.Range) {
+    if r.top == r.bottom && r.left == r.right { return }
+    s.unmerge(r)
+    // Like the spreadsheet app, the other cells' values go.
+    for row in r.top..r.bottom + 1 {
+        for col in r.left..r.right + 1 {
+            if row != r.top || col != r.left { s.set(row, col, "") }
+        }
+    }
+    s.tabs[s.active].merges.push(r)
+    s.tabs[s.active].merges_dirty = true
+    s.dirty = true
+}
+
+/// Removes every merge that overlaps a range.
+pub fn Sheet.unmerge(mut s: sheet.model.Sheet, r: sheet.model.Range) {
+    let keep: Vec<sheet.model.Range> = []
+    let changed = false
+    for m in s.tabs[s.active].merges {
+        let overlap = m.left <= r.right && r.left <= m.right && m.top <= r.bottom && r.top <= m.bottom
+        if overlap { changed = true } else { keep.push(m) }
+    }
+    if changed {
+        s.tabs[s.active].merges = keep
+        s.tabs[s.active].merges_dirty = true
+        s.dirty = true
+    }
+}
+
+/// UI width of column c on the active sheet (0 when hidden).
+pub fn Sheet.col_pt(s: sheet.model.Sheet, c: u64) -> f32 {
+    let t = s.tabs[s.active]
+    if t.hidden.contains(c) { return 0.0 }
+    match t.widths.lookup(c) {
+        .Some(w) => width_pt(w)
+        .None => 96.0
+    }
+}
+
+/// UI height of row r on the active sheet (0 when hidden): custom, else what its text needs.
+pub fn Sheet.row_pt(s: sheet.model.Sheet, r: u64) -> f32 {
+    let t = s.tabs[s.active]
+    if t.hidden_rows.contains(r) { return 0.0 }
+    match t.heights.lookup(r) {
+        .Some(h) => {
+            let pt = h.to_f32() * 1.6
+            if pt < 6.0 { 6.0 } else { pt }
+        }
+        .None => t.auto_heights.lookup(r) ?? ROW_PT
+    }
+}
+
+/// Lines a text needs at a width, estimating glyphs at half the font size.
+pub fn wrap_lines(text: str, width: f32, size: f32) -> u64 {
+    let per_line = std.num.max<u64>(((width - 10.0) / (size * 0.52)).to_u64(), 1)
+    let n: u64 = 0
+    for para in text.split("
+") {
+        let c = std.text.char_count(para)
+        n += std.num.max<u64>((c + per_line - 1) / per_line, 1)
+    }
+    n
+}
+
+/// Recomputes the heights rows need for wrapped text and large fonts on the
+/// active sheet (rows of `only`, or every row).
+pub fn Sheet.fit_rows(mut s: sheet.model.Sheet, only: Option<sheet.model.Range>) {
+    let base = s.base()
+    let top = base + sheet.formula.STRIDE
+    let need: Map<u64, f32> = Map.new()
+    let cells: Vec<Addr> = []
+    for a in s.engine.book.cells.keys_view() {
+        if a.row >= base && a.row < top {
+            let r = a.row - base
+            let keep = match only { .Some(rg) => r >= rg.top && r <= rg.bottom, .None => true }
+            if keep { cells.push(a) }
+        }
+    }
+    for a in cells {
+        let r = a.row - base
+        let id = s.xf(r, a.col)
+        if id == 0 { continue }
+        let lk = s.styles.look(id)
+        let size = ui_size(lk.size)
+        if !lk.wrap && lk.size <= 11.5 { continue }
+        if s.merge_at(r, a.col) is .Some(_) { continue }
+        let lines: u64 = if lk.wrap { wrap_lines(s.shown(r, a.col), s.col_pt(a.col), size) } else { 1 }
+        let h = lines.to_f32() * size * 1.32 + 8.0
+        if h > (need.lookup(r) ?? 0.0) { need.insert(r, h) }
+    }
+    let rows: Vec<u64> = []
+    match only {
+        .Some(rg) => for r in rg.top..rg.bottom + 1 { rows.push(r) }
+        .None => for r in s.tabs[s.active].auto_heights.keys_view() { rows.push(r) }
+    }
+    for r in rows { let _ = s.tabs[s.active].auto_heights.remove(r) }
+    for r in need.keys_view() {
+        let h = need.lookup(r) ?? 0.0
+        if h > ROW_PT { s.tabs[s.active].auto_heights.insert(r, h) }
+    }
 }
 
 /// Whether the cell shows a number (numbers sit on the right).

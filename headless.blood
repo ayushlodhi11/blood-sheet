@@ -1,6 +1,8 @@
 /// Headless mode for the test harness (scripts/real_xlsx_check.py):
-///   sheet --headless open|recalc|edit|save <in.xlsx> <out> [edits.json]
+///   sheet --headless open|recalc|edit|save|style <in.xlsx> <out> [edits.json|ops.json]
 /// open, recalc and edit write JSON {"<sheet index>": {"A1": value}}; save writes .xlsx.
+/// style applies toolbar commands [{"sheet":0,"range":"A1:B2","op":"bold","arg":""}]
+/// through the same code the toolbar uses, then saves .xlsx.
 namespace sheet
 
 /// One headless run: the command, the input file, the output file, and the
@@ -37,6 +39,30 @@ pub fn headless(job: sheet.Job) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
             s.engine.set(e.0 * sheet.formula.STRIDE + pos.row, pos.col, e.2)
         }
     }
+    if cmd == "style" {
+        let text = std.sys.Fs.read_text(edits) ?? ""
+        let st = sheet.input.State.new()
+        st.sheet = move s
+        for o in parse_ops(text) {
+            if o.0 >= st.sheet.tabs.len() { continue }
+            sheet.input.select_tab(mut st, o.0)
+            let parts = o.1.split(":")
+            let a = sheet.xlsx.cell_pos(parts[0]) ?? continue
+            let b = if parts.len() > 1 { sheet.xlsx.cell_pos(parts[1]) ?? a } else { a }
+            st.cur = sheet.model.Addr { row: a.row, col: a.col }
+            st.ext = sheet.model.Addr { row: b.row, col: b.col }
+            sheet.input.tool(mut st, o.2, o.3)
+        }
+        st.sheet.active = 0
+        let bytes = sheet.xlsx.save_bytes(st.sheet)
+        match try std.sys.Fs.write(out, bytes) {
+            .Ok(_) => return 0
+            .Err(_) => {
+                std.sys.Stdio.eprintln("cannot write $out")
+                return 4
+            }
+        }
+    }
     if cmd == "save" {
         let bytes = sheet.xlsx.save_bytes(s)
         match try std.sys.Fs.write(out, bytes) {
@@ -48,7 +74,7 @@ pub fn headless(job: sheet.Job) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
         }
     }
     if cmd != "open" && cmd != "recalc" && cmd != "edit" {
-        std.sys.Stdio.eprintln("unknown command $cmd (use open, recalc, edit or save)")
+        std.sys.Stdio.eprintln("unknown command $cmd (use open, recalc, edit, save or style)")
         return 1
     }
     match try std.sys.Fs.write(out, std.bytes.of_str(values_json(s))) {
@@ -124,6 +150,25 @@ pub fn parse_edits(text: str) -> Vec<(u64, str, str)> {
         let new_v = json_raw(text, r + 6)
         out.push((std.f64.trunc(sheet_v).to_u64(), input, new_v))
         at = r + 6
+    }
+    out
+}
+
+/// The (sheet, range, op, arg) of each toolbar command in ops.json.
+pub fn parse_ops(text: str) -> Vec<(u64, str, str, str)> {
+    let out: Vec<(u64, str, str, str)> = []
+    let at: u64 = 0
+    loop {
+        let .Ok(p) = try std.text.find_from(text, "\"sheet\":", at) else { break }
+        let sheet_v = json_number(text, p + 8)
+        let .Ok(q) = try std.text.find_from(text, "\"range\":", p) else { break }
+        let range = json_string(text, q + 8)
+        let .Ok(r) = try std.text.find_from(text, "\"op\":", q) else { break }
+        let op = json_string(text, r + 5)
+        let .Ok(t) = try std.text.find_from(text, "\"arg\":", r) else { break }
+        let arg = json_string(text, t + 6)
+        out.push((std.f64.trunc(sheet_v).to_u64(), range, op, arg))
+        at = t + 6
     }
     out
 }

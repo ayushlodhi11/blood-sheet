@@ -1,0 +1,877 @@
+/// Number formats: the codes of an .xlsx `numFmt` (and the built-in ids),
+/// applied the way the spreadsheet app shows them. Sections (positive;
+/// negative; zero; text), conditions ([>=100]), colours ([Red], [Color10]),
+/// literals ("x", \x, _x, *x), digit placeholders (0 # ?), grouping and
+/// scaling commas, percent, scientific, fractions, currency tags ([$€-407]),
+/// dates and times (1900 system, with the 1900 leap-year bug), AM/PM,
+/// elapsed time ([h]:mm), and the text placeholder @.
+namespace sheet.formula
+
+/// A formatted value: the text, and the colour a [Red]-style tag asked for
+/// (ARGB hex like "FFFF0000", or "" for none).
+pub struct Shown {
+    pub text: str
+    pub color: str = ""
+}
+
+/// The format code for a built-in number format id (en-US), or "" if unknown.
+pub fn builtin_format(id: u64) -> str {
+    match id {
+        0 => "General"
+        1 => "0"
+        2 => "0.00"
+        3 => "#,##0"
+        4 => "#,##0.00"
+        5 => "\"$$\"#,##0_);\\(\"$$\"#,##0\\)"
+        6 => "\"$$\"#,##0_);[Red]\\(\"$$\"#,##0\\)"
+        7 => "\"$$\"#,##0.00_);\\(\"$$\"#,##0.00\\)"
+        8 => "\"$$\"#,##0.00_);[Red]\\(\"$$\"#,##0.00\\)"
+        9 => "0%"
+        10 => "0.00%"
+        11 => "0.00E+00"
+        12 => "# ?/?"
+        13 => "# ??/??"
+        14 => "m/d/yyyy"
+        15 => "d-mmm-yy"
+        16 => "d-mmm"
+        17 => "mmm-yy"
+        18 => "h:mm AM/PM"
+        19 => "h:mm:ss AM/PM"
+        20 => "h:mm"
+        21 => "h:mm:ss"
+        22 => "m/d/yyyy h:mm"
+        37 => "#,##0 ;(#,##0)"
+        38 => "#,##0 ;[Red](#,##0)"
+        39 => "#,##0.00;(#,##0.00)"
+        40 => "#,##0.00;[Red](#,##0.00)"
+        41 => "_(* #,##0_);_(* \\(#,##0\\);_(* \"-\"_);_(@_)"
+        42 => "_(\"$$\"* #,##0_);_(\"$$\"* \\(#,##0\\);_(\"$$\"* \"-\"_);_(@_)"
+        43 => "_(* #,##0.00_);_(* \\(#,##0.00\\);_(* \"-\"??_);_(@_)"
+        44 => "_(\"$$\"* #,##0.00_);_(\"$$\"* \\(#,##0.00\\);_(\"$$\"* \"-\"??_);_(@_)"
+        45 => "mm:ss"
+        46 => "[h]:mm:ss"
+        47 => "mm:ss.0"
+        48 => "##0.0E+0"
+        49 => "@"
+        _ => ""
+    }
+}
+
+/// Shows a cell value in a format code.
+pub fn format_value(v: sheet.formula.Value, code: str) -> sheet.formula.Shown {
+    match v {
+        .Num(n) => format_number(n, code)
+        .Str(t) => format_string(t, code)
+        .Bool(b) => Shown { text: if b { "TRUE" } else { "FALSE" } }
+        .Err(e) => Shown { text: err_text(e) }
+        .Empty => Shown { text: "" }
+    }
+}
+
+/// Text in a format: the fourth section, or a lone section with @; else as is.
+pub fn format_string(t: str, code: str) -> sheet.formula.Shown {
+    let secs = split_sections(code)
+    let pick: Option<str> = if secs.len() >= 4 {
+        .Some(secs[3].clone())
+    } else if secs.len() == 1 && has_at(secs[0]) {
+        .Some(secs[0].clone())
+    } else { .None }
+    let .Some(sec) = pick else { return Shown { text: t.clone() } }
+    let toks = tokenize(sec)
+    let out = ""
+    let color = ""
+    for k in toks {
+        match k {
+            .Lit { s } => out.push(s)
+            .At => out.push(t)
+            .Color { argb } => color = argb.clone()
+            _ => {}
+        }
+    }
+    Shown { text: out, color }
+}
+
+priv fn has_at(sec: str) -> bool {
+    for k in tokenize(sec) {
+        if k is .At { return true }
+    }
+    false
+}
+
+/// Shows a number in a format code.
+pub fn format_number(n: f64, code: str) -> sheet.formula.Shown {
+    if n.is_nan() || n.is_infinite() { return Shown { text: "#NUM!" } }
+    let secs = split_sections(code)
+    if secs.is_empty() { return Shown { text: general(n) } }
+    // Pick the section: explicit conditions first, else positive;negative;zero.
+    let conds: Vec<Option<(str, f64)>> = []
+    let any_cond = false
+    for s in secs {
+        let c = condition(s)
+        if c is .Some(_) { any_cond = true }
+        conds.push(c)
+    }
+    let ix: u64 = 0
+    let abs_value = false
+    if any_cond {
+        let found = false
+        let nsec = std.num.min<u64>(secs.len(), 3)
+        for i in 0..nsec {
+            if conds[i] is .Some(c) {
+                if !found && test_cond(n, c.0, c.1) {
+                    ix = i
+                    found = true
+                }
+            }
+        }
+        if !found {
+            // The first section without a condition takes the rest.
+            for i in 0..nsec {
+                if !found && conds[i] is .None {
+                    ix = i
+                    found = true
+                }
+            }
+        }
+        if !found { return Shown { text: "###" } }
+        // A section reached by an explicit condition shows the sign itself.
+        abs_value = ix > 0 && n < 0.0
+    } else if n < 0.0 && secs.len() >= 2 {
+        ix = 1
+        abs_value = true
+    } else if n == 0.0 && secs.len() >= 3 {
+        ix = 2
+    }
+    let x = if abs_value { std.f64.abs(n) } else { n }
+    let toks = tokenize(secs[ix])
+    if is_date(toks) { return render_date(x, toks) }
+    render_number(x, toks)
+}
+
+// ---------- tokens ----------
+
+pub enum FTok {
+    Lit { s: str }
+    Digit { ch: u8 }
+    Dot
+    Comma
+    Pct
+    Exp { plus: bool }
+    At
+    Slash
+    Date { s: str }
+    AmPm { s: str }
+    Elapsed { s: str }
+    Color { argb: str }
+    Gen
+}
+
+/// Splits a code at `;` outside quotes, brackets and escapes.
+pub fn split_sections(code: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let start: u64 = 0
+    let i: u64 = 0
+    let n = code.len()
+    while i < n {
+        let ch = code.byte(i)
+        if ch == '"' {
+            i += 1
+            while i < n && code.byte(i) != '"' { i += 1 }
+        } else if ch == '[' {
+            while i < n && code.byte(i) != ']' { i += 1 }
+        } else if ch == '\\' || ch == '_' || ch == '*' {
+            i += 1
+        } else if ch == ';' {
+            out.push(code[start..i].clone())
+            start = i + 1
+        }
+        i += 1
+    }
+    out.push(code[start..std.num.min<u64>(n, code.len())].clone())
+    out
+}
+
+/// The [op value] condition at the start of a section, if any.
+priv fn condition(sec: str) -> Option<(str, f64)> {
+    let i: u64 = 0
+    while i < sec.len() && sec.byte(i) == '[' {
+        let close = std.text.find_from(sec, "]", i) ?? return .None
+        let inner = sec[i + 1..close].clone()
+        let ops = ["<=", ">=", "<>", "<", ">", "="]
+        for op in ops {
+            if inner.starts_with(op) {
+                let v = parse_number(inner[op.len()..].clone()) ?? return .None
+                return .Some((op.clone(), v))
+            }
+        }
+        i = close + 1
+    }
+    .None
+}
+
+priv fn test_cond(n: f64, op: str, v: f64) -> bool {
+    if op == "<=" { return n <= v }
+    if op == ">=" { return n >= v }
+    if op == "<>" { return n != v }
+    if op == "<" { return n < v }
+    if op == ">" { return n > v }
+    n == v
+}
+
+priv fn color_name(name: str) -> str {
+    let u = std.text.upper(name)
+    if u == "RED" { return "FFFF0000" }
+    if u == "BLACK" { return "FF000000" }
+    if u == "BLUE" { return "FF0000FF" }
+    if u == "CYAN" { return "FF00FFFF" }
+    if u == "GREEN" { return "FF00FF00" }
+    if u == "MAGENTA" { return "FFFF00FF" }
+    if u == "WHITE" { return "FFFFFFFF" }
+    if u == "YELLOW" { return "FFFFFF00" }
+    if u.starts_with("COLOR") {
+        let k = parse_number(u[5..].clone()) ?? 0.0
+        if k >= 1.0 && k <= 56.0 { return sheet.xlsx.indexed_color(std.f64.trunc(k).to_u64() + 7) }
+    }
+    ""
+}
+
+priv fn push_lit(mut out: Vec<sheet.formula.FTok>, s: str) {
+    if s.is_empty() { return }
+    out.push(FTok.Lit { s: s.clone() })
+}
+
+/// Splits one section into tokens.
+pub fn tokenize(sec: str) -> Vec<sheet.formula.FTok> {
+    let out: Vec<sheet.formula.FTok> = []
+    let u = std.text.upper(sec)
+    let n = sec.len()
+    let i: u64 = 0
+    while i < n {
+        let ch = sec.byte(i)
+        let up = u.byte(i)
+        if ch == '"' {
+            let close = std.text.find_from(sec, "\"", i + 1) ?? n
+            push_lit(mut out, sec[i + 1..close].clone())
+            i = close + 1
+        } else if ch == '\\' {
+            if i + 1 < n {
+                let e = char_end(sec, i + 1)
+                push_lit(mut out, sec[i + 1..e].clone())
+                i = e
+            } else { i += 1 }
+        } else if ch == '_' {
+            // Space as wide as the next character.
+            if i + 1 < n {
+                push_lit(mut out, " ")
+                i = char_end(sec, i + 1)
+            } else { i += 1 }
+        } else if ch == '*' {
+            // Repeat-to-fill: the app fills no width, so skip it.
+            i = if i + 1 < n { char_end(sec, i + 1) } else { i + 1 }
+        } else if ch == '[' {
+            let close = std.text.find_from(sec, "]", i) ?? n
+            let inner = sec[i + 1..std.num.min<u64>(close, n)].clone()
+            let iu = std.text.upper(inner)
+            if inner.starts_with("$$") {
+                // Currency/locale tag: [$€-407] shows "€".
+                let body = inner[1..].clone()
+                let dash = body.find("-") ?? body.len()
+                push_lit(mut out, body[0..dash].clone())
+            } else if iu == "H" || iu == "HH" || iu == "M" || iu == "MM" || iu == "S" || iu == "SS" {
+                out.push(FTok.Elapsed { s: iu })
+            } else if condition("[$inner]") is .None {
+                let c = color_name(inner)
+                if !c.is_empty() { out.push(FTok.Color { argb: c }) }
+            }
+            i = close + 1
+        } else if up == 'G' && u[i..].starts_with("GENERAL") {
+            out.push(FTok.Gen)
+            i += 7
+        } else if ch == '0' || ch == '#' || ch == '?' {
+            out.push(FTok.Digit { ch })
+            i += 1
+        } else if ch == '.' {
+            // Fractional seconds after s stay a literal handled by the date path.
+            out.push(FTok.Dot)
+            i += 1
+        } else if ch == ',' {
+            out.push(FTok.Comma)
+            i += 1
+        } else if ch == '%' {
+            out.push(FTok.Pct)
+            i += 1
+        } else if ch == '@' {
+            out.push(FTok.At)
+            i += 1
+        } else if ch == '/' {
+            out.push(FTok.Slash)
+            i += 1
+        } else if (up == 'E') && i + 1 < n && (sec.byte(i + 1) == '+' || sec.byte(i + 1) == '-') {
+            out.push(FTok.Exp { plus: sec.byte(i + 1) == '+' })
+            i += 2
+        } else if u[i..].starts_with("AM/PM") {
+            out.push(FTok.AmPm { s: "AM/PM" })
+            i += 5
+        } else if u[i..].starts_with("A/P") {
+            out.push(FTok.AmPm { s: sec[i..i + 3].clone() })
+            i += 3
+        } else if up == 'Y' || up == 'M' || up == 'D' || up == 'H' || up == 'S' || up == 'E' {
+            let j = i
+            while j < n && u.byte(j) == up { j += 1 }
+            let run = u[i..j].clone()
+            out.push(FTok.Date { s: if up == 'E' { "YYYY" } else { run } })
+            i = j
+        } else {
+            let e = char_end(sec, i)
+            push_lit(mut out, sec[i..e].clone())
+            i = e
+        }
+    }
+    out
+}
+
+/// End of the UTF-8 character starting at byte i.
+priv fn char_end(s: str, i: u64) -> u64 {
+    let j = i + 1
+    while j < s.len() && s.byte(j) >= 0x80u8 && s.byte(j) < 0xC0u8 { j += 1 }
+    j
+}
+
+priv fn is_date(toks: Vec<sheet.formula.FTok>) -> bool {
+    for k in toks {
+        if k is .Date { .. } || k is .Elapsed { .. } { return true }
+    }
+    false
+}
+
+// ---------- numbers ----------
+
+/// Rounds |x| to d decimals the way a 15-digit decimal display does
+/// (1.005 shows 1.01), as (integer digits, fraction digits).
+priv fn digits_of(x: f64, d: u64) -> (str, str) {
+    let a = std.f64.abs(x)
+    let p = std.f64.pow(10.0, d.to_f64())
+    let scaled = a * p
+    let fr = ""
+    if scaled < 9.0e17 {
+        let r = std.f64.floor(scaled + 0.5 + scaled * 4.0e-15).to_u64()
+        let pu = p.to_u64()
+        let ip = if pu == 0 { r } else { r / pu }
+        let f = if pu == 0 { 0u64 } else { r % pu }
+        let is = ""
+        if ip > 0 { std.text.push_u64(mut is, ip) }
+        if d > 0 {
+            std.text.push_u64(mut fr, f)
+            while fr.len() < d { fr = "0$fr" }
+        }
+        return (is, fr)
+    }
+    // Too big for exact integer work: 15 significant digits, then zeros.
+    let e = std.f64.floor(std.f64.log10(a)).to_i64()
+    let m = std.f64.round(a / std.f64.pow(10.0, (e - 14).to_f64())).to_u64()
+    let is = ""
+    std.text.push_u64(mut is, m)
+    let k = 14
+    while k < e {
+        is.push("0")
+        k += 1
+    }
+    for _ in 0..d { fr.push("0") }
+    (is, fr)
+}
+
+priv fn group3(d: str) -> str {
+    let out = ""
+    let n = d.len()
+    for i in 0..n {
+        if i > 0 && (n - i) % 3 == 0 { out.push(",") }
+        out.push(d[i..i + 1].clone())
+    }
+    out
+}
+
+/// Renders a number section.
+priv fn render_number(x: f64, toks: Vec<sheet.formula.FTok>) -> sheet.formula.Shown {
+    let color = ""
+    let has_digit = false
+    let has_gen = false
+    let has_slash = false
+    for k in toks {
+        match k {
+            .Color { argb } => color = argb.clone()
+            .Digit { .. } => has_digit = true
+            .Gen => has_gen = true
+            .Slash => has_slash = true
+            _ => {}
+        }
+    }
+    if !has_digit {
+        // Only literals (and maybe General): "General", "\"-\"", "0 items" without digits.
+        let out = ""
+        if x < 0.0 && !has_gen { out.push("-") }
+        for k in toks {
+            match k {
+                .Lit { s } => out.push(s)
+                .Gen => out.push(general(x))
+                .Pct => out.push("%")
+                .Dot => out.push(".")
+                .Comma => out.push(",")
+                .Slash => out.push("/")
+                _ => {}
+            }
+        }
+        return Shown { text: out, color }
+    }
+    if has_slash {
+        if render_fraction(x, toks) is .Some(t) { return Shown { text: t, color } }
+    }
+    // Layout: integer part, fraction part, exponent part.
+    let n = toks.len()
+    let dot: Option<u64> = .None
+    let exp: Option<u64> = .None
+    let pct: u64 = 0
+    for i in 0..n {
+        match toks[i] {
+            .Dot => if dot is .None && exp is .None { dot = .Some(i) }
+            .Exp { .. } => if exp is .None { exp = .Some(i) }
+            .Pct => pct += 1
+            _ => {}
+        }
+    }
+    let int_end = dot ?? (exp ?? n)
+    let frac_end = exp ?? n
+    // Commas: between integer digits they group; after the last integer digit they scale.
+    let last_int_digit: Option<u64> = .None
+    let first_int_digit: Option<u64> = .None
+    for i in 0..int_end {
+        if toks[i] is .Digit { .. } {
+            if first_int_digit is .None { first_int_digit = .Some(i) }
+            last_int_digit = .Some(i)
+        }
+    }
+    let group = false
+    let scale_k: i64 = 0
+    for i in 0..int_end {
+        if toks[i] is .Comma {
+            let after_last = if last_int_digit is .Some(l) { i > l } else { true }
+            let before_first = if first_int_digit is .Some(f) { i < f } else { false }
+            if after_last {
+                // Scale only if nothing but commas until the integer part ends.
+                scale_k += 1
+            } else if !before_first {
+                group = true
+            }
+        }
+    }
+    let frac_digits: u64 = 0
+    if dot is .Some(d) {
+        for i in d + 1..frac_end {
+            if toks[i] is .Digit { .. } { frac_digits += 1 }
+            // A comma after the decimals ("0.0,") scales too.
+            if toks[i] is .Comma { scale_k += 1 }
+        }
+    }
+    let v = std.f64.abs(x)
+    for _ in 0..pct { v = v * 100.0 }
+    for _ in 0..scale_k { v = v / 1000.0 }
+    // Scientific: pick the exponent.
+    let e_val: i64 = 0
+    let int_ph: i64 = 0
+    let int_zero: i64 = 0
+    for i in 0..int_end {
+        if toks[i] is .Digit { ch } {
+            int_ph += 1
+            if ch == '0' { int_zero += 1 }
+        }
+    }
+    if exp is .Some(_) && v != 0.0 {
+        let e = std.f64.floor(std.f64.log10(v)).to_i64()
+        if int_ph > 1 && int_zero < int_ph {
+            // Engineering style: exponent a multiple of the integer placeholders.
+            e_val = if e >= 0 { e - e % int_ph } else { -(((-e) + int_ph - 1) / int_ph) * int_ph }
+        } else {
+            let keep = if int_zero > 0 { int_zero } else { 1 }
+            e_val = e - (keep - 1)
+        }
+        v = v / std.f64.pow(10.0, e_val.to_f64())
+        // Rounding can push the mantissa up a digit (9.999 -> 10.00).
+        let (ci, _) = digits_of(v, frac_digits)
+        let keep = if int_zero > 0 { int_zero } else { 1 }
+        if ci.len().to_i64() > std.num.max<i64>(keep, int_ph) && int_ph <= 1 {
+            e_val += 1
+            v = v / 10.0
+        }
+    }
+    let (int_str, frac_str) = digits_of(v, frac_digits)
+    let out = ""
+    let neg = x < 0.0 && (!int_str.is_empty() || !all_zero(frac_str))
+    if neg { out.push("-") }
+    // Integer part: placeholders filled from the right; extra digits go to the leftmost.
+    let int_out = ""
+    let simple = true
+    if first_int_digit is .Some(f) {
+        if last_int_digit is .Some(l) {
+            for i in f..l + 1 {
+                if toks[i] is .Lit { .. } { simple = false }
+            }
+        }
+    }
+    if simple {
+        // Literals before the first placeholder, then the digit run, then literals after.
+        let pad_zero: u64 = 0
+        let pad_space: u64 = 0
+        for i in 0..int_end {
+            if toks[i] is .Digit { ch } {
+                if ch == '0' { pad_zero += 1 }
+                if ch == '?' { pad_space += 1 }
+            }
+        }
+        let digits = int_str.clone()
+        while digits.len() < pad_zero { digits = "0$digits" }
+        let run = if group { group3(digits) } else { digits }
+        let spaces = ""
+        let k = run.len().to_i64()
+        while k < (pad_zero + pad_space).to_i64() {
+            spaces.push(" ")
+            k += 1
+        }
+        let placed = false
+        for i in 0..int_end {
+            match toks[i] {
+                .Lit { s } => int_out.push(s)
+                .Digit { .. } => if !placed {
+                    int_out.push(spaces)
+                    int_out.push(run)
+                    placed = true
+                }
+                _ => {}
+            }
+        }
+    } else {
+        let parts: Vec<str> = []
+        let rem = int_str.clone()
+        let i = int_end
+        while i > 0 {
+            i -= 1
+            match toks[i] {
+                .Lit { s } => parts.push(s.clone())
+                .Digit { ch } => {
+                    let leftmost = if first_int_digit is .Some(f) { i == f } else { false }
+                    if leftmost {
+                        if !rem.is_empty() {
+                            parts.push(rem.clone())
+                        } else if ch == '0' { parts.push("0") } else if ch == '?' { parts.push(" ") }
+                        rem = ""
+                    } else if !rem.is_empty() {
+                        parts.push(rem[rem.len() - 1..].clone())
+                        rem = rem[0..rem.len() - 1].clone()
+                    } else if ch == '0' { parts.push("0") } else if ch == '?' { parts.push(" ") }
+                }
+                _ => {}
+            }
+        }
+        let j = parts.len()
+        while j > 0 {
+            j -= 1
+            int_out.push(parts[j])
+        }
+    }
+    out.push(int_out)
+    // Fraction part.
+    if dot is .Some(d) {
+        out.push(".")
+        // Trailing zeros in optional (#, ?) places are dropped (or spaced).
+        let fb = std.bytes.of_str(frac_str)
+        let last_sig: i64 = -1
+        for q in 0..fb.len() {
+            if fb[q] != '0' { last_sig = q.to_i64() }
+        }
+        let q: u64 = 0
+        for i in d + 1..frac_end {
+            match toks[i] {
+                .Lit { s } => out.push(s)
+                .Digit { ch } => {
+                    let dg = frac_str[q..q + 1].clone()
+                    if ch == '0' || q.to_i64() <= last_sig {
+                        out.push(dg)
+                    } else if ch == '?' { out.push(" ") }
+                    q += 1
+                }
+                .Pct => out.push("%")
+                _ => {}
+            }
+        }
+    }
+    // Exponent part.
+    if exp is .Some(xi) {
+        let plus = if toks[xi] is .Exp { plus } { plus } else { true }
+        out.push("E")
+        if e_val < 0 { out.push("-") } else if plus { out.push("+") }
+        let ed = 0u64
+        for i in xi + 1..n {
+            if toks[i] is .Digit { .. } { ed += 1 }
+        }
+        let es = ""
+        std.text.push_u64(mut es, (if e_val < 0 { -e_val } else { e_val }).to_u64())
+        while es.len() < ed { es = "0$es" }
+        out.push(es)
+        for i in xi + 1..n {
+            if toks[i] is .Lit { s } { out.push(s) }
+        }
+    }
+    // Literals and % after the integer part when there is no fraction part.
+    if dot is .None && exp is .None {
+        // Already handled inside the integer loop (it runs to the end).
+    }
+    // Percent signs inside the integer part.
+    let final_text = if dot is .None && exp is .None { with_pct(out, toks) } else { out }
+    Shown { text: final_text, color }
+}
+
+/// The integer loop skips % tokens; put them back where they stood (at the end
+/// in practice: "0%").
+priv fn with_pct(text: str, toks: Vec<sheet.formula.FTok>) -> str {
+    let out = text.clone()
+    let seen_digit = false
+    let lead = ""
+    for k in toks {
+        match k {
+            .Digit { .. } => seen_digit = true
+            .Pct => if seen_digit { out.push("%") } else { lead.push("%") }
+            _ => {}
+        }
+    }
+    "$lead$out"
+}
+
+/// Fractions: "# ?/?", "# ??/??", "?/8".
+priv fn render_fraction(x: f64, toks: Vec<sheet.formula.FTok>) -> Option<str> {
+    let slash = 0u64
+    for i in 0..toks.len() {
+        if toks[i] is .Slash { slash = i }
+    }
+    // Denominator: placeholders (max digits) or a fixed number.
+    let den_ph: u64 = 0
+    let fixed = ""
+    for i in slash + 1..toks.len() {
+        match toks[i] {
+            .Digit { ch } => {
+                if ch == '?' || ch == '#' { den_ph += 1 } else { fixed.push("0") }
+            }
+            .Lit { s } => if s.len() == 1 && s.byte(0) >= '1' && s.byte(0) <= '9' { fixed.push(s) }
+            _ => {}
+        }
+    }
+    // Numerator group: digits just before the slash; whole part: an earlier group.
+    let num_start = slash
+    while num_start > 0 && toks[num_start - 1] is .Digit { .. } { num_start -= 1 }
+    let has_whole = false
+    for i in 0..num_start {
+        if toks[i] is .Digit { .. } { has_whole = true }
+    }
+    let a = std.f64.abs(x)
+    let whole = if has_whole { std.f64.floor(a) } else { 0.0 }
+    let f = a - whole
+    let best_n: u64 = 0
+    let best_d: u64 = 1
+    let fixed_d = parse_number(fixed) ?? 0.0
+    if fixed_d >= 1.0 {
+        best_d = fixed_d.to_u64()
+        best_n = std.f64.round(f * fixed_d).to_u64()
+    } else {
+        let maxd = std.f64.pow(10.0, std.num.max<u64>(den_ph, 1).to_f64()).to_u64() - 1
+        let err = 2.0
+        for d in 1..maxd + 1 {
+            let nn = std.f64.round(f * d.to_f64())
+            let e = std.f64.abs(f - nn / d.to_f64())
+            if e < err - 1e-12 {
+                err = e
+                best_n = nn.to_u64()
+                best_d = d
+            }
+        }
+    }
+    let w = whole.to_u64()
+    if best_n == best_d && best_d > 0 && has_whole {
+        best_n = 0
+    }
+    let w2 = if best_n == best_d && has_whole { w + 1 } else { w }
+    let out = ""
+    if x < 0.0 { out.push("-") }
+    if has_whole {
+        if w2 > 0 || best_n == 0 { std.text.push_u64(mut out, w2) }
+        if best_n == 0 { return .Some(out.trim().clone()) }
+        if w2 > 0 { out.push(" ") }
+    }
+    std.text.push_u64(mut out, best_n)
+    out.push("/")
+    std.text.push_u64(mut out, best_d)
+    .Some(out)
+}
+
+priv fn all_zero(s: str) -> bool {
+    for i in 0..s.len() {
+        if s.byte(i) != '0' { return false }
+    }
+    true
+}
+
+// ---------- dates ----------
+
+/// (year, month, day) of a serial in the 1900 system, keeping the fake 29 Feb 1900.
+pub fn excel_date(day: i64) -> (i64, i64, i64) {
+    if day == 0 { return (1900, 1, 0) }
+    if day == 60 { return (1900, 2, 29) }
+    if day < 60 { return civil(day + 1) }
+    civil(day)
+}
+
+priv fn pad2(n: i64) -> str {
+    let s = ""
+    if n < 10 { s.push("0") }
+    std.text.push_i64(mut s, n)
+    s
+}
+
+/// Renders a date/time section.
+priv fn render_date(x: f64, toks: Vec<sheet.formula.FTok>) -> sheet.formula.Shown {
+    if x < 0.0 { return Shown { text: "########" } }
+    let color = ""
+    let ampm = false
+    let sub_digits: u64 = 0
+    let n = toks.len()
+    for i in 0..n {
+        match toks[i] {
+            .Color { argb } => color = argb.clone()
+            .AmPm { .. } => ampm = true
+            .Dot => {
+                // Fractional seconds: a dot followed by zeros after seconds.
+                let j = i + 1
+                while j < n && toks[j] is .Digit { .. } {
+                    sub_digits += 1
+                    j += 1
+                }
+            }
+            _ => {}
+        }
+    }
+    // Round to the shown precision of seconds.
+    let unit = std.f64.pow(10.0, sub_digits.to_f64())
+    let total = std.f64.round(x * 86400.0 * unit)
+    let day = std.f64.floor(total / (86400.0 * unit)).to_i64()
+    let rest = total - day.to_f64() * 86400.0 * unit
+    let secs_all = std.f64.floor(rest / unit).to_i64()
+    let sub = (rest - secs_all.to_f64() * unit).to_u64()
+    let hh = secs_all / 3600
+    let mi = (secs_all / 60) % 60
+    let ss = secs_all % 60
+    let (y, m, d) = excel_date(day)
+    let months = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+    let days = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
+    let wd = if day <= 0 { 6u64 } else { ((day - 1) % 7).to_u64() }
+    // Minutes vs months: m right after an hour, or right before seconds.
+    let is_min: Vec<bool> = []
+    for i in 0..n {
+        let mm = false
+        if toks[i] is .Date { s } {
+            if s.starts_with("M") && s.len() <= 2 {
+                let j = i
+                while j > 0 {
+                    j -= 1
+                    if toks[j] is .Date { s: p } {
+                        mm = p.starts_with("H")
+                        break
+                    }
+                    if toks[j] is .Elapsed { s: p } {
+                        mm = p.starts_with("H")
+                        break
+                    }
+                }
+                if !mm {
+                    for k in i + 1..n {
+                        if toks[k] is .Date { s: p } {
+                            mm = p.starts_with("S")
+                            break
+                        }
+                        if toks[k] is .Elapsed { s: p } {
+                            mm = p.starts_with("S")
+                            break
+                        }
+                    }
+                }
+            }
+        }
+        is_min.push(mm)
+    }
+    let out = ""
+    let i: u64 = 0
+    while i < n {
+        match toks[i] {
+            .Lit { s } => out.push(s)
+            .Comma => out.push(",")
+            .Slash => out.push("/")
+            .Pct => out.push("%")
+            .Dot => {
+                if sub_digits > 0 {
+                    out.push(".")
+                    let ss2 = ""
+                    std.text.push_u64(mut ss2, sub)
+                    while ss2.len() < sub_digits { ss2 = "0$ss2" }
+                    out.push(ss2)
+                    i += sub_digits
+                } else { out.push(".") }
+            }
+            .Digit { ch } => if ch == '0' { out.push("0") }
+            .AmPm { s } => {
+                let pm = hh >= 12
+                if s == "AM/PM" { out.push(if pm { "PM" } else { "AM" }) } else {
+                    let lower = s.byte(0) == 'a'
+                    out.push(if pm { if lower { "p" } else { "P" } } else { if lower { "a" } else { "A" } })
+                }
+            }
+            .Elapsed { s } => {
+                let total_s = day * 86400 + secs_all
+                let v = if s.starts_with("H") { total_s / 3600 } else if s.starts_with("M") { total_s / 60 } else { total_s }
+                if s.len() >= 2 { out.push(pad2(v)) } else { std.text.push_i64(mut out, v) }
+            }
+            .Date { s } => {
+                if s.starts_with("Y") {
+                    if s.len() <= 2 { out.push(pad2(y % 100)) } else { std.text.push_i64(mut out, y) }
+                } else if s.starts_with("M") {
+                    if is_min[i] {
+                        if s.len() >= 2 { out.push(pad2(mi)) } else { std.text.push_i64(mut out, mi) }
+                    } else if s.len() == 1 {
+                        std.text.push_i64(mut out, m)
+                    } else if s.len() == 2 {
+                        out.push(pad2(m))
+                    } else if s.len() == 3 {
+                        out.push(months[(m - 1).to_u64()][0..3].clone())
+                    } else if s.len() == 5 {
+                        out.push(months[(m - 1).to_u64()][0..1].clone())
+                    } else {
+                        out.push(months[(m - 1).to_u64()])
+                    }
+                } else if s.starts_with("D") {
+                    if s.len() == 1 {
+                        std.text.push_i64(mut out, d)
+                    } else if s.len() == 2 {
+                        out.push(pad2(d))
+                    } else if s.len() == 3 {
+                        out.push(days[wd][0..3].clone())
+                    } else {
+                        out.push(days[wd])
+                    }
+                } else if s.starts_with("H") {
+                    let h = if ampm { if hh % 12 == 0 { 12 } else { hh % 12 } } else { hh }
+                    if s.len() >= 2 { out.push(pad2(h)) } else { std.text.push_i64(mut out, h) }
+                } else if s.starts_with("S") {
+                    if s.len() >= 2 { out.push(pad2(ss)) } else { std.text.push_i64(mut out, ss) }
+                }
+            }
+            .Gen => out.push(general(x))
+            _ => {}
+        }
+        i += 1
+    }
+    Shown { text: out, color }
+}

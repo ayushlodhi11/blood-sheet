@@ -1,0 +1,76 @@
+/// Number formats against the outputs the spreadsheet app documents for them.
+namespace sheet.formula
+
+priv fn f(n: f64, code: str) -> str { format_number(n, code).text }
+
+test "plain number formats" {
+    assert f(1234.567, "General") == "1234.567"
+    assert f(1234.567, "0") == "1235"
+    assert f(1234.567, "0.00") == "1234.57"
+    assert f(1234567.891, "#,##0") == "1,234,568"
+    assert f(1234567.891, "#,##0.00") == "1,234,567.89"
+    assert f(1.005, "0.00") == "1.01"
+    assert f(-5.0, "0.00") == "-5.00"
+    assert f(0.5, "#.##") == ".5"
+    assert f(1.5, "0.0#") == "1.5"
+    assert f(1.25, "0.0#") == "1.25"
+    assert f(0.0, "0.00") == "0.00"
+    assert f(1234567.0, "0.0,") == "1234.6"
+    assert f(1234567.0, "#,##0,") == "1,235"
+    assert f(123456789.0, "000-00-0000") == "123-45-6789"
+    assert f(5551234.0, "[<=9999999]###-####;(###) ###-####") == "555-1234"
+    assert f(5.0, "0 \"items\"") == "5 items"
+}
+
+test "percent, scientific, fractions" {
+    assert f(0.256, "0%") == "26%"
+    assert f(0.256, "0.00%") == "25.60%"
+    assert f(12345.0, "0.00E+00") == "1.23E+04"
+    assert f(0.000123, "0.00E+00") == "1.23E-04"
+    assert f(12345.0, "##0.0E+0") == "12.3E+3"
+    assert f(1.25, "# ?/?") == "1 1/4"
+    assert f(0.5, "?/?") == "1/2"
+    assert f(3.0, "# ?/?") == "3"
+}
+
+test "currency and sections" {
+    assert f(1234.5, "$$#,##0.00") == "$$1,234.50"
+    assert f(1234.5, "[$$₹-4009] #,##0.00") == "₹ 1,234.50"
+    assert f(1234.5, "[$$€-407] #,##0.00") == "€ 1,234.50"
+    assert f(1234.5, "#,##0.00 [$$€-1]") == "1,234.50 €"
+    let r = format_number(-5.0, "0.00;[Red]-0.00")
+    assert r.text == "-5.00" && r.color == "FFFF0000"
+    assert format_number(5.0, "0.00;[Red]-0.00").color == ""
+    assert f(-1234.5, "#,##0.00;(#,##0.00)") == "(1,234.50)"
+    assert f(1.0, "#,##0.00_);[Red](#,##0.00)") == "1.00 "
+    assert f(0.0, "0;-0;\"zero\"") == "zero"
+    assert f(-3.0, "0;-0;\"zero\"") == "-3"
+    assert f(1234.5, builtin_format(7)) == "$$1,234.50 "
+    assert f(-1234.5, builtin_format(8)) == "($$1,234.50)"
+    assert f(0.0, builtin_format(43)) == " -   "
+    assert format_string("abc", "@").text == "abc"
+    assert format_string("abc", "\"Name: \"@").text == "Name: abc"
+    assert format_string("abc", "0.00").text == "abc"
+}
+
+test "dates and times, with the 1900 leap-year bug" {
+    assert f(45292.0, "d/m/yyyy") == "1/1/2024"
+    assert f(45292.0, "dd-mmm-yy") == "01-Jan-24"
+    assert f(45337.0, "yyyy-mm-dd") == "2024-02-15"
+    assert f(45292.0, "mmm d, yyyy") == "Jan 1, 2024"
+    assert f(45292.0, "dddd") == "Monday"
+    assert f(45292.0, "mmmm") == "January"
+    assert f(45292.0, builtin_format(14)) == "1/1/2024"
+    assert f(60.0, "yyyy-mm-dd") == "1900-02-29"
+    assert f(59.0, "yyyy-mm-dd") == "1900-02-28"
+    assert f(61.0, "yyyy-mm-dd") == "1900-03-01"
+    assert f(1.0, "yyyy-mm-dd") == "1900-01-01"
+    assert f(0.75, "h:mm") == "18:00"
+    assert f(0.75, "h:mm:ss AM/PM") == "6:00:00 PM"
+    assert f(0.0, "h:mm AM/PM") == "12:00 AM"
+    assert f(45292.5, "yyyy-mm-dd hh:mm") == "2024-01-01 12:00"
+    assert f(1.5, "[h]:mm:ss") == "36:00:00"
+    assert f(0.5 + 1.5 / 86400.0, "mm:ss.0") == "00:01.5"
+    assert f(0.0423611111, "h:mm") == "1:01"
+}
+

@@ -7,6 +7,8 @@ pub const COL_W: f32 = 96.0
 pub const ROW_H: f32 = 24.0
 pub const HDR_W: f32 = 52.0
 pub const HDR_H: f32 = 24.0
+/// Toolbar above the formula bar.
+pub const TOOL_H: f32 = 36.0
 /// Sheet tab bar under the grid.
 pub const TABS_H: f32 = 28.0
 pub const TAB_W: f32 = 132.0
@@ -25,6 +27,12 @@ pub enum Msg {
     Shot { path: str }
     /// A press on the sheet tab bar at x.
     TabClick { x: f32 }
+    /// The pointer moved over the grid (dragging when a button is held).
+    Drag { x: f32, y: f32 }
+    /// The pointer button was released.
+    Release
+    /// A toolbar command: op ("bold", "fill", "format", ...) and its argument.
+    Tool { op: str, arg: str }
 }
 
 pub struct State {
@@ -63,39 +71,57 @@ pub struct State {
     pub title_shown: str = ""
     /// When set, the app types a short demo and saves a screenshot here (see main.blood).
     pub demo_shot: str = ""
+    /// The open toolbar menu: "", "format", "fill", "color" or "border".
+    pub menu: str = ""
+    /// A column being resized by dragging its header edge: (column, press x, start width).
+    pub resizing: Option<(u64, f32, f32)> = .None
+    /// The pointer button is down on the grid (drag selects).
+    pub mouse_down: bool = false
+}
+
+/// Number formats in the toolbar menu: (label, code).
+pub fn formats() -> Vec<(str, str)> {
+    [
+        ("General", "General"), ("Number 0.00", "0.00"), ("Thousands #,##0", "#,##0"), ("Thousands #,##0.00", "#,##0.00"),
+        ("Percent 0%", "0%"), ("Percent 0.00%", "0.00%"), ("Scientific 0.00E+00", "0.00E+00"),
+        ("Dollar $$1,234.50", "\"$$\"#,##0.00"), ("Rupee ₹ 1,234.50", "[$$₹-4009] #,##0.00"), ("Euro € 1,234.50", "[$$€-407] #,##0.00"),
+        ("Date d/m/yyyy", "d/m/yyyy"), ("Date dd-mmm-yy", "dd-mmm-yy"), ("Date yyyy-mm-dd", "yyyy-mm-dd"),
+        ("Time h:mm", "h:mm"), ("Time h:mm:ss AM/PM", "h:mm:ss AM/PM"), ("Text @", "@"),
+        ("Negative red 0.00", "0.00;[Red]-0.00"), ("Negative (1,234.00)", "#,##0.00;(#,##0.00)"),
+    ]
+}
+
+/// Colours in the fill and font colour menus (ARGB; "" = none / automatic).
+pub fn palette() -> Vec<str> {
+    ["", "FFFFFFFF", "FFF2F2F2", "FFBFBFBF", "FF808080", "FF000000", "FFFFC7CE", "FFFF0000", "FFFFE699", "FFFFC000", "FFE2EFDA", "FF00B050", "FFDDEBF7", "FF4472C4", "FFE4DFEC", "FF7030A0"]
 }
 
 @derive(Copy, Eq)
 priv enum Step { Up, Down, Left, Right }
 
+/// The selected range, grown to cover any merged range it touches.
 pub fn State.selection(s: sheet.input.State) -> sheet.model.Range {
-    sheet.model.Range.span(s.cur, s.ext)
-}
-
-/// Width of column c in points: the file's width in characters, or the default.
-pub fn col_w(s: sheet.input.State, c: u64) -> f32 {
-    let t = s.sheet.tabs[s.sheet.active]
-    if t.hidden.contains(c) { return 0.0 }
-    match t.widths.lookup(c) {
-        .Some(w) => {
-            let pt = (w.to_f32() * 7.0 + 5.0) * 1.5
-            if pt < 8.0 { 8.0 } else { pt }
+    let r = sheet.model.Range.span(s.cur, s.ext)
+    let ms = s.sheet.tabs[s.sheet.active].merges
+    if ms.is_empty() { return r }
+    loop {
+        let grew = false
+        for m in ms {
+            let overlap = m.left <= r.right && r.left <= m.right && m.top <= r.bottom && r.top <= m.bottom
+            if overlap && (m.left < r.left || m.right > r.right || m.top < r.top || m.bottom > r.bottom) {
+                r = sheet.model.Range { top: std.num.min<u64>(r.top, m.top), left: std.num.min<u64>(r.left, m.left), bottom: std.num.max<u64>(r.bottom, m.bottom), right: std.num.max<u64>(r.right, m.right) }
+                grew = true
+            }
         }
-        .None => COL_W
+        if !grew { return r }
     }
 }
 
-/// Height of row r in points: the file's height, or the default.
-pub fn row_h(s: sheet.input.State, r: u64) -> f32 {
-    let t = s.sheet.tabs[s.sheet.active]
-    match t.heights.lookup(r) {
-        .Some(h) => {
-            let pt = h.to_f32() * 1.6
-            if pt < 6.0 { 6.0 } else { pt }
-        }
-        .None => ROW_H
-    }
-}
+/// Width of column c in points (0 when hidden).
+pub fn col_w(s: sheet.input.State, c: u64) -> f32 { s.sheet.col_pt(c) }
+
+/// Height of row r in points (0 when hidden).
+pub fn row_h(s: sheet.input.State, r: u64) -> f32 { s.sheet.row_pt(r) }
 
 pub fn frozen(s: sheet.input.State) -> (u64, u64) {
     let t = s.sheet.tabs[s.sheet.active]
@@ -110,14 +136,20 @@ pub fn vis_rows(s: sheet.input.State, h: f32) -> Vec<u64> {
     let fr = frozen(s).0
     for r in 0..fr {
         if y >= h { return out }
-        out.push(r)
-        y += row_h(s, r)
+        if row_h(s, r) > 0.0 {
+            out.push(r)
+            y += row_h(s, r)
+        }
     }
     let r = std.num.max<u64>(s.top, fr)
-    while y < h && r < sheet.model.ROWS {
-        out.push(r)
-        y += row_h(s, r)
+    let guard: u64 = 0
+    while y < h && r < sheet.model.ROWS && guard < 5000 {
+        if row_h(s, r) > 0.0 {
+            out.push(r)
+            y += row_h(s, r)
+        }
         r += 1
+        guard += 1
     }
     out
 }
@@ -206,7 +238,7 @@ pub fn full_cols(w: f32) -> u64 {
 pub fn handles_key(key: ui.KeyIn, mods: ui.Mods) -> bool {
     if mods.cmd {
         match key {
-            .Char { ch } => ch == 'c' || ch == 'v' || ch == 'x' || ch == 'o' || ch == 's' || ch == 'S'
+            .Char { ch } => ch == 'c' || ch == 'v' || ch == 'x' || ch == 'o' || ch == 's' || ch == 'S' || ch == 'b' || ch == 'i' || ch == 'u'
             .Up | .Down | .Left | .Right | .Home | .End => true
             _ => false
         }
@@ -250,17 +282,49 @@ pub fn update(mut s: sheet.input.State, move msg: sheet.input.Msg) {
         .Press { x, y, w, h, shift, clicks } => {
             s.grid_w = w
             s.grid_h = h
-            if hit(s, x, y) is .Some(a) {
+            if !s.menu.is_empty() {
+                s.menu = ""
+                return
+            }
+            // A press on a column header's right edge starts a resize.
+            if y < HDR_H && x >= HDR_W {
+                if edge_col(s, x) is .Some(c) {
+                    s.resizing = .Some((c, x, col_w(s, c)))
+                    return
+                }
+            }
+            if hit(s, x, y) is .Some(a0) {
                 if s.editing { commit(mut s) }
+                let a = snap(s, a0)
                 if shift {
-                    s.ext = a
+                    s.ext = a0
                 } else {
                     s.cur = a
                     s.ext = a
                 }
+                s.mouse_down = true
                 if clicks >= 2 && !shift { begin_edit(mut s, s.sheet.get(a.row, a.col)) }
             }
         }
+        .Drag { x, y } => {
+            if s.resizing is .Some(rz) {
+                let pt = std.f32.max(rz.2 + (x - rz.1), 12.0)
+                s.sheet.tabs[s.sheet.active].widths.insert(rz.0, sheet.model.width_chars(pt))
+                s.sheet.tabs[s.sheet.active].cols_dirty = true
+                s.sheet.dirty = true
+            } else if s.mouse_down && !s.editing {
+                if hit(s, x, y) is .Some(a) { s.ext = a }
+            }
+        }
+        .Release => {
+            if s.resizing is .Some(rz) {
+                s.status = "Column ${sheet.model.col_name(rz.0)} width ${sheet.formula.num_raw(s.sheet.tabs[s.sheet.active].widths.lookup(rz.0) ?? 0.0)}"
+                s.sheet.fit_rows(.None)
+            }
+            s.resizing = .None
+            s.mouse_down = false
+        }
+        .Tool { op, arg } => tool(mut s, op, arg)
         .Key { key, mods, w, h } => {
             s.grid_w = w
             s.grid_h = h
@@ -305,7 +369,117 @@ priv fn commit(mut s: sheet.input.State) {
         s.sheet.set(s.cur.row, s.cur.col, s.buf)
         s.editing = false
         s.buf = ""
+        s.sheet.fit_rows(.Some(sheet.model.Range { top: s.cur.row, left: 0, bottom: s.cur.row, right: 0 }))
     }
+}
+
+/// The column whose right header edge is within 4 points of x.
+pub fn edge_col(s: sheet.input.State, x: f32) -> Option<u64> {
+    let xx = HDR_W
+    for c in vis_cols(s, x + 8.0) {
+        xx += col_w(s, c)
+        if std.f32.abs(x - xx) <= 4.0 { return .Some(c) }
+    }
+    .None
+}
+
+/// A cell inside a merged range stands for the range's top-left cell.
+pub fn snap(s: sheet.input.State, a: sheet.model.Addr) -> sheet.model.Addr {
+    match s.sheet.merge_at(a.row, a.col) {
+        .Some(m) => sheet.model.Addr { row: m.top, col: m.left }
+        .None => a
+    }
+}
+
+priv fn on_off(s: sheet.input.State, op: str) -> bool {
+    let lk = s.sheet.look(s.cur.row, s.cur.col)
+    if op == "bold" { return !lk.bold }
+    if op == "italic" { return !lk.italic }
+    if op == "underline" { return !lk.underline }
+    if op == "strike" { return !lk.strike }
+    !lk.wrap
+}
+
+/// A toolbar or shortcut command on the selection.
+pub fn tool(mut s: sheet.input.State, op: str, arg: str) {
+    commit(mut s)
+    let r = s.selection()
+    if op == "menu" {
+        s.menu = if s.menu == arg { "" } else { arg.clone() }
+        return
+    }
+    s.menu = ""
+    let e: Option<sheet.xlsx.Edit> = if op == "bold" {
+        .Some(.Bold { on: on_off(s, op) })
+    } else if op == "italic" {
+        .Some(.Italic { on: on_off(s, op) })
+    } else if op == "underline" {
+        .Some(.Underline { on: on_off(s, op) })
+    } else if op == "strike" {
+        .Some(.Strike { on: on_off(s, op) })
+    } else if op == "wrap" {
+        .Some(.Wrap { on: on_off(s, op) })
+    } else if op == "fill" {
+        .Some(.Fill { argb: arg.clone() })
+    } else if op == "color" {
+        .Some(.FontColor { argb: arg.clone() })
+    } else if op == "align" {
+        .Some(.HAlign { a: arg.clone() })
+    } else if op == "valign" {
+        .Some(.VAlign { a: arg.clone() })
+    } else if op == "format" {
+        .Some(.Format { code: arg.clone() })
+    } else if op == "size" {
+        .Some(.Size { pt: sheet.formula.parse_number(arg) ?? 11.0 })
+    } else { .None }
+    if e is .Some(edit) {
+        s.sheet.format_range(r, edit)
+        s.status = "${op_label(op)} ${r.name()}"
+        return
+    }
+    if op == "border" {
+        let parts = arg.split(":")
+        let kind = parts[0].clone()
+        let style = if parts.len() > 1 { parts[1].clone() } else { "thin" }
+        s.sheet.border_range(r, kind, style)
+        s.status = "Borders ${r.name()}"
+    } else if op == "merge" {
+        if s.sheet.merge_at(s.cur.row, s.cur.col) is .Some(m) {
+            s.sheet.unmerge(m)
+            s.status = "Unmerged ${m.name()}"
+        } else if r.top != r.bottom || r.left != r.right {
+            s.sheet.merge(r)
+            s.cur = sheet.model.Addr { row: r.top, col: r.left }
+            s.ext = s.cur
+            s.status = "Merged ${r.name()}"
+        }
+    } else if op == "freeze" {
+        let old_r = s.sheet.tabs[s.sheet.active].freeze_rows
+        let old_c = s.sheet.tabs[s.sheet.active].freeze_cols
+        let on = old_r == 0 && old_c == 0
+        s.sheet.tabs[s.sheet.active].freeze_rows = if on { s.cur.row } else { 0 }
+        s.sheet.tabs[s.sheet.active].freeze_cols = if on { s.cur.col } else { 0 }
+        s.sheet.tabs[s.sheet.active].panes_dirty = true
+        s.sheet.dirty = true
+        if on {
+            s.top = std.num.max<u64>(s.top, s.cur.row)
+            s.left = std.num.max<u64>(s.left, s.cur.col)
+        } else {
+            // Not scrolled past the old panes: show the sheet from the top again.
+            if s.top == old_r { s.top = 0 }
+            if s.left == old_c { s.left = 0 }
+        }
+        s.status = if on { "Froze panes above and left of ${sheet.model.addr_name(s.cur.row, s.cur.col)}" } else { "Unfroze panes" }
+    }
+}
+
+priv fn op_label(op: str) -> str {
+    if op == "format" { return "Number format" }
+    if op == "fill" { return "Fill" }
+    if op == "color" { return "Font colour" }
+    if op == "align" || op == "valign" { return "Aligned" }
+    if op.is_empty() { return "" }
+    "${std.text.upper(op[0..1].clone())}${op[1..]}"
 }
 
 priv fn cancel(mut s: sheet.input.State) {
@@ -317,6 +491,9 @@ priv fn on_key(mut s: sheet.input.State, key: ui.KeyIn, mods: ui.Mods) {
     if mods.cmd {
         match key {
             .Char { ch } if ch == 'c' => copy(mut s, false)
+            .Char { ch } if ch == 'b' => tool(mut s, "bold", "")
+            .Char { ch } if ch == 'i' => tool(mut s, "italic", "")
+            .Char { ch } if ch == 'u' => tool(mut s, "underline", "")
             .Char { ch } if ch == 'o' => s.want_file = "open"
             .Char { ch } if ch == 's' || ch == 'S' => s.want_file = if mods.shift || ch == 'S' { "save_as" } else { "save" }
             .Char { ch } if ch == 'x' => copy(mut s, true)
@@ -397,6 +574,16 @@ priv fn move_by(mut s: sheet.input.State, step: sheet.input.Step, n: u64, extend
     let p = if extend { s.ext } else { s.cur }
     let row = p.row
     let col = p.col
+    // Leaving a merged range starts from its far edge.
+    if !extend {
+        if s.sheet.merge_at(row, col) is .Some(m) {
+            match step {
+                .Down => row = m.bottom
+                .Right => col = m.right
+                _ => {}
+            }
+        }
+    }
     match step {
         .Up => row = if row >= n { row - n } else { 0 }
         .Down => row = std.num.min<u64>(row + n, sheet.model.ROWS - 1)
@@ -406,8 +593,9 @@ priv fn move_by(mut s: sheet.input.State, step: sheet.input.Step, n: u64, extend
     jump(mut s, sheet.model.Addr { row, col }, extend)
 }
 
-priv fn jump(mut s: sheet.input.State, a: sheet.model.Addr, extend: bool) {
+priv fn jump(mut s: sheet.input.State, a0: sheet.model.Addr, extend: bool) {
     commit(mut s)
+    let a = if extend { a0 } else { snap(s, a0) }
     if extend {
         s.ext = a
     } else {

@@ -1,0 +1,813 @@
+/// Cell styles from xl/styles.xml: fonts, fills, borders, number formats,
+/// alignment, and the colours they name (rgb, theme + tint, indexed).
+namespace sheet.xlsx
+
+/// The 64 legacy indexed colours (ARGB), then 64 = system text, 65 = system background.
+pub fn indexed_color(i: u64) -> str {
+    let t = [
+        "FF000000", "FFFFFFFF", "FFFF0000", "FF00FF00", "FF0000FF", "FFFFFF00", "FFFF00FF", "FF00FFFF",
+        "FF000000", "FFFFFFFF", "FFFF0000", "FF00FF00", "FF0000FF", "FFFFFF00", "FFFF00FF", "FF00FFFF",
+        "FF800000", "FF008000", "FF000080", "FF808000", "FF800080", "FF008080", "FFC0C0C0", "FF808080",
+        "FF9999FF", "FF993366", "FFFFFFCC", "FFCCFFFF", "FF660066", "FFFF8080", "FF0066CC", "FFCCCCFF",
+        "FF000080", "FFFF00FF", "FFFFFF00", "FF00FFFF", "FF800080", "FF800000", "FF008080", "FF0000FF",
+        "FF00CCFF", "FFCCFFFF", "FFCCFFCC", "FFFFFF99", "FF99CCFF", "FFFF99CC", "FFCC99FF", "FFFFCC99",
+        "FF3366FF", "FF33CCCC", "FF99CC00", "FFFFCC00", "FFFF9900", "FFFF6600", "FF666699", "FF969696",
+        "FF003366", "FF339966", "FF003300", "FF333300", "FF993300", "FF993366", "FF333399", "FF333333",
+    ]
+    if i < 64 { return t[i].clone() }
+    if i == 65 { return "FFFFFFFF" }
+    "FF000000"
+}
+
+/// One `<font>`: the flags the app edits, plus every other child kept as written.
+pub struct XFont {
+    pub b: bool = false
+    pub i: bool = false
+    /// Underline kind ("single", "double", ...), or "" for none.
+    pub u: str = ""
+    pub strike: bool = false
+    pub sz: f64 = 11.0
+    /// The `<color .../>` element, or "".
+    pub color: str = ""
+    /// Other children (`name`, `family`, `scheme`, ...), as written.
+    pub rest: str = ""
+}
+
+/// One `<fill>`: a pattern fill, or any other fill kept as written in `raw`.
+pub struct XFill {
+    pub pattern: str = "none"
+    pub fg: str = ""
+    pub bg: str = ""
+    pub raw: str = ""
+}
+
+/// One side of a border: its line style ("" none) and `<color/>` element.
+pub struct XSide {
+    pub style: str = ""
+    pub color: str = ""
+}
+
+pub struct XBorder {
+    pub left: sheet.xlsx.XSide = XSide {}
+    pub right: sheet.xlsx.XSide = XSide {}
+    pub top: sheet.xlsx.XSide = XSide {}
+    pub bottom: sheet.xlsx.XSide = XSide {}
+    /// `diagonal`, `vertical`, `horizontal` children, as written.
+    pub rest: str = "<diagonal/>"
+    /// Attributes of `<border>` (diagonalUp ...), as written.
+    pub attrs: str = ""
+}
+
+/// One `cellXfs` entry.
+pub struct Xf {
+    pub num: u64 = 0
+    pub font: u64 = 0
+    pub fill: u64 = 0
+    pub border: u64 = 0
+    pub xf_id: str = "0"
+    pub h: str = ""
+    pub v: str = ""
+    pub wrap: bool = false
+    pub indent: u64 = 0
+    /// Other alignment attributes (textRotation, shrinkToFit ...), as written.
+    pub al_rest: str = ""
+    /// The `<protection>` element, or "".
+    pub prot: str = ""
+    /// Other `<xf>` attributes kept (quotePrefix ...).
+    pub keep_attrs: str = ""
+}
+
+/// One border edge as drawn: line style and ARGB colour.
+pub struct Edge {
+    pub style: str = ""
+    pub color: str = ""
+}
+
+/// What a cell style looks like, resolved for drawing.
+pub struct Look {
+    pub bold: bool = false
+    pub italic: bool = false
+    pub underline: bool = false
+    pub strike: bool = false
+    pub size: f64 = 11.0
+    /// ARGB hex, "" for the default ink.
+    pub color: str = ""
+    /// ARGB hex, "" for no fill.
+    pub fill: str = ""
+    pub left: sheet.xlsx.Edge = Edge {}
+    pub right: sheet.xlsx.Edge = Edge {}
+    pub top: sheet.xlsx.Edge = Edge {}
+    pub bottom: sheet.xlsx.Edge = Edge {}
+    pub h: str = ""
+    pub v: str = ""
+    pub wrap: bool = false
+    pub indent: u64 = 0
+    /// The number format code ("General" by default).
+    pub fmt: str = "General"
+}
+
+/// The workbook's style table.
+pub struct Styles {
+    pub fonts: Vec<sheet.xlsx.XFont> = []
+    pub fills: Vec<sheet.xlsx.XFill> = []
+    pub borders: Vec<sheet.xlsx.XBorder> = []
+    pub xfs: Vec<sheet.xlsx.Xf> = []
+    /// Custom number formats by id.
+    pub fmts: Map<u64, str> = Map.new()
+    /// Theme colours in clrScheme order (dk1 lt1 dk2 lt2 accent1-6 hlink folHlink), RRGGBB.
+    pub theme: Vec<str> = []
+    /// `looks[i]` is how cellXfs entry i draws.
+    pub looks: Vec<sheet.xlsx.Look> = []
+    /// How many of each the file had; later entries were added by edits.
+    pub base_fonts: u64 = 0
+    pub base_fills: u64 = 0
+    pub base_borders: u64 = 0
+    pub base_xfs: u64 = 0
+    pub base_fmts: Vec<u64> = []
+    /// The file's styles.xml text, or "" for a new workbook.
+    pub xml: str = ""
+}
+
+/// The table of a new workbook: one font, the two required fills, no border.
+pub fn Styles.new() -> sheet.xlsx.Styles {
+    let st = Styles {}
+    st.fonts.push(XFont { color: "<color theme=\"1\"/>", rest: "<name val=\"Calibri\"/><family val=\"2\"/><scheme val=\"minor\"/>" })
+    st.fills.push(XFill { pattern: "none" })
+    st.fills.push(XFill { pattern: "gray125" })
+    st.borders.push(XBorder {})
+    st.xfs.push(Xf {})
+    st.theme = default_theme()
+    st.relook()
+    st
+}
+
+priv fn default_theme() -> Vec<str> {
+    ["000000", "FFFFFF", "44546A", "E7E6E6", "4472C4", "ED7D31", "A5A5A5", "FFC000", "5B9BD5", "70AD47", "0563C1", "954F72"]
+}
+
+// ---------- reading ----------
+
+/// End offset of the element whose start tag `e` was just read from `r`.
+priv fn elem_end(mut r: sheet.xlsx.XReader, e: sheet.xlsx.XEvent) -> u64 {
+    if e.kind == XKind.Empty { return e.end }
+    let depth: u64 = 1
+    loop {
+        let x = r.next()
+        if x.kind == XKind.Open { depth += 1 }
+        if x.kind == XKind.Close {
+            depth -= 1
+            if depth == 0 { return x.end }
+        }
+        if x.kind == XKind.End { return x.end }
+    }
+}
+
+/// The raw XML of each direct child of the first `<container>` element.
+pub fn children_of(xml: str, container: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let r = XReader.new(xml)
+    loop {
+        let e = r.next()
+        if e.kind == XKind.End { return out }
+        if e.name == container && e.kind == XKind.Empty { return out }
+        if e.name == container && e.kind == XKind.Open {
+            loop {
+                let c = r.next()
+                if c.kind == XKind.End || c.kind == XKind.Close { return out }
+                if c.kind == XKind.Open || c.kind == XKind.Empty {
+                    let end = elem_end(mut r, c)
+                    out.push(xml[c.start..end].clone())
+                }
+            }
+        }
+    }
+}
+
+/// The start tag (name and attributes) and the children of one element's raw XML.
+priv fn split_elem(raw: str) -> (str, Vec<(str, str, str)>) {
+    let kids: Vec<(str, str, str)> = []
+    let r = XReader.new(raw)
+    let first = r.next()
+    while first.kind == XKind.Text { first = r.next() }
+    let attrs = first.attrs.clone()
+    if first.kind != XKind.Open { return (attrs, kids) }
+    loop {
+        let c = r.next()
+        if c.kind == XKind.End || c.kind == XKind.Close { break }
+        if c.kind == XKind.Open || c.kind == XKind.Empty {
+            let end = elem_end(mut r, c)
+            kids.push((c.name.clone(), c.attrs.clone(), raw[c.start..end].clone()))
+        }
+    }
+    (attrs, kids)
+}
+
+priv fn flag(attrs: str) -> bool {
+    let v = attr(attrs, "val") ?? "1"
+    v != "0" && v != "false"
+}
+
+pub fn parse_font(raw: str) -> sheet.xlsx.XFont {
+    let f = XFont { sz: 11.0 }
+    let (_, kids) = split_elem(raw)
+    for k in kids {
+        if k.0 == "b" { f.b = flag(k.1) } else if k.0 == "i" { f.i = flag(k.1) } else if k.0 == "strike" { f.strike = flag(k.1) } else if k.0 == "u" {
+            let v = attr(k.1, "val") ?? "single"
+            f.u = if v == "none" { "" } else { v }
+        } else if k.0 == "sz" {
+            f.sz = sheet.formula.parse_number(attr(k.1, "val") ?? "11") ?? 11.0
+        } else if k.0 == "color" {
+            f.color = k.2.clone()
+        } else {
+            f.rest.push(k.2)
+        }
+    }
+    f
+}
+
+pub fn parse_fill(raw: str) -> sheet.xlsx.XFill {
+    let (_, kids) = split_elem(raw)
+    for k in kids {
+        if k.0 == "patternFill" {
+            let f = XFill { pattern: attr(k.1, "patternType") ?? "none" }
+            let (_, pk) = split_elem(k.2)
+            for p in pk {
+                if p.0 == "fgColor" { f.fg = p.2.clone() }
+                if p.0 == "bgColor" { f.bg = p.2.clone() }
+            }
+            // patternFill without a type but with colours (as in dxf) counts as solid.
+            if (attr(k.1, "patternType") is .None) && !f.fg.is_empty() { f.pattern = "solid" }
+            return f
+        }
+    }
+    XFill { pattern: "", raw: raw.clone() }
+}
+
+priv fn parse_side(attrs: str, raw: str) -> sheet.xlsx.XSide {
+    let s = XSide { style: attr(attrs, "style") ?? "" }
+    let (_, kids) = split_elem(raw)
+    for k in kids {
+        if k.0 == "color" { s.color = k.2.clone() }
+    }
+    s
+}
+
+pub fn parse_border(raw: str) -> sheet.xlsx.XBorder {
+    let (attrs, kids) = split_elem(raw)
+    let b = XBorder { rest: "", attrs: attrs.trim().clone() }
+    for k in kids {
+        if k.0 == "left" || k.0 == "start" { b.left = parse_side(k.1, k.2) } else if k.0 == "right" || k.0 == "end" { b.right = parse_side(k.1, k.2) } else if k.0 == "top" { b.top = parse_side(k.1, k.2) } else if k.0 == "bottom" { b.bottom = parse_side(k.1, k.2) } else {
+            b.rest.push(k.2)
+        }
+    }
+    b
+}
+
+priv fn num_attr(attrs: str, name: str) -> u64 {
+    let v = sheet.formula.parse_number(attr(attrs, name) ?? "0") ?? 0.0
+    if v < 0.0 { 0 } else { std.f64.trunc(v).to_u64() }
+}
+
+pub fn parse_xf(raw: str) -> sheet.xlsx.Xf {
+    let (attrs, kids) = split_elem(raw)
+    let x = Xf { num: num_attr(attrs, "numFmtId"), font: num_attr(attrs, "fontId"), fill: num_attr(attrs, "fillId"), border: num_attr(attrs, "borderId"), xf_id: attr(attrs, "xfId") ?? "0" }
+    for key in ["quotePrefix", "pivotButton"] {
+        if attr(attrs, key) is .Some(v) { x.keep_attrs.push(" $key=\"${escape(v)}\"") }
+    }
+    for k in kids {
+        if k.0 == "alignment" {
+            x.h = attr(k.1, "horizontal") ?? ""
+            x.v = attr(k.1, "vertical") ?? ""
+            let w = attr(k.1, "wrapText") ?? "0"
+            x.wrap = w == "1" || w == "true"
+            x.indent = num_attr(k.1, "indent")
+            for key in ["textRotation", "shrinkToFit", "readingOrder", "justifyLastLine", "relativeIndent"] {
+                if attr(k.1, key) is .Some(v) { x.al_rest.push(" $key=\"${escape(v)}\"") }
+            }
+        } else if k.0 == "protection" {
+            x.prot = k.2.clone()
+        }
+    }
+    x
+}
+
+/// Theme colours from a theme part, in clrScheme order.
+pub fn parse_theme(xml: str) -> Vec<str> {
+    let out = default_theme()
+    if xml.is_empty() { return out }
+    let names = ["dk1", "lt1", "dk2", "lt2", "accent1", "accent2", "accent3", "accent4", "accent5", "accent6", "hlink", "folHlink"]
+    let r = XReader.new(xml)
+    let cur: Option<u64> = .None
+    loop {
+        let e = r.next()
+        if e.kind == XKind.End { break }
+        if e.kind == XKind.Open || e.kind == XKind.Empty {
+            for i in 0..names.len() {
+                if e.name == names[i] { cur = .Some(i) }
+            }
+            if cur is .Some(i) {
+                let v: Option<str> = if e.name == "srgbClr" { attr(e.attrs, "val") } else if e.name == "sysClr" { attr(e.attrs, "lastClr") } else { .None }
+                if v is .Some(c) {
+                    if c.len() == 6 { out[i] = std.text.upper(c) }
+                    cur = .None
+                }
+            }
+        }
+        if e.kind == XKind.Close && e.name == "clrScheme" { break }
+    }
+    out
+}
+
+/// Reads styles.xml (and the theme's colours).
+pub fn parse_styles(xml: str, theme_xml: str) -> sheet.xlsx.Styles {
+    let st = Styles { xml: xml.clone(), theme: parse_theme(theme_xml) }
+    for raw in children_of(xml, "numFmts") {
+        let (attrs, _) = split_elem(raw)
+        let id = num_attr(attrs, "numFmtId")
+        st.fmts.insert(id, attr(attrs, "formatCode") ?? "General")
+        st.base_fmts.push(id)
+    }
+    for raw in children_of(xml, "fonts") { st.fonts.push(parse_font(raw)) }
+    for raw in children_of(xml, "fills") { st.fills.push(parse_fill(raw)) }
+    for raw in children_of(xml, "borders") { st.borders.push(parse_border(raw)) }
+    for raw in children_of(xml, "cellXfs") { st.xfs.push(parse_xf(raw)) }
+    st.base_fonts = st.fonts.len()
+    st.base_fills = st.fills.len()
+    st.base_borders = st.borders.len()
+    st.base_xfs = st.xfs.len()
+    // A table with no entries at all still needs the defaults to draw and edit.
+    if st.fonts.is_empty() { st.fonts.push(XFont { rest: "<name val=\"Calibri\"/>" }) }
+    if st.fills.is_empty() {
+        st.fills.push(XFill { pattern: "none" })
+        st.fills.push(XFill { pattern: "gray125" })
+    }
+    if st.borders.is_empty() { st.borders.push(XBorder {}) }
+    if st.xfs.is_empty() { st.xfs.push(Xf {}) }
+    st.relook()
+    st
+}
+
+// ---------- colours ----------
+
+priv fn hex_val(c: u8) -> u64 {
+    if c >= '0' && c <= '9' { return (c - '0').to_u64() }
+    if c >= 'a' && c <= 'f' { return (c - 'a').to_u64() + 10 }
+    if c >= 'A' && c <= 'F' { return (c - 'A').to_u64() + 10 }
+    0
+}
+
+/// (r, g, b) in 0..255 from "AARRGGBB" or "RRGGBB".
+pub fn rgb_of(argb: str) -> (u64, u64, u64) {
+    let s = if argb.len() >= 8 { argb[argb.len() - 6..].clone() } else { argb.clone() }
+    if s.len() < 6 { return (0, 0, 0) }
+    (hex_val(s.byte(0)) * 16 + hex_val(s.byte(1)), hex_val(s.byte(2)) * 16 + hex_val(s.byte(3)), hex_val(s.byte(4)) * 16 + hex_val(s.byte(5)))
+}
+
+priv fn hex2(v: u64) -> str {
+    let digits = "0123456789ABCDEF"
+    let a = std.num.min<u64>(v, 255)
+    "${digits[a / 16..a / 16 + 1]}${digits[a % 16..a % 16 + 1]}"
+}
+
+priv fn hue(p: f64, q: f64, t0: f64) -> f64 {
+    let t = if t0 < 0.0 { t0 + 1.0 } else if t0 > 1.0 { t0 - 1.0 } else { t0 }
+    if t < 1.0 / 6.0 { return p + (q - p) * 6.0 * t }
+    if t < 0.5 { return q }
+    if t < 2.0 / 3.0 { return p + (q - p) * (2.0 / 3.0 - t) * 6.0 }
+    p
+}
+
+/// Lightens (tint > 0) or darkens (tint < 0) a colour the way theme tints do: on HSL lightness.
+pub fn apply_tint(argb: str, tint: f64) -> str {
+    if tint == 0.0 { return argb.clone() }
+    let (r8, g8, b8) = rgb_of(argb)
+    let r = r8.to_f64() / 255.0
+    let g = g8.to_f64() / 255.0
+    let b = b8.to_f64() / 255.0
+    let mx = std.f64.max(r, std.f64.max(g, b))
+    let mn = std.f64.min(r, std.f64.min(g, b))
+    let l = (mx + mn) / 2.0
+    let h = 0.0
+    let s = 0.0
+    if mx != mn {
+        let d = mx - mn
+        s = if l > 0.5 { d / (2.0 - mx - mn) } else { d / (mx + mn) }
+        h = if mx == r { (g - b) / d + (if g < b { 6.0 } else { 0.0 }) } else if mx == g { (b - r) / d + 2.0 } else { (r - g) / d + 4.0 }
+        h = h / 6.0
+    }
+    let l2 = if tint < 0.0 { l * (1.0 + tint) } else { l * (1.0 - tint) + tint }
+    let (ro, go, bo) = if s == 0.0 { (l2, l2, l2) } else {
+        let q = if l2 < 0.5 { l2 * (1.0 + s) } else { l2 + s - l2 * s }
+        let p = 2.0 * l2 - q
+        (hue(p, q, h + 1.0 / 3.0), hue(p, q, h), hue(p, q, h - 1.0 / 3.0))
+    }
+    "FF${hex2(std.f64.round(ro * 255.0).to_u64())}${hex2(std.f64.round(go * 255.0).to_u64())}${hex2(std.f64.round(bo * 255.0).to_u64())}"
+}
+
+/// The ARGB a `<color>`/`<fgColor>` element names, or "" for automatic / none.
+pub fn Styles.resolve(st: sheet.xlsx.Styles, el: str) -> str {
+    if el.is_empty() { return "" }
+    let r = XReader.new(el)
+    let e = r.next()
+    let a = e.attrs.clone()
+    let base = if attr(a, "rgb") is .Some(c) {
+        if c.len() == 6 { "FF${std.text.upper(c)}" } else { std.text.upper(c) }
+    } else if attr(a, "theme") is .Some(t) {
+        let i = std.f64.trunc(sheet.formula.parse_number(t) ?? 0.0).to_u64()
+        // Index 0/1 and 2/3 are swapped against clrScheme order.
+        let j = if i == 0 { 1u64 } else if i == 1 { 0u64 } else if i == 2 { 3u64 } else if i == 3 { 2u64 } else { i }
+        if j < st.theme.len() { "FF${st.theme[j]}" } else { "" }
+    } else if attr(a, "indexed") is .Some(t) {
+        let i = std.f64.trunc(sheet.formula.parse_number(t) ?? 0.0).to_u64()
+        if i == 64 { "" } else { indexed_color(i) }
+    } else { "" }
+    if base.is_empty() { return base }
+    let tint = sheet.formula.parse_number(attr(a, "tint") ?? "0") ?? 0.0
+    apply_tint(base, tint)
+}
+
+// ---------- looks ----------
+
+/// The format code of a number format id.
+pub fn Styles.fmt_code(st: sheet.xlsx.Styles, id: u64) -> str {
+    if st.fmts.lookup(id) is .Some(c) { return c }
+    let b = sheet.formula.builtin_format(id)
+    if b.is_empty() { "General" } else { b }
+}
+
+priv fn edge(st: sheet.xlsx.Styles, s: sheet.xlsx.XSide) -> sheet.xlsx.Edge {
+    if s.style.is_empty() || s.style == "none" { return Edge {} }
+    let c = st.resolve(s.color)
+    Edge { style: s.style.clone(), color: if c.is_empty() { "FF000000" } else { c } }
+}
+
+pub fn Styles.look_of(st: sheet.xlsx.Styles, x: sheet.xlsx.Xf) -> sheet.xlsx.Look {
+    let lk = Look { h: x.h.clone(), v: x.v.clone(), wrap: x.wrap, indent: x.indent, fmt: st.fmt_code(x.num) }
+    if x.font < st.fonts.len() {
+        let f = st.fonts[x.font]
+        lk.bold = f.b
+        lk.italic = f.i
+        lk.underline = !f.u.is_empty()
+        lk.strike = f.strike
+        lk.size = f.sz
+        lk.color = st.resolve(f.color)
+        // Black text is the default ink; keep "" so the theme draws it.
+        if lk.color == "FF000000" { lk.color = "" }
+    }
+    if x.fill < st.fills.len() {
+        let fl = st.fills[x.fill]
+        if fl.pattern == "solid" {
+            lk.fill = st.resolve(fl.fg)
+            if lk.fill.is_empty() { lk.fill = if fl.fg.is_empty() { "" } else { "FF000000" } }
+        } else if fl.pattern != "none" && !fl.pattern.is_empty() && fl.pattern != "gray125" {
+            // Other patterns: the pattern colour, lightened to suggest the mix.
+            let c = st.resolve(fl.fg)
+            lk.fill = apply_tint(if c.is_empty() { "FF808080" } else { c }, 0.5)
+        } else if !fl.raw.is_empty() {
+            // Gradient: its first stop colour.
+            let r = XReader.new(fl.raw)
+            loop {
+                let e = r.next()
+                if e.kind == XKind.End { break }
+                if e.name == "color" && (e.kind == XKind.Empty || e.kind == XKind.Open) {
+                    lk.fill = st.resolve(fl.raw[e.start..e.end].clone())
+                    break
+                }
+            }
+        }
+    }
+    if x.border < st.borders.len() {
+        let b = st.borders[x.border]
+        lk.left = edge(st, b.left)
+        lk.right = edge(st, b.right)
+        lk.top = edge(st, b.top)
+        lk.bottom = edge(st, b.bottom)
+    }
+    lk
+}
+
+/// Recomputes every look (after loading or adding entries).
+pub fn Styles.relook(mut st: sheet.xlsx.Styles) {
+    let out: Vec<sheet.xlsx.Look> = []
+    for x in st.xfs { out.push(st.look_of(x)) }
+    st.looks = move out
+}
+
+/// How cellXfs entry `id` draws (the default look for an unknown id).
+pub fn Styles.look(st: sheet.xlsx.Styles, id: u64) -> sheet.xlsx.Look {
+    if id < st.looks.len() { return st.looks[id].clone() }
+    if !st.looks.is_empty() { return st.looks[0].clone() }
+    Look {}
+}
+
+// ---------- writing ----------
+
+pub fn font_xml(f: sheet.xlsx.XFont) -> str {
+    let out = "<font>"
+    if f.b { out.push("<b/>") }
+    if f.i { out.push("<i/>") }
+    if f.strike { out.push("<strike/>") }
+    if !f.u.is_empty() { out.push(if f.u == "single" { "<u/>" } else { "<u val=\"${escape(f.u)}\"/>" }) }
+    out.push("<sz val=\"${sheet.formula.num_raw(f.sz)}\"/>")
+    out.push(f.color)
+    out.push(f.rest)
+    out.push("</font>")
+    out
+}
+
+pub fn fill_xml(f: sheet.xlsx.XFill) -> str {
+    if !f.raw.is_empty() { return f.raw.clone() }
+    if f.fg.is_empty() && f.bg.is_empty() { return "<fill><patternFill patternType=\"${escape(f.pattern)}\"/></fill>" }
+    "<fill><patternFill patternType=\"${escape(f.pattern)}\">${f.fg}${f.bg}</patternFill></fill>"
+}
+
+priv fn side_xml(name: str, s: sheet.xlsx.XSide) -> str {
+    if s.style.is_empty() { return "<$name/>" }
+    if s.color.is_empty() { return "<$name style=\"${escape(s.style)}\"/>" }
+    "<$name style=\"${escape(s.style)}\">${s.color}</$name>"
+}
+
+pub fn border_xml(b: sheet.xlsx.XBorder) -> str {
+    let open = if b.attrs.is_empty() { "<border>" } else { "<border ${b.attrs}>" }
+    "$open${side_xml("left", b.left)}${side_xml("right", b.right)}${side_xml("top", b.top)}${side_xml("bottom", b.bottom)}${b.rest}</border>"
+}
+
+pub fn xf_xml(x: sheet.xlsx.Xf) -> str {
+    let out = "<xf numFmtId=\"${x.num}\" fontId=\"${x.font}\" fillId=\"${x.fill}\" borderId=\"${x.border}\" xfId=\"${escape(x.xf_id)}\""
+    if x.num != 0 { out.push(" applyNumberFormat=\"1\"") }
+    if x.font != 0 { out.push(" applyFont=\"1\"") }
+    if x.fill != 0 { out.push(" applyFill=\"1\"") }
+    if x.border != 0 { out.push(" applyBorder=\"1\"") }
+    let al = ""
+    if !x.h.is_empty() { al.push(" horizontal=\"${escape(x.h)}\"") }
+    if !x.v.is_empty() { al.push(" vertical=\"${escape(x.v)}\"") }
+    if x.wrap { al.push(" wrapText=\"1\"") }
+    if x.indent > 0 { al.push(" indent=\"${x.indent}\"") }
+    al.push(x.al_rest)
+    if !al.is_empty() { out.push(" applyAlignment=\"1\"") }
+    if !x.prot.is_empty() { out.push(" applyProtection=\"1\"") }
+    out.push(x.keep_attrs)
+    if al.is_empty() && x.prot.is_empty() {
+        out.push("/>")
+        return out
+    }
+    out.push(">")
+    if !al.is_empty() { out.push("<alignment$al/>") }
+    out.push(x.prot)
+    out.push("</xf>")
+    out
+}
+
+// ---------- editing ----------
+
+/// A formatting change to a cell style.
+pub enum Edit {
+    Bold { on: bool }
+    Italic { on: bool }
+    Underline { on: bool }
+    Strike { on: bool }
+    /// ARGB hex, or "" for automatic.
+    FontColor { argb: str }
+    Size { pt: f64 }
+    /// ARGB hex, or "" for no fill.
+    Fill { argb: str }
+    /// Each side: .None keeps it, .Some("") clears it, .Some("thin") sets it.
+    Sides { left: Option<str>, right: Option<str>, top: Option<str>, bottom: Option<str> }
+    HAlign { a: str }
+    VAlign { a: str }
+    Wrap { on: bool }
+    Format { code: str }
+    Indent { n: u64 }
+}
+
+priv fn Styles.add_font(mut st: sheet.xlsx.Styles, f: sheet.xlsx.XFont) -> u64 {
+    let x = font_xml(f)
+    for i in 0..st.fonts.len() {
+        if font_xml(st.fonts[i]) == x { return i }
+    }
+    st.fonts.push(f.clone())
+    st.fonts.len() - 1
+}
+
+priv fn Styles.add_fill(mut st: sheet.xlsx.Styles, f: sheet.xlsx.XFill) -> u64 {
+    let x = fill_xml(f)
+    for i in 0..st.fills.len() {
+        if fill_xml(st.fills[i]) == x { return i }
+    }
+    st.fills.push(f.clone())
+    st.fills.len() - 1
+}
+
+priv fn Styles.add_border(mut st: sheet.xlsx.Styles, b: sheet.xlsx.XBorder) -> u64 {
+    let x = border_xml(b)
+    for i in 0..st.borders.len() {
+        if border_xml(st.borders[i]) == x { return i }
+    }
+    st.borders.push(b.clone())
+    st.borders.len() - 1
+}
+
+/// The cellXfs id for `x`: an equal existing entry, or a new one.
+pub fn Styles.add_xf(mut st: sheet.xlsx.Styles, x: sheet.xlsx.Xf) -> u64 {
+    let s = xf_xml(x)
+    for i in 0..st.xfs.len() {
+        if xf_xml(st.xfs[i]) == s { return i }
+    }
+    st.xfs.push(x.clone())
+    let lk = st.look_of(x)
+    st.looks.push(lk)
+    st.xfs.len() - 1
+}
+
+/// The number format id for a code: built-in, existing custom, or a new custom id (164 up).
+pub fn Styles.fmt_id(mut st: sheet.xlsx.Styles, code: str) -> u64 {
+    for id in 0..50u64 {
+        if sheet.formula.builtin_format(id) == code { return id }
+    }
+    let top: u64 = 163
+    for id in st.fmts.keys_view() {
+        if st.fmts.lookup(id) == Option<str>.Some(code.clone()) { return id }
+        if id > top { top = id }
+    }
+    st.fmts.insert(top + 1, code.clone())
+    top + 1
+}
+
+priv fn set_side(mut s: sheet.xlsx.XSide, v: Option<str>) {
+    match v {
+        .None => {}
+        .Some(style) => {
+            if style.is_empty() {
+                s.style = ""
+                s.color = ""
+            } else {
+                s.style = style.clone()
+                if s.color.is_empty() { s.color = "<color auto=\"1\"/>" }
+            }
+        }
+    }
+}
+
+/// The style id that is style `id` with `e` applied (shared with any equal style).
+pub fn Styles.apply(mut st: sheet.xlsx.Styles, id: u64, e: sheet.xlsx.Edit) -> u64 {
+    let x = if id < st.xfs.len() { st.xfs[id].clone() } else { st.xfs[0].clone() }
+    let f = if x.font < st.fonts.len() { st.fonts[x.font].clone() } else { st.fonts[0].clone() }
+    match e {
+        .Bold { on } => {
+            f.b = on
+            x.font = st.add_font(f)
+        }
+        .Italic { on } => {
+            f.i = on
+            x.font = st.add_font(f)
+        }
+        .Underline { on } => {
+            f.u = if on { "single" } else { "" }
+            x.font = st.add_font(f)
+        }
+        .Strike { on } => {
+            f.strike = on
+            x.font = st.add_font(f)
+        }
+        .FontColor { argb } => {
+            f.color = if argb.is_empty() { "<color theme=\"1\"/>" } else { "<color rgb=\"${escape(argb)}\"/>" }
+            x.font = st.add_font(f)
+        }
+        .Size { pt } => {
+            f.sz = pt
+            x.font = st.add_font(f)
+        }
+        .Fill { argb } => {
+            let fl = if argb.is_empty() { XFill { pattern: "none" } } else { XFill { pattern: "solid", fg: "<fgColor rgb=\"${escape(argb)}\"/>", bg: "<bgColor indexed=\"64\"/>" } }
+            x.fill = st.add_fill(fl)
+        }
+        .Sides { left, right, top, bottom } => {
+            let b = if x.border < st.borders.len() { st.borders[x.border].clone() } else { XBorder {} }
+            set_side(mut b.left, left)
+            set_side(mut b.right, right)
+            set_side(mut b.top, top)
+            set_side(mut b.bottom, bottom)
+            x.border = st.add_border(b)
+        }
+        .HAlign { a } => x.h = a.clone()
+        .VAlign { a } => x.v = a.clone()
+        .Wrap { on } => x.wrap = on
+        .Format { code } => x.num = st.fmt_id(code)
+        .Indent { n } => x.indent = n
+    }
+    st.add_xf(x)
+}
+
+/// True when edits added entries the file's styles.xml does not have.
+pub fn Styles.added(st: sheet.xlsx.Styles) -> bool {
+    if st.xml.is_empty() { return true }
+    if st.fonts.len() > st.base_fonts || st.fills.len() > st.base_fills || st.borders.len() > st.base_borders || st.xfs.len() > st.base_xfs { return true }
+    for id in st.fmts.keys_view() {
+        if !st.base_fmts.contains(id) { return true }
+    }
+    false
+}
+
+/// Puts `items` at the end of the first `<tag>` element and sets its count.
+priv fn insert_into(xml: str, tag: str, items: str, count: u64, after_tag: str) -> str {
+    let r = XReader.new(xml)
+    loop {
+        let e = r.next()
+        if e.kind == XKind.End { break }
+        if e.name == tag && e.kind == XKind.Empty {
+            return "${xml[0..e.start]}<$tag count=\"$count\">$items</$tag>${xml[e.end..]}"
+        }
+        if e.name == tag && e.kind == XKind.Open {
+            let depth: u64 = 1
+            let close: u64 = xml.len()
+            loop {
+                let c = r.next()
+                if c.kind == XKind.End { break }
+                if c.kind == XKind.Open { depth += 1 }
+                if c.kind == XKind.Close {
+                    depth -= 1
+                    if depth == 0 {
+                        close = c.start
+                        break
+                    }
+                }
+            }
+            let head = with_count(xml[e.start..e.end].clone(), count)
+            return "${xml[0..e.start]}$head${xml[e.end..close]}$items${xml[close..]}"
+        }
+    }
+    // No such element: add it after `after_tag` (the root start tag when "").
+    let r2 = XReader.new(xml)
+    loop {
+        let e = r2.next()
+        if e.kind == XKind.End { break }
+        if (after_tag.is_empty() && e.name == "styleSheet" && e.kind == XKind.Open) || (!after_tag.is_empty() && e.name == after_tag && e.kind == XKind.Close) {
+            return "${xml[0..e.end]}<$tag count=\"$count\">$items</$tag>${xml[e.end..]}"
+        }
+    }
+    xml.clone()
+}
+
+/// A start tag with its count attribute set.
+priv fn with_count(tag: str, count: u64) -> str {
+    let p = tag.find(" count=") ?? {
+        let end = if tag.ends_with("/>") { tag.len() - 2 } else { tag.len() - 1 }
+        return "${tag[0..end]} count=\"$count\"${tag[end..]}"
+    }
+    let q = tag.byte(p + 7)
+    let close = std.text.find_from(tag, if q == '\'' { "'" } else { "\"" }, p + 8) ?? return tag.clone()
+    "${tag[0..p]} count=\"$count\"${tag[close + 1..]}"
+}
+
+/// styles.xml for saving: the file's own text with added entries appended
+/// (ids already in use keep their meaning), or a full table for a new workbook.
+pub fn Styles.to_xml(st: sheet.xlsx.Styles) -> str {
+    if st.xml.is_empty() { return st.full_xml() }
+    if !st.added() { return st.xml.clone() }
+    let out = st.xml.clone()
+    let nf = ""
+    let ids: Vec<u64> = []
+    for id in st.fmts.keys_view() { ids.push(id) }
+    ids.sort()
+    for id in ids {
+        if !st.base_fmts.contains(id) { nf.push("<numFmt numFmtId=\"$id\" formatCode=\"${escape(st.fmts.lookup(id) ?? "")}\"/>") }
+    }
+    if !nf.is_empty() { out = insert_into(out, "numFmts", nf, st.fmts.len(), "") }
+    let add = ""
+    for i in st.base_fonts..st.fonts.len() { add.push(font_xml(st.fonts[i])) }
+    if !add.is_empty() { out = insert_into(out, "fonts", add, st.fonts.len(), "numFmts") }
+    add = ""
+    for i in st.base_fills..st.fills.len() { add.push(fill_xml(st.fills[i])) }
+    if !add.is_empty() { out = insert_into(out, "fills", add, st.fills.len(), "fonts") }
+    add = ""
+    for i in st.base_borders..st.borders.len() { add.push(border_xml(st.borders[i])) }
+    if !add.is_empty() { out = insert_into(out, "borders", add, st.borders.len(), "fills") }
+    add = ""
+    for i in st.base_xfs..st.xfs.len() { add.push(xf_xml(st.xfs[i])) }
+    if !add.is_empty() { out = insert_into(out, "cellXfs", add, st.xfs.len(), "cellStyleXfs") }
+    out
+}
+
+/// A complete styles.xml from the table.
+pub fn Styles.full_xml(st: sheet.xlsx.Styles) -> str {
+    let out = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<styleSheet xmlns=\"$NS_MAIN\">"
+    if !st.fmts.is_empty() {
+        let ids: Vec<u64> = []
+        for id in st.fmts.keys_view() { ids.push(id) }
+        ids.sort()
+        out.push("<numFmts count=\"${ids.len()}\">")
+        for id in ids { out.push("<numFmt numFmtId=\"$id\" formatCode=\"${escape(st.fmts.lookup(id) ?? "")}\"/>") }
+        out.push("</numFmts>")
+    }
+    out.push("<fonts count=\"${st.fonts.len()}\">")
+    for f in st.fonts { out.push(font_xml(f)) }
+    out.push("</fonts><fills count=\"${st.fills.len()}\">")
+    for f in st.fills { out.push(fill_xml(f)) }
+    out.push("</fills><borders count=\"${st.borders.len()}\">")
+    for b in st.borders { out.push(border_xml(b)) }
+    out.push("</borders><cellStyleXfs count=\"1\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/></cellStyleXfs>")
+    out.push("<cellXfs count=\"${st.xfs.len()}\">")
+    for x in st.xfs { out.push(xf_xml(x)) }
+    out.push("</cellXfs><cellStyles count=\"1\"><cellStyle name=\"Normal\" xfId=\"0\" builtinId=\"0\"/></cellStyles></styleSheet>")
+    out
+}

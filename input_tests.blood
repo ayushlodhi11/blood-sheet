@@ -152,3 +152,65 @@ test "cmd o and cmd s ask the host for file commands" {
     update(mut s, Msg.Key { key: .Char { ch: 's' }, mods: ui.Mods { cmd: true, shift: true }, w: 1000.0, h: 600.0 })
     assert s.want_file == "save_as"
 }
+
+test "cmd+B and cmd+I toggle bold and italic on the selection" {
+    let s = State {}
+    typed(mut s, "a")
+    key(mut s, .Up)
+    update(mut s, Msg.Key { key: .Right, mods: ui.Mods { shift: true }, w: 1000.0, h: 600.0 })
+    cmd(mut s, 'b')
+    assert s.sheet.look(0, 0).bold && s.sheet.look(0, 1).bold
+    cmd(mut s, 'b')
+    assert !s.sheet.look(0, 0).bold
+    cmd(mut s, 'i')
+    assert s.sheet.look(0, 1).italic
+    // One new format for the whole range, not one per cell.
+    assert s.sheet.xf(0, 0) == s.sheet.xf(0, 1)
+}
+
+test "a merged range selects as one cell and edits its top-left cell" {
+    let s = State {}
+    go(mut s, 1, 1)
+    update(mut s, Msg.Key { key: .Right, mods: ui.Mods { shift: true }, w: 1000.0, h: 600.0 })
+    tool(mut s, "merge", "")
+    assert s.sheet.tabs[0].merges.len() == 1
+    // Arriving at the right half snaps to B2 and selects B2:C2.
+    go(mut s, 1, 3)
+    key(mut s, .Left)
+    assert s.cur == sheet.model.Addr { row: 1, col: 1 }
+    assert s.selection().name() == "B2:C2"
+    typed(mut s, "x")
+    key(mut s, .Enter)
+    assert s.sheet.get(1, 1) == "x"
+    assert s.sheet.get(1, 2) == ""
+    // Tab leaves the merge from its right edge.
+    go(mut s, 1, 1)
+    key(mut s, .Tab)
+    assert s.cur == sheet.model.Addr { row: 1, col: 3 }
+    go(mut s, 1, 1)
+    tool(mut s, "merge", "")
+    assert s.sheet.tabs[0].merges.len() == 0
+}
+
+test "toolbar: number format, fill, freeze and column resize" {
+    let s = State {}
+    typed(mut s, "0.25")
+    key(mut s, .Enter)
+    key(mut s, .Up)
+    tool(mut s, "format", "0.00%")
+    assert s.sheet.shown(0, 0) == "25.00%"
+    tool(mut s, "fill", "FFFFE699")
+    assert s.sheet.look(0, 0).fill == "FFFFE699"
+    go(mut s, 1, 1)
+    tool(mut s, "freeze", "")
+    assert s.sheet.tabs[0].freeze_rows == 1 && s.sheet.tabs[0].freeze_cols == 1
+    tool(mut s, "freeze", "")
+    assert s.sheet.tabs[0].freeze_rows == 0
+    // Drag column A's right header edge 48 points to the right.
+    let edge = HDR_W + col_w(s, 0)
+    update(mut s, Msg.Press { x: edge, y: 10.0, w: 1000.0, h: 600.0, shift: false, clicks: 1 })
+    update(mut s, Msg.Drag { x: edge + 48.0, y: 10.0 })
+    update(mut s, Msg.Release)
+    assert col_w(s, 0) > 140.0 && col_w(s, 0) < 146.0
+    assert s.sheet.tabs[0].cols_dirty
+}

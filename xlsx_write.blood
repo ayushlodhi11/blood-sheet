@@ -45,7 +45,7 @@ pub fn save_bytes(s: sheet.model.Sheet) -> Vec<u8> {
     for k in 0..s.tabs.len() {
         let data = sheet_data(s, k, mut ss, use_sst)
         if s.doc.loaded && k < s.doc.sheets.len() {
-            sheet_xml.push(splice_sheet(s.doc.sheets[k].xml, data.0, data.1))
+            sheet_xml.push(relayout(s.tabs[k], splice_sheet(s.doc.sheets[k].xml, data.0, data.1)))
         } else {
             sheet_xml.push(new_sheet_xml(s, k, data.0, data.1))
         }
@@ -60,6 +60,8 @@ pub fn save_bytes(s: sheet.model.Sheet) -> Vec<u8> {
             std.bytes.of_str(full_calc_on_load(std.text.from_utf8_lossy(p.data.view_of())))
         } else if p.name == s.doc.sst_path {
             std.bytes.of_str(ss.xml())
+        } else if p.name == s.doc.styles_path {
+            std.bytes.of_str(s.styles.to_xml())
         } else if p.name == "[Content_Types].xml" {
             std.bytes.of_str(drop_elements(std.text.from_utf8_lossy(p.data.view_of()), Drop { tag: "Override", key: "PartName", needle: "calcChain" }))
         } else if p.name.ends_with(".rels") {
@@ -76,7 +78,34 @@ pub fn save_bytes(s: sheet.model.Sheet) -> Vec<u8> {
         }
         out.push(ZipEntry { name: p.name.clone(), data })
     }
+    // A file without a styles part gets one once cells carry styles.
+    if s.doc.styles_path.is_empty() && s.styles.xfs.len() > 1 { add_styles_part(mut out, s) }
     zip(out)
+}
+
+/// Adds xl/styles.xml with its relationship and content type.
+priv fn add_styles_part(mut out: Vec<sheet.xlsx.ZipEntry>, s: sheet.model.Sheet) {
+    let rels_path = "${dir_of(s.doc.workbook_path)}/_rels/${s.doc.workbook_path[dir_of(s.doc.workbook_path).len() + 1..]}.rels"
+    let target = "styles.xml"
+    let part = resolve(dir_of(s.doc.workbook_path), target)
+    for k in 0..out.len() {
+        let text = std.text.from_utf8_lossy(out[k].data.view_of())
+        if out[k].name == "[Content_Types].xml" {
+            out[k].data = std.bytes.of_str(text.replace("</Types>", "<Override PartName=\"/$part\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml\"/></Types>"))
+        } else if out[k].name == rels_path {
+            out[k].data = std.bytes.of_str(text.replace("</Relationships>", "<Relationship Id=\"rIdStyles1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles\" Target=\"$target\"/></Relationships>"))
+        }
+    }
+    out.push(ZipEntry { name: part, data: std.bytes.of_str(s.styles.to_xml()) })
+}
+
+/// Row attributes for a sheet that has no original XML: height, hidden, style.
+priv fn new_row_attrs(t: sheet.model.Tab, r: u64) -> str {
+    let a = ""
+    if t.heights.lookup(r) is .Some(h) { a.push(" ht=\"${sheet.formula.num_raw(h)}\" customHeight=\"1\"") }
+    if t.hidden_rows.contains(r) { a.push(" hidden=\"1\"") }
+    if t.row_styles.lookup(r) is .Some(st) { a.push(" s=\"$st\" customFormat=\"1\"") }
+    a
 }
 
 /// `<sheetData>` for sheet k, and its used range ("A1:D7", or "" when empty).
@@ -94,7 +123,14 @@ priv fn sheet_data(s: sheet.model.Sheet, k: u64, mut ss: sheet.xlsx.Strings, use
             if !x.style.is_empty() { add_cell(mut rows, a.row - base, a.col) }
         }
     }
-    let part_rows: Map<u64, str> = if k < s.doc.sheets.len() { s.doc.sheets[k].rows.clone() } else { Map.new() }
+    let fresh = !(s.doc.loaded && k < s.doc.sheets.len())
+    let part_rows: Map<u64, str> = if !fresh { s.doc.sheets[k].rows.clone() } else { Map.new() }
+    if fresh {
+        let t = s.tabs[k]
+        for r in t.heights.keys_view() { part_rows.insert(r, new_row_attrs(t, r)) }
+        for r in t.hidden_rows.keys_view() { part_rows.insert(r, new_row_attrs(t, r)) }
+        for r in t.row_styles.keys_view() { part_rows.insert(r, new_row_attrs(t, r)) }
+    }
     let row_ids: Vec<u64> = []
     for r in rows.keys_view() { row_ids.push(r) }
     for r in part_rows.keys_view() {
@@ -302,6 +338,121 @@ pub fn drop_elements(xml: str, d: sheet.xlsx.Drop) -> str {
     out
 }
 
+/// `<cols>` for a tab's widths, hidden columns and column styles ("" when none).
+pub fn cols_xml(t: sheet.model.Tab) -> str {
+    let cols: Vec<u64> = []
+    for c in t.widths.keys_view() { cols.push(c) }
+    for c in t.hidden.keys_view() {
+        if !cols.contains(c) { cols.push(c) }
+    }
+    for c in t.col_styles.keys_view() {
+        if !cols.contains(c) { cols.push(c) }
+    }
+    if cols.is_empty() { return "" }
+    cols.sort()
+    let out = "<cols>"
+    for c in cols {
+        let w = t.widths.lookup(c) ?? sheet.model.DEFAULT_WIDTH
+        out.push("<col min=\"${c + 1}\" max=\"${c + 1}\" width=\"${sheet.formula.num_raw(w)}\"")
+        if t.col_styles.lookup(c) is .Some(st) { out.push(" style=\"$st\"") }
+        if t.widths.contains(c) { out.push(" customWidth=\"1\"") }
+        if t.hidden.contains(c) { out.push(" hidden=\"1\"") }
+        out.push("/>")
+    }
+    out.push("</cols>")
+    out
+}
+
+/// `<mergeCells>` for a tab ("" when none).
+pub fn merges_xml(t: sheet.model.Tab) -> str {
+    if t.merges.is_empty() { return "" }
+    let out = "<mergeCells count=\"${t.merges.len()}\">"
+    for m in t.merges { out.push("<mergeCell ref=\"${m.name()}\"/>") }
+    out.push("</mergeCells>")
+    out
+}
+
+/// The frozen `<pane>` for a tab ("" when nothing is frozen).
+pub fn pane_xml(t: sheet.model.Tab) -> str {
+    if t.freeze_rows == 0 && t.freeze_cols == 0 { return "" }
+    let pane = if t.freeze_rows > 0 && t.freeze_cols > 0 { "bottomRight" } else if t.freeze_rows > 0 { "bottomLeft" } else { "topRight" }
+    let out = "<pane"
+    if t.freeze_cols > 0 { out.push(" xSplit=\"${t.freeze_cols}\"") }
+    if t.freeze_rows > 0 { out.push(" ySplit=\"${t.freeze_rows}\"") }
+    out.push(" topLeftCell=\"${sheet.model.addr_name(t.freeze_rows, t.freeze_cols)}\" activePane=\"$pane\" state=\"frozen\"/>")
+    out
+}
+
+/// Elements that come after `<mergeCells>` in a worksheet.
+priv fn after_merges() -> Vec<str> {
+    ["phoneticPr", "conditionalFormatting", "dataValidations", "hyperlinks", "printOptions", "pageMargins", "pageSetup", "headerFooter", "rowBreaks", "colBreaks", "customProperties", "cellWatches", "ignoredErrors", "smartTags", "drawing", "legacyDrawing", "legacyDrawingHF", "picture", "oleObjects", "controls", "webPublishItems", "tableParts", "extLst"]
+}
+
+/// Replaces the first `<tag>` element with `new_xml` (which may be ""), or
+/// inserts it before the first of `before` (else before the root's end).
+pub fn replace_element(xml: str, tag: str, new_xml: str, before: Vec<str>) -> str {
+    let r = XReader.new(xml)
+    let insert_at: Option<u64> = .None
+    let root_end: u64 = xml.len()
+    loop {
+        let e = r.next()
+        if e.kind == XKind.End { break }
+        if e.name == tag && (e.kind == XKind.Open || e.kind == XKind.Empty) {
+            let start = e.start
+            let end = e.end
+            if e.kind == XKind.Open {
+                r.skip()
+                end = r.pos
+            }
+            return "${xml[0..start]}$new_xml${xml[end..]}"
+        }
+        if insert_at is .None && (e.kind == XKind.Open || e.kind == XKind.Empty) && before.contains(e.name) { insert_at = .Some(e.start) }
+        if e.kind == XKind.Close && e.name == "worksheet" { root_end = e.start }
+    }
+    if new_xml.is_empty() { return xml.clone() }
+    let at = insert_at ?? root_end
+    "${xml[0..at]}$new_xml${xml[at..]}"
+}
+
+/// Writes a tab's frozen pane into the first `<sheetView>`, dropping its old
+/// pane and selections.
+pub fn set_pane(xml: str, pane: str) -> str {
+    let r = XReader.new(xml)
+    loop {
+        let e = r.next()
+        if e.kind == XKind.End { break }
+        if e.name == "sheetView" && e.kind == XKind.Empty {
+            let head = xml[e.start..e.end - 2].clone()
+            return "${xml[0..e.start]}$head>$pane</sheetView>${xml[e.end..]}"
+        }
+        if e.name == "sheetView" && e.kind == XKind.Open {
+            let body_start = e.end
+            r.skip()
+            let close_end = r.pos
+            let close_start = std.text.rfind(xml[0..close_end].clone(), "</") ?? close_end
+            let inner = xml[body_start..close_start].clone()
+            let kept = ""
+            for k in children_of("<v>$inner</v>", "v") {
+                let name_end = k.find(" ") ?? (k.find("/") ?? (k.find(">") ?? k.len()))
+                let name = k[1..name_end].clone()
+                if name != "pane" && name != "selection" && !name.ends_with(":pane") && !name.ends_with(":selection") { kept.push(k) }
+            }
+            return "${xml[0..body_start]}$pane$kept${xml[close_start..]}"
+        }
+    }
+    if pane.is_empty() { return xml.clone() }
+    replace_element(xml, "sheetViews", "<sheetViews><sheetView workbookViewId=\"0\">$pane</sheetView></sheetViews>", ["sheetFormatPr", "cols", "sheetData"])
+}
+
+/// Rewrites the parts of a worksheet the app changed: columns, merges, panes.
+priv fn relayout(t: sheet.model.Tab, xml: str) -> str {
+    let out = xml.clone()
+    if t.cols_dirty { out = replace_element(out, "cols", cols_xml(t), ["sheetData"]) }
+    if t.merges_dirty { out = replace_element(out, "mergeCells", merges_xml(t), after_merges()) }
+    if t.panes_dirty { out = set_pane(out, pane_xml(t)) }
+    out
+}
+
 /// A worksheet for a sheet that has no original XML.
 priv fn new_sheet_xml(s: sheet.model.Sheet, k: u64, data: str, dim: str) -> str {
     let t = s.tabs[k]
@@ -309,41 +460,12 @@ priv fn new_sheet_xml(s: sheet.model.Sheet, k: u64, data: str, dim: str) -> str 
     out.push("<worksheet xmlns=\"$NS_MAIN\" xmlns:r=\"$NS_REL\">")
     out.push("<dimension ref=\"${if dim.is_empty() { "A1" } else { dim }}\"/>")
     out.push("<sheetViews><sheetView workbookViewId=\"0\"${if k == s.active { " tabSelected=\"1\"" } else { "" }}>")
-    if t.freeze_rows > 0 || t.freeze_cols > 0 {
-        let pane = if t.freeze_rows > 0 && t.freeze_cols > 0 { "bottomRight" } else if t.freeze_rows > 0 { "bottomLeft" } else { "topRight" }
-        out.push("<pane")
-        if t.freeze_cols > 0 { out.push(" xSplit=\"${t.freeze_cols}\"") }
-        if t.freeze_rows > 0 { out.push(" ySplit=\"${t.freeze_rows}\"") }
-        out.push(" topLeftCell=\"${sheet.model.addr_name(t.freeze_rows, t.freeze_cols)}\" activePane=\"$pane\" state=\"frozen\"/>")
-    }
+    out.push(pane_xml(t))
     out.push("</sheetView></sheetViews><sheetFormatPr defaultRowHeight=\"15\"/>")
-    let cols: Vec<u64> = []
-    for c in t.widths.keys_view() { cols.push(c) }
-    cols.sort()
-    if !cols.is_empty() {
-        out.push("<cols>")
-        for c in cols {
-            let w = t.widths.lookup(c) ?? 8.43
-            out.push("<col min=\"${c + 1}\" max=\"${c + 1}\" width=\"${sheet.formula.num_raw(w)}\" customWidth=\"1\"${if t.hidden.contains(c) { " hidden=\"1\"" } else { "" }}/>")
-        }
-        out.push("</cols>")
-    }
-    // Row heights for rows that have no cells are written by sheet_data only
-    // when the file had them; new sheets put heights on rows with cells.
-    let body = data.clone()
-    for r in t.heights.keys_view() {
-        let h = t.heights.lookup(r) ?? 15.0
-        let tag = "<row r=\"${r + 1}\""
-        if body.contains("$tag>") || body.contains("$tag/>") {
-            body = body.replace(tag, "$tag ht=\"${sheet.formula.num_raw(h)}\" customHeight=\"1\"")
-        }
-    }
-    out.push(body)
-    if !t.merges.is_empty() {
-        out.push("<mergeCells count=\"${t.merges.len()}\">")
-        for m in t.merges { out.push("<mergeCell ref=\"${m.name()}\"/>") }
-        out.push("</mergeCells>")
-    }
+    out.push(cols_xml(t))
+    out.push(data)
+    if t.filter is .Some(f) { out.push("<autoFilter ref=\"${f.name()}\"/>") }
+    out.push(merges_xml(t))
     out.push("<pageMargins left=\"0.7\" right=\"0.7\" top=\"0.75\" bottom=\"0.75\" header=\"0.3\" footer=\"0.3\"/>")
     out.push("</worksheet>")
     out
@@ -385,13 +507,7 @@ priv fn new_package(s: sheet.model.Sheet, sheets: Vec<str>, ss: sheet.xlsx.Strin
     rels.push("<Relationship Id=\"rId${n + 1}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles\" Target=\"styles.xml\"/>")
     rels.push("<Relationship Id=\"rId${n + 2}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings\" Target=\"sharedStrings.xml\"/>")
     rels.push("</Relationships>")
-    let styles = XML_HEAD.clone()
-    styles.push("<styleSheet xmlns=\"$NS_MAIN\"><fonts count=\"1\"><font><sz val=\"11\"/><name val=\"Calibri\"/></font></fonts>")
-    styles.push("<fills count=\"2\"><fill><patternFill patternType=\"none\"/></fill><fill><patternFill patternType=\"gray125\"/></fill></fills>")
-    styles.push("<borders count=\"1\"><border><left/><right/><top/><bottom/><diagonal/></border></borders>")
-    styles.push("<cellStyleXfs count=\"1\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/></cellStyleXfs>")
-    styles.push("<cellXfs count=\"1\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\"/></cellXfs>")
-    styles.push("<cellStyles count=\"1\"><cellStyle name=\"Normal\" xfId=\"0\" builtinId=\"0\"/></cellStyles></styleSheet>")
+    let styles = s.styles.full_xml()
     let out: Vec<sheet.xlsx.ZipEntry> = []
     out.push(ZipEntry { name: "[Content_Types].xml", data: std.bytes.of_str(ct) })
     out.push(ZipEntry { name: "_rels/.rels", data: std.bytes.of_str(root) })
