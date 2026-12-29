@@ -1,0 +1,59 @@
+namespace sheet.model
+
+test "column names" {
+    assert col_name(0) == "A"
+    assert col_name(25) == "Z"
+    assert col_name(26) == "AA"
+    assert col_name(51) == "AZ"
+    assert col_name(701) == "ZZ"
+    assert col_name(702) == "AAA"
+}
+
+test "cell names" {
+    assert addr_name(0, 0) == "A1"
+    assert addr_name(2, 1) == "B3"
+    assert Range.span(Addr { row: 4, col: 2 }, Addr { row: 2, col: 1 }).name() == "B3:C5"
+}
+
+test "sparse set and get" {
+    let s = Sheet.new()
+    assert s.get(5, 5) == ""
+    s.set(5, 5, "hello")
+    s.set(999, 25, "far")
+    assert s.get(5, 5) == "hello"
+    assert s.get(999, 25) == "far"
+    assert s.count() == 2
+    s.set(5, 5, "")
+    assert s.count() == 1
+}
+
+test "copy and paste a block" {
+    let s = Sheet.new()
+    s.set(0, 0, "a")
+    s.set(0, 1, "b")
+    s.set(1, 0, "c")
+    let r = Range { top: 0, left: 0, bottom: 1, right: 1 }
+    let t = s.copy_text(r)
+    assert t == "a\tb\nc\t"
+    let w = s.paste_text(10, 3, t)
+    assert w == Range { top: 10, left: 3, bottom: 11, right: 4 }
+    assert s.get(10, 3) == "a"
+    assert s.get(10, 4) == "b"
+    assert s.get(11, 3) == "c"
+    assert s.get(11, 4) == ""
+}
+
+test "paste ignores trailing newline and clears range" {
+    let s = Sheet.new()
+    let w = s.paste_text(0, 0, "x\r\ny\n")
+    assert w.bottom == 1
+    assert s.get(1, 0) == "y"
+    s.clear_range(w)
+    assert s.count() == 0
+}
+
+test "drop last char is utf8 safe" {
+    assert drop_last_char("abc") == "ab"
+    assert drop_last_char("") == ""
+    assert drop_last_char("aé") == "a"
+}

@@ -1,0 +1,74 @@
+namespace sheet.input
+
+priv fn key(mut s: State, k: ui.KeyIn) {
+    update(mut s, Msg.Key { key: k, mods: ui.Mods {}, w: 1000.0, h: 600.0 })
+}
+
+priv fn typed(mut s: State, t: str) {
+    update(mut s, Msg.Text { text: t.clone(), w: 1000.0, h: 600.0 })
+}
+
+test "type, enter moves down, tab moves right" {
+    let s = State {}
+    typed(mut s, "4")
+    typed(mut s, "2")
+    assert s.editing
+    assert s.formula() == "42"
+    key(mut s, .Enter)
+    assert !s.editing
+    assert s.sheet.get(0, 0) == "42"
+    assert s.cur == sheet.model.Addr { row: 1, col: 0 }
+    typed(mut s, "x")
+    key(mut s, .Tab)
+    assert s.sheet.get(1, 0) == "x"
+    assert s.cur == sheet.model.Addr { row: 1, col: 1 }
+}
+
+test "escape cancels and delete clears" {
+    let s = State {}
+    s.sheet.set(0, 0, "keep")
+    typed(mut s, "oops")
+    key(mut s, .Escape)
+    assert s.sheet.get(0, 0) == "keep"
+    key(mut s, .Delete)
+    assert s.sheet.get(0, 0) == ""
+}
+
+test "arrows clamp at the edge and scroll down" {
+    let s = State {}
+    key(mut s, .Up)
+    key(mut s, .Left)
+    assert s.cur == sheet.model.Addr { row: 0, col: 0 }
+    for _i in 0..40 { key(mut s, .Down) }
+    assert s.cur.row == 40
+    assert s.top > 0
+    assert s.cur.row < s.top + full_rows(600.0)
+}
+
+test "click selects the cell under the pointer" {
+    let s = State {}
+    update(mut s, Msg.Press { x: HDR_W + COL_W * 1.5, y: HDR_H + ROW_H * 2.5, w: 1000.0, h: 600.0, shift: false, clicks: 1 })
+    assert sheet.model.addr_name(s.cur.row, s.cur.col) == "B3"
+}
+
+test "copy and paste a two cell block" {
+    let s = State {}
+    s.sheet.set(0, 0, "a")
+    s.sheet.set(0, 1, "b")
+    update(mut s, Msg.Key { key: .Right, mods: ui.Mods { shift: true }, w: 1000.0, h: 600.0 })
+    assert s.selection().name() == "A1:B1"
+    update(mut s, Msg.Key { key: .Char { ch: 'c' }, mods: ui.Mods { cmd: true }, w: 1000.0, h: 600.0 })
+    assert s.clip_out == Option<str>.Some("a\tb")
+    key(mut s, .Down)
+    update(mut s, Msg.Key { key: .Char { ch: 'v' }, mods: ui.Mods { cmd: true }, w: 1000.0, h: 600.0 })
+    assert s.want_paste
+    update(mut s, Msg.Paste { text: "a\tb" })
+    assert s.sheet.get(1, 0) == "a"
+    assert s.sheet.get(1, 1) == "b"
+}
+
+test "plain letters are left to text events, cmd q passes" {
+    assert !handles_key(.Char { ch: 'a' }, ui.Mods {})
+    assert !handles_key(.Char { ch: 'q' }, ui.Mods { cmd: true })
+    assert handles_key(.Enter, ui.Mods {})
+}

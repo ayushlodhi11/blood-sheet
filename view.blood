@@ -1,0 +1,115 @@
+/// Drawing: name box, formula bar, headers and the visible part of the grid.
+/// Only the rows and columns on screen are built each frame.
+namespace sheet.view
+
+pub const BAR_H: f32 = 36.0
+pub const STATUS_H: f32 = 24.0
+
+priv fn rgb(r: u8, g: u8, b: u8) -> ui.Color { ui.Color.srgb(r, g, b, 1.0) }
+
+/// The grid's key path, for focusing it.
+pub fn grid_id() -> ui.Id { ui.key("root").child("grid") }
+
+pub fn draw(s: sheet.input.State, mut v: ui.View<sheet.input.Msg>) {
+    let accent = rgb(37, 99, 235)
+    let line = rgb(222, 225, 230)
+    let ink = rgb(32, 33, 36)
+    let muted = rgb(95, 99, 104)
+    let font = ui.Font { size_pt: 13.0 }
+
+    // Text nodes draw only ink, so fills and borders go on a wrapping row.
+    let root = v.style(ui.Style { bg: .Some(rgb(255, 255, 255)) })
+    let bar = v.style(ui.Style { bg: .Some(rgb(248, 249, 250)), pad: ui.Insets.xy(8.0, 6.0) })
+    let boxed = v.style(ui.Style { bg: .Some(rgb(255, 255, 255)), border_w: 1.0, border: .Some(line), radius: 4.0, pad: ui.Insets.xy(8.0, 0.0) })
+    let t_ink = v.style(ui.Style { color: .Some(ink), font })
+    let t_fx = v.style(ui.Style { color: .Some(muted), font: ui.Font { size_pt: 13.0 } })
+    let lines = v.style(ui.Style { bg: .Some(line), clip_children: true })
+    let hdr = v.style(ui.Style { bg: .Some(rgb(243, 244, 246)) })
+    let hdr_on = v.style(ui.Style { bg: .Some(rgb(219, 230, 254)) })
+    let t_hdr = v.style(ui.Style { color: .Some(muted), font: ui.Font { size_pt: 12.0 } })
+    let t_hdr_on = v.style(ui.Style { color: .Some(accent), font: ui.Font { size_pt: 12.0 } })
+    let cell = v.style(ui.Style { bg: .Some(rgb(255, 255, 255)), pad: ui.Insets.xy(5.0, 0.0), clip_children: true })
+    let cell_sel = v.style(ui.Style { bg: .Some(rgb(232, 240, 254)), pad: ui.Insets.xy(5.0, 0.0), clip_children: true })
+    let cell_cur = v.style(ui.Style { bg: .Some(rgb(255, 255, 255)), border_w: 2.0, border: .Some(accent), pad: ui.Insets.xy(3.0, 0.0), clip_children: true })
+    let status = v.style(ui.Style { bg: .Some(rgb(248, 249, 250)), pad: ui.Insets.xy(10.0, 0.0) })
+
+    let vp = v.vp()
+    let grid_w = vp.w
+    let grid_h = vp.h - BAR_H - STATUS_H
+    let nrows = std.num.min<u64>(sheet.input.full_rows(grid_h) + 1, sheet.model.ROWS - s.top)
+    let ncols = std.num.min<u64>(sheet.input.full_cols(grid_w) + 1, sheet.model.COLS - s.left)
+    let sel = s.selection()
+    let cw = sheet.input.COL_W - 1.0
+    let rh = sheet.input.ROW_H - 1.0
+
+    v.col("root", ui.Box { h: .Fill, style: root }) { mut v =>
+        // Name box and formula bar.
+        v.row("bar", ui.Box { h: .Fixed(BAR_H), gap: 8.0, align: .Center, style: bar }) { mut v =>
+            put(mut v, "name", sel.name(), .Fixed(96.0), .Fixed(24.0), boxed, t_ink, .Start)
+            put(mut v, "fx", "fx", .Fixed(20.0), .Fixed(24.0), ui.StyleId.none(), t_fx, .Center)
+            let shown = if s.editing { "${s.buf}|" } else { s.formula() }
+            put(mut v, "formula", shown, .Fill, .Fixed(24.0), boxed, t_ink, .Start)
+        }
+        // The grid: gaps of 1pt over a line-colored background draw the grid lines.
+        v.col("grid", ui.Box { h: .Fixed(grid_h), gap: 1.0, style: lines }) { mut v =>
+            v.row("head", ui.Box { w: .Hug, gap: 1.0 }) { mut v =>
+                v.rect("corner", ui.Box { w: .Fixed(sheet.input.HDR_W - 1.0), h: .Fixed(rh), style: hdr })
+                for j in 0..ncols {
+                    let c = s.left + j
+                    let on = c >= sel.left && c <= sel.right
+                    put(mut v, "h${c}", sheet.model.col_name(c), .Fixed(cw), .Fixed(rh), if on { hdr_on } else { hdr }, if on { t_hdr_on } else { t_hdr }, .Center)
+                }
+            }
+            for i in 0..nrows {
+                let r = s.top + i
+                v.row_ix(r, ui.Box { w: .Hug, gap: 1.0 }) { mut v =>
+                    let on = r >= sel.top && r <= sel.bottom
+                    put(mut v, "n", "${r + 1}", .Fixed(sheet.input.HDR_W - 1.0), .Fixed(rh), if on { hdr_on } else { hdr }, if on { t_hdr_on } else { t_hdr }, .Center)
+                    for j in 0..ncols {
+                        let c = s.left + j
+                        let is_cur = r == s.cur.row && c == s.cur.col
+                        let text = if is_cur && s.editing { "${s.buf}|" } else { s.sheet.get(r, c) }
+                        let st = if is_cur { cell_cur } else if sel.contains(r, c) { cell_sel } else { cell }
+                        put(mut v, "c${c}", text, .Fixed(cw), .Fixed(rh), st, t_ink, .Start)
+                    }
+                }
+            }
+        }
+        v.on_input { move e =>
+            let w = e.rect.w
+            let h = e.rect.h
+            match e.kind {
+                .Down { button, clicks } => {
+                    if button is .Left {
+                        .Send(sheet.input.Msg.Press { x: e.x, y: e.y, w, h, shift: e.mods.shift, clicks })
+                    } else {
+                        .Take
+                    }
+                }
+                .Key { key, .. } => {
+                    if sheet.input.handles_key(key, e.mods) {
+                        .Send(sheet.input.Msg.Key { key, mods: e.mods, w, h })
+                    } else {
+                        .Pass
+                    }
+                }
+                .Text { text } => {
+                    if e.mods.cmd || e.mods.ctrl { .Pass } else { .Send(sheet.input.Msg.Text { text: text.clone(), w, h }) }
+                }
+                .Wheel { dx, dy, .. } => .Send(sheet.input.Msg.Wheel { dx, dy, w, h })
+                _ => .Pass
+            }
+        }
+        // Status bar.
+        let mode = if s.editing { "Edit" } else { "Ready" }
+        let note = if s.status.is_empty() { "" } else { "  ·  ${s.status}" }
+        put(mut v, "status", "$mode  ·  ${s.sheet.count()} cells$note", .Fill, .Fixed(STATUS_H), status, t_hdr, .Start)
+    }
+}
+
+/// A fixed-size box with a fill/border style holding one line of text.
+priv fn put(mut v: ui.View<sheet.input.Msg>, key: str, text: str, w: ui.Sizing, h: ui.Sizing, box: ui.StyleId, ink: ui.StyleId, justify: ui.Justify) {
+    v.row(key, ui.Box { w, h, align: .Center, justify, style: box }) { mut v =>
+        v.text("t", text, ink)
+    }
+}

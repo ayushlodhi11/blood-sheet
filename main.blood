@@ -1,0 +1,102 @@
+/// Entry point: opens the native window and runs the event loop.
+/// The loop is written out (instead of `ui.app.run`) so `on` can reach the
+/// window's system clipboard.
+namespace sheet
+
+pub const TITLE: str = "Blood Sheet"
+
+priv fn window_spec() -> ui.app.WindowSpec {
+    ui.app.WindowSpec {
+        kind: .Standard { initial_size: ui.Size { w: 1180.0, h: 760.0 } }
+        theme: .Light
+        // Room for every visible cell node on a large screen.
+        capacity: 16384
+    }
+}
+
+/// One update, plus the clipboard work the pure update asked for.
+pub fn step(mut s: sheet.input.State, move msg: sheet.input.Msg, mut cmds: ui.Cmds<sheet.input.Msg>, host: u64) needs { ui.WindowHost } {
+    let init = msg is .Init
+    if msg is .Shot { path } {
+        if host != 0 {
+            let pb = std.bytes.of_str(path)
+            let _ = ui.WindowHost.screenshot(host, pb.view_of())
+        }
+        cmds.quit()
+        return
+    }
+    sheet.input.update(mut s, move msg)
+    if init {
+        cmds.focus(sheet.view.grid_id())
+        if !s.demo_shot.is_empty() {
+            demo(mut s)
+            cmds.after(std.time.millis(800), sheet.input.Msg.Shot { path: s.demo_shot.clone() })
+        }
+    }
+    let out = std.mem.replace(mut s.clip_out, Option<str>.None)
+    if out is .Some(text) {
+        if host != 0 { let _ = ui.engine.host_clipboard_write(host, text) }
+    }
+    if s.want_paste {
+        s.want_paste = false
+        let text = if host != 0 { ui.engine.host_clipboard_read(host) ?? "" } else { "" }
+        sheet.input.update(mut s, sheet.input.Msg.Paste { text })
+    }
+}
+
+/// Demo mode: types a few rows through the same messages real keys send.
+priv fn demo(mut s: sheet.input.State) {
+    let rows: Vec<Vec<str>> = [
+        ["Fruit", "Qty", "Price"],
+        ["Apple", "12", "0.50"],
+        ["Banana", "30", "0.25"],
+        ["Cherry", "200", "0.10"],
+    ]
+    for row in rows {
+        for i in 0..row.len() {
+            sheet.input.update(mut s, sheet.input.Msg.Text { text: row[i].clone(), w: 1180.0, h: 700.0 })
+            let k: ui.KeyIn = if i + 1 < row.len() { .Tab } else { .Enter }
+            demo_key(mut s, k, ui.Mods {})
+        }
+        demo_key(mut s, .Home, ui.Mods {})
+    }
+    // Select B2:C4, then start typing in B6 so the formula bar shows edit mode.
+    sheet.input.update(mut s, sheet.input.Msg.Press { x: sheet.input.HDR_W + sheet.input.COL_W * 1.5, y: sheet.input.HDR_H + sheet.input.ROW_H * 1.5, w: 1180.0, h: 700.0, shift: false, clicks: 1 })
+    demo_key(mut s, .Right, ui.Mods { shift: true })
+    demo_key(mut s, .Down, ui.Mods { shift: true })
+    demo_key(mut s, .Down, ui.Mods { shift: true })
+    demo_key(mut s, .Char { ch: 'c' }, ui.Mods { cmd: true })
+    sheet.input.update(mut s, sheet.input.Msg.Press { x: sheet.input.HDR_W + sheet.input.COL_W * 0.5, y: sheet.input.HDR_H + sheet.input.ROW_H * 5.5, w: 1180.0, h: 700.0, shift: false, clicks: 1 })
+    sheet.input.update(mut s, sheet.input.Msg.Text { text: "Blood Sheet stage 1", w: 1180.0, h: 700.0 })
+}
+
+priv fn demo_key(mut s: sheet.input.State, k: ui.KeyIn, mods: ui.Mods) {
+    sheet.input.update(mut s, sheet.input.Msg.Key { key: k, mods, w: 1180.0, h: 700.0 })
+}
+
+pub fn main() -> u8 needs { std.sys.Env } {
+    let shot = std.sys.Env.var("BLOOD_SHEET_SHOT") ?? ""
+    provide { ui.WindowHost } { run(shot) }
+}
+
+priv fn run(shot: str) -> u8 needs { ui.WindowHost } {
+    let r = ui.app.Runner.open<ui.app.Main, sheet.input.Msg>()
+    defer r.close()
+    let s = sheet.input.State.new()
+    s.demo_shot = shot.clone()
+    let started = false
+    let host: u64 = 0
+    while r.next(
+        mut s,
+        { _st, mut sh => sh.window_with(ui.app.MAIN, TITLE, window_spec()) },
+        { _id, st, mut v => sheet.view.draw(st, mut v) },
+        { mut st, move msg, mut cmds => step(mut st, move msg, mut cmds, host) },
+    ) {
+        host = r.window_handle(ui.app.MAIN)
+        if !started && host != 0 {
+            started = true
+            let _ = r.send(mut s, ui.app.MAIN, sheet.input.Msg.Init) { mut st, move msg, mut cmds => step(mut st, move msg, mut cmds, host) }
+        }
+    }
+    0
+}

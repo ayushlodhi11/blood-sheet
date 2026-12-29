@@ -1,0 +1,151 @@
+/// The sheet's data: a sparse map of cells keyed by (row, col), plus helpers
+/// for cell names ("B3") and tab-separated clipboard text.
+namespace sheet.model
+
+/// Number of columns (A..CV) and rows in a sheet.
+pub const COLS: u64 = 100
+pub const ROWS: u64 = 10000
+
+/// A cell address, zero-based: row 0 col 0 is "A1".
+@derive(Copy, Eq, Hash, Show)
+pub struct Addr {
+    pub row: u64
+    pub col: u64
+}
+
+/// Sparse cell store. Only non-empty cells are kept.
+pub struct Sheet {
+    pub cells: Map<sheet.model.Addr, str> = Map.new()
+}
+
+pub fn Sheet.new() -> sheet.model.Sheet {
+    sheet.model.Sheet {}
+}
+
+/// The raw text of a cell, or "" when empty.
+pub fn Sheet.get(s: sheet.model.Sheet, row: u64, col: u64) -> str {
+    s.cells.lookup(sheet.model.Addr { row, col }) ?? ""
+}
+
+/// Sets a cell's raw text. Empty text removes the cell.
+pub fn Sheet.set(mut s: sheet.model.Sheet, row: u64, col: u64, text: str) {
+    let a = sheet.model.Addr { row, col }
+    if text.is_empty() {
+        let _ = s.cells.remove(a)
+    } else {
+        s.cells.insert(a, text.clone())
+    }
+}
+
+/// Number of non-empty cells.
+pub fn Sheet.count(s: sheet.model.Sheet) -> u64 {
+    s.cells.len()
+}
+
+/// Clears every cell in the inclusive rectangle.
+pub fn Sheet.clear_range(mut s: sheet.model.Sheet, r: sheet.model.Range) {
+    for row in r.top..r.bottom + 1 {
+        for col in r.left..r.right + 1 {
+            s.set(row, col, "")
+        }
+    }
+}
+
+/// Column letters: 0 -> "A", 25 -> "Z", 26 -> "AA".
+pub fn col_name(col: u64) -> str {
+    let rev: Vec<u8> = []
+    let n = col + 1
+    while n > 0 {
+        let d = (n - 1) % 26
+        rev.push(('A' + d).to_u8())
+        n = (n - 1) / 26
+    }
+    let out = std.bytes.Bytes.new()
+    let i = rev.len()
+    while i > 0 {
+        i -= 1
+        out.push_byte(rev[i])
+    }
+    out.to_str() ?? ""
+}
+
+/// Cell name: (2, 1) -> "B3".
+pub fn addr_name(row: u64, col: u64) -> str {
+    "${col_name(col)}${row + 1}"
+}
+
+/// An inclusive rectangle of cells.
+@derive(Copy, Eq, Show)
+pub struct Range {
+    pub top: u64
+    pub left: u64
+    pub bottom: u64
+    pub right: u64
+}
+
+/// The rectangle spanned by two corners, in any order.
+pub fn Range.span(a: sheet.model.Addr, b: sheet.model.Addr) -> sheet.model.Range {
+    sheet.model.Range {
+        top: std.num.min<u64>(a.row, b.row)
+        left: std.num.min<u64>(a.col, b.col)
+        bottom: std.num.max<u64>(a.row, b.row)
+        right: std.num.max<u64>(a.col, b.col)
+    }
+}
+
+pub fn Range.contains(r: sheet.model.Range, row: u64, col: u64) -> bool {
+    row >= r.top && row <= r.bottom && col >= r.left && col <= r.right
+}
+
+/// Range name: "B3" for one cell, "B3:C5" otherwise.
+pub fn Range.name(r: sheet.model.Range) -> str {
+    if r.top == r.bottom && r.left == r.right {
+        addr_name(r.top, r.left)
+    } else {
+        "${addr_name(r.top, r.left)}:${addr_name(r.bottom, r.right)}"
+    }
+}
+
+/// Copies a rectangle as tab-separated text (rows joined by newlines).
+pub fn Sheet.copy_text(s: sheet.model.Sheet, r: sheet.model.Range) -> str {
+    let out = ""
+    for row in r.top..r.bottom + 1 {
+        if row > r.top { out.push("\n") }
+        for col in r.left..r.right + 1 {
+            if col > r.left { out.push("\t") }
+            out.push(s.get(row, col))
+        }
+    }
+    out
+}
+
+/// Pastes tab-separated text with its top-left corner at (row, col).
+/// Returns the rectangle that was written. Cells past the sheet edge are dropped.
+pub fn Sheet.paste_text(mut s: sheet.model.Sheet, row: u64, col: u64, text: str) -> sheet.model.Range {
+    let clean = text.replace("\r\n", "\n").replace("\r", "\n")
+    let lines = clean.split("\n")
+    // A trailing newline (common from other apps) does not add an empty row.
+    let n = lines.len()
+    if n > 1 && lines[n - 1].is_empty() { n -= 1 }
+    let max_c: u64 = 0
+    for i in 0..n {
+        let parts = lines[i].split("\t")
+        for j in 0..parts.len() {
+            let r = row + i
+            let c = col + j
+            if r < ROWS && c < COLS { s.set(r, c, parts[j]) }
+        }
+        if parts.len() > max_c { max_c = parts.len() }
+    }
+    if max_c == 0 { max_c = 1 }
+    let bottom = std.num.min<u64>(row + n - 1, ROWS - 1)
+    let right = std.num.min<u64>(col + max_c - 1, COLS - 1)
+    sheet.model.Range { top: row, left: col, bottom, right }
+}
+
+/// Drops the last character of `s` (UTF-8 safe).
+pub fn drop_last_char(s: str) -> str {
+    if s.is_empty() { return "" }
+    let cut = s.floor_char_boundary(s.len() - 1)
+    s[0..cut].clone()
+}

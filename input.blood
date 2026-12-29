@@ -1,0 +1,321 @@
+/// App state and the pure update function: selection, editing, scrolling,
+/// clipboard requests. No window code here, so it is easy to test.
+namespace sheet.input
+
+/// Layout sizes in points, shared by the view and hit testing.
+pub const COL_W: f32 = 96.0
+pub const ROW_H: f32 = 24.0
+pub const HDR_W: f32 = 52.0
+pub const HDR_H: f32 = 24.0
+
+pub enum Msg {
+    /// Sent once after the window opens: focus the grid.
+    Init
+    /// A press on the grid at (x, y) relative to the grid, which is (w, h) big.
+    Press { x: f32, y: f32, w: f32, h: f32, shift: bool, clicks: u32 }
+    Key { key: ui.KeyIn, mods: ui.Mods, w: f32, h: f32 }
+    Text { text: str, w: f32, h: f32 }
+    Wheel { dx: f32, dy: f32, w: f32, h: f32 }
+    /// Clipboard text to paste at the active cell (read by the host loop).
+    Paste { text: str }
+    /// Save the window's current frame as a PNG at `path`, then quit (demo mode).
+    Shot { path: str }
+}
+
+pub struct State {
+    pub sheet: sheet.model.Sheet = sheet.model.Sheet.new()
+    /// The active cell (shown in the name box).
+    pub cur: sheet.model.Addr = sheet.model.Addr { row: 0, col: 0 }
+    /// The far corner of the selection; equals `cur` for one cell.
+    pub ext: sheet.model.Addr = sheet.model.Addr { row: 0, col: 0 }
+    /// First visible row and column.
+    pub top: u64 = 0
+    pub left: u64 = 0
+    /// Grid size from the last event, used to keep the selection on screen.
+    pub grid_w: f32 = 1000.0
+    pub grid_h: f32 = 640.0
+    pub editing: bool = false
+    pub buf: str = ""
+    priv wheel_x: f32 = 0.0
+    priv wheel_y: f32 = 0.0
+    /// Text the host loop should put on the system clipboard.
+    pub clip_out: Option<str> = .None
+    /// Set when the host loop should read the clipboard and send `Paste`.
+    pub want_paste: bool = false
+    /// Last copied text, used when the system clipboard cannot be read.
+    pub clip_local: str = ""
+    pub status: str = ""
+    /// When set, the app types a short demo and saves a screenshot here (see main.blood).
+    pub demo_shot: str = ""
+}
+
+@derive(Copy, Eq)
+priv enum Step { Up, Down, Left, Right }
+
+pub fn State.selection(s: sheet.input.State) -> sheet.model.Range {
+    sheet.model.Range.span(s.cur, s.ext)
+}
+
+/// Rows and columns fully visible in a grid of (w, h).
+pub fn full_rows(h: f32) -> u64 {
+    let n = ((h - HDR_H) / ROW_H).to_u64()
+    if n == 0 { 1 } else { n }
+}
+
+pub fn full_cols(w: f32) -> u64 {
+    let n = ((w - HDR_W) / COL_W).to_u64()
+    if n == 0 { 1 } else { n }
+}
+
+/// Whether the grid wants this key (others pass to the system, e.g. Cmd+Q).
+pub fn handles_key(key: ui.KeyIn, mods: ui.Mods) -> bool {
+    if mods.cmd {
+        match key {
+            .Char { ch } => ch == 'c' || ch == 'v' || ch == 'x'
+            .Up | .Down | .Left | .Right | .Home | .End => true
+            _ => false
+        }
+    } else if mods.ctrl {
+        false
+    } else {
+        match key {
+            .Char { .. } | .Hotkey { .. } => false
+            .F { n } => n == 2
+            .Insert => false
+            _ => true
+        }
+    }
+}
+
+/// The cell at (x, y) relative to the grid, or None over the headers.
+pub fn hit(s: sheet.input.State, x: f32, y: f32) -> Option<sheet.model.Addr> {
+    if x < HDR_W || y < HDR_H { return .None }
+    let col = s.left + ((x - HDR_W) / COL_W).to_u64()
+    let row = s.top + ((y - HDR_H) / ROW_H).to_u64()
+    if row >= sheet.model.ROWS || col >= sheet.model.COLS { return .None }
+    .Some(sheet.model.Addr { row, col })
+}
+
+pub fn update(mut s: sheet.input.State, move msg: sheet.input.Msg) {
+    match move msg {
+        .Init => {}
+        .Press { x, y, w, h, shift, clicks } => {
+            s.grid_w = w
+            s.grid_h = h
+            if hit(s, x, y) is .Some(a) {
+                if s.editing { commit(mut s) }
+                if shift {
+                    s.ext = a
+                } else {
+                    s.cur = a
+                    s.ext = a
+                }
+                if clicks >= 2 && !shift { begin_edit(mut s, s.sheet.get(a.row, a.col)) }
+            }
+        }
+        .Key { key, mods, w, h } => {
+            s.grid_w = w
+            s.grid_h = h
+            on_key(mut s, key, mods)
+        }
+        .Text { text, w, h } => {
+            s.grid_w = w
+            s.grid_h = h
+            type_text(mut s, text)
+        }
+        .Wheel { dx, dy, w, h } => {
+            s.grid_w = w
+            s.grid_h = h
+            scroll(mut s, dx, dy)
+        }
+        .Paste { text } => paste(mut s, text)
+        .Shot { .. } => {}
+    }
+}
+
+priv fn type_text(mut s: sheet.input.State, text: str) {
+    if s.editing {
+        s.buf.push(text)
+    } else {
+        // Typing over a cell replaces its content, as in other spreadsheets.
+        begin_edit(mut s, text)
+    }
+}
+
+priv fn begin_edit(mut s: sheet.input.State, start: str) {
+    s.editing = true
+    s.buf = start.clone()
+    s.ext = s.cur
+}
+
+priv fn commit(mut s: sheet.input.State) {
+    if s.editing {
+        s.sheet.set(s.cur.row, s.cur.col, s.buf)
+        s.editing = false
+        s.buf = ""
+    }
+}
+
+priv fn cancel(mut s: sheet.input.State) {
+    s.editing = false
+    s.buf = ""
+}
+
+priv fn on_key(mut s: sheet.input.State, key: ui.KeyIn, mods: ui.Mods) {
+    if mods.cmd {
+        match key {
+            .Char { ch } if ch == 'c' => copy(mut s, false)
+            .Char { ch } if ch == 'x' => copy(mut s, true)
+            .Char { ch } if ch == 'v' => {
+                commit(mut s)
+                s.want_paste = true
+            }
+            .Up => jump(mut s, sheet.model.Addr { row: 0, col: s.cur.col }, mods.shift)
+            .Down => jump(mut s, sheet.model.Addr { row: sheet.model.ROWS - 1, col: s.cur.col }, mods.shift)
+            .Left | .Home => jump(mut s, sheet.model.Addr { row: if key is .Home { 0 } else { s.cur.row }, col: 0 }, mods.shift)
+            .Right => jump(mut s, sheet.model.Addr { row: s.cur.row, col: sheet.model.COLS - 1 }, mods.shift)
+            .End => jump(mut s, sheet.model.Addr { row: sheet.model.ROWS - 1, col: sheet.model.COLS - 1 }, mods.shift)
+            _ => {}
+        }
+        return
+    }
+    match key {
+        .Enter => {
+            commit(mut s)
+            move_by(mut s, if mods.shift { Step.Up } else { Step.Down }, 1, false)
+        }
+        .Tab => {
+            commit(mut s)
+            move_by(mut s, if mods.shift { Step.Left } else { Step.Right }, 1, false)
+        }
+        .Escape => cancel(mut s)
+        .Up => arrow(mut s, Step.Up, mods.shift)
+        .Down => arrow(mut s, Step.Down, mods.shift)
+        .Left => arrow(mut s, Step.Left, mods.shift)
+        .Right => arrow(mut s, Step.Right, mods.shift)
+        .PageUp => {
+            commit(mut s)
+            move_by(mut s, Step.Up, full_rows(s.grid_h), mods.shift)
+        }
+        .PageDown => {
+            commit(mut s)
+            move_by(mut s, Step.Down, full_rows(s.grid_h), mods.shift)
+        }
+        .Home => {
+            commit(mut s)
+            jump(mut s, sheet.model.Addr { row: s.cur.row, col: 0 }, mods.shift)
+        }
+        .Space => type_text(mut s, " ")
+        .Backspace => {
+            if s.editing {
+                s.buf = sheet.model.drop_last_char(s.buf)
+            } else {
+                s.sheet.set(s.cur.row, s.cur.col, "")
+                begin_edit(mut s, "")
+            }
+        }
+        .Delete => {
+            if s.editing {
+                s.buf = ""
+            } else {
+                s.sheet.clear_range(s.selection())
+            }
+        }
+        .F { n } if n == 2 => {
+            if !s.editing { begin_edit(mut s, s.sheet.get(s.cur.row, s.cur.col)) }
+        }
+        _ => {}
+    }
+}
+
+priv fn arrow(mut s: sheet.input.State, step: sheet.input.Step, shift: bool) {
+    commit(mut s)
+    move_by(mut s, step, 1, shift)
+}
+
+/// Moves the active cell (or, with `extend`, the selection's far corner) by `n`.
+priv fn move_by(mut s: sheet.input.State, step: sheet.input.Step, n: u64, extend: bool) {
+    let p = if extend { s.ext } else { s.cur }
+    let row = p.row
+    let col = p.col
+    match step {
+        .Up => row = if row >= n { row - n } else { 0 }
+        .Down => row = std.num.min<u64>(row + n, sheet.model.ROWS - 1)
+        .Left => col = if col >= n { col - n } else { 0 }
+        .Right => col = std.num.min<u64>(col + n, sheet.model.COLS - 1)
+    }
+    jump(mut s, sheet.model.Addr { row, col }, extend)
+}
+
+priv fn jump(mut s: sheet.input.State, a: sheet.model.Addr, extend: bool) {
+    commit(mut s)
+    if extend {
+        s.ext = a
+    } else {
+        s.cur = a
+        s.ext = a
+    }
+    reveal(mut s, a)
+}
+
+/// Scrolls just enough to show `a`.
+pub fn reveal(mut s: sheet.input.State, a: sheet.model.Addr) {
+    let rows = full_rows(s.grid_h)
+    let cols = full_cols(s.grid_w)
+    if a.row < s.top { s.top = a.row }
+    if a.row >= s.top + rows { s.top = a.row + 1 - rows }
+    if a.col < s.left { s.left = a.col }
+    if a.col >= s.left + cols { s.left = a.col + 1 - cols }
+}
+
+priv fn scroll(mut s: sheet.input.State, dx: f32, dy: f32) {
+    s.wheel_y += dy
+    s.wheel_x += dx
+    let max_top = sheet.model.ROWS - full_rows(s.grid_h)
+    let max_left = sheet.model.COLS - full_cols(s.grid_w)
+    while s.wheel_y >= ROW_H {
+        s.wheel_y -= ROW_H
+        if s.top < max_top { s.top += 1 }
+    }
+    while s.wheel_y <= 0.0 - ROW_H {
+        s.wheel_y += ROW_H
+        if s.top > 0 { s.top -= 1 }
+    }
+    while s.wheel_x >= COL_W {
+        s.wheel_x -= COL_W
+        if s.left < max_left { s.left += 1 }
+    }
+    while s.wheel_x <= 0.0 - COL_W {
+        s.wheel_x += COL_W
+        if s.left > 0 { s.left -= 1 }
+    }
+}
+
+priv fn copy(mut s: sheet.input.State, cut: bool) {
+    commit(mut s)
+    let r = s.selection()
+    let text = s.sheet.copy_text(r)
+    s.clip_local = text.clone()
+    s.clip_out = .Some(move text)
+    if cut { s.sheet.clear_range(r) }
+    s.status = if cut { "Cut ${r.name()}" } else { "Copied ${r.name()}" }
+}
+
+priv fn paste(mut s: sheet.input.State, text: str) {
+    let t = if text.is_empty() { s.clip_local.clone() } else { text.clone() }
+    if t.is_empty() { return }
+    let w = s.sheet.paste_text(s.cur.row, s.cur.col, t)
+    s.cur = sheet.model.Addr { row: w.top, col: w.left }
+    s.ext = sheet.model.Addr { row: w.bottom, col: w.right }
+    s.status = "Pasted ${w.name()}"
+}
+
+/// What the formula bar shows: the edit buffer, or the active cell's raw text.
+pub fn State.formula(s: sheet.input.State) -> str {
+    if s.editing { s.buf.clone() } else { s.sheet.get(s.cur.row, s.cur.col) }
+}
+
+/// A fresh, empty sheet with A1 selected.
+pub fn State.new() -> sheet.input.State {
+    sheet.input.State {}
+}
