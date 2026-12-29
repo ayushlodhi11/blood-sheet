@@ -448,6 +448,13 @@ priv fn step(mut s: sheet.input.State, move msg: sheet.input.Msg) {
 }
 
 priv fn type_text(mut s: sheet.input.State, text: str) {
+    // A dialog is modal: typing does not reach the grid behind it. Typing
+    // with a menu open closes the menu and is dropped.
+    if !s.dlg.is_empty() { return }
+    if !s.menu.is_empty() {
+        s.menu = ""
+        return
+    }
     if s.renaming is .Some(_) {
         s.rename_buf.push(text)
         return

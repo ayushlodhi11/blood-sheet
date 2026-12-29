@@ -110,6 +110,10 @@ test "S6-7 S6-8 S6-11 header clicks, select all and context menus" {
     for l in ["Cut", "Copy", "Paste", "Paste values", "Insert row above", "Insert column left", "Delete row", "Delete column", "Clear contents", "Format cells…", "Sort A→Z", "Sort Z→A", "Filter"] { assert labels.contains(l) }
     k6(mut s, .Escape, ui.Mods {})
     assert s.menu == ""
+    // Typing with a menu open closes it and types nothing.
+    update(mut s, Msg.Context { x: HDR_W + COL_W * 3.5, y: HDR_H + ROW_H * 1.5, w: 1000.0, h: 600.0 })
+    update(mut s, Msg.Text { text: "q", w: 1000.0, h: 600.0 })
+    assert s.menu == "" && !s.editing && s.sheet.get(1, 3) == ""
     // Right-click a column header and a row header.
     update(mut s, Msg.Context { x: HDR_W + COL_W * 2.5, y: 10.0, w: 1000.0, h: 600.0 })
     assert s.menu == "ctx_col" && s.selection().name() == "C1:C5"
@@ -143,6 +147,9 @@ test "S6-9 Format Cells applies only what changed as one undo step; cancel chang
     tool6(mut s, "d_size", "14")
     tool6(mut s, "d_fill", "FFFFE699")
     tool6(mut s, "d_border", "outline:thin")
+    // Typing while the dialog is open does not reach the grid.
+    update(mut s, Msg.Text { text: "chnel", w: 1000.0, h: 600.0 })
+    assert !s.editing && s.sheet.get(0, 0) == "1234.5"
     // Nothing is applied until OK.
     assert !s.sheet.look(0, 0).bold
     // Presses on the grid do nothing while the dialog is open.
