@@ -111,6 +111,15 @@ pub struct State {
     pub draft_start: sheet.xlsx.Look = sheet.xlsx.Look {}
     /// A border preset chosen in the dialog ("kind:style"), applied on OK.
     pub draft_border: str = ""
+    /// Conditional format dialogs: the rule being made ("cf"), its format preset,
+    /// the typed values and which one has focus; the manage dialog's working list ("cfm").
+    pub cf_draft: sheet.model.CfRule = sheet.model.CfRule {}
+    pub cf_fmt: str = "red"
+    pub cf_v1: str = ""
+    pub cf_v2: str = ""
+    pub cf_field: u64 = 0
+    pub cf_work: Vec<sheet.model.CfRule> = []
+    pub cf_pick: u64 = 0
     /// What the last copy's cells showed, for Paste values.
     pub clip_values: str = ""
     /// How the next paste goes: "" (everything), "values", "formulas", "formats" or "transpose".
@@ -496,6 +505,10 @@ priv fn step(mut s: sheet.input.State, move msg: sheet.input.Msg) {
 priv fn type_text(mut s: sheet.input.State, text: str) {
     // A dialog is modal: typing does not reach the grid behind it. Typing
     // with a menu open closes the menu and is dropped.
+    if s.dlg == "cf" {
+        if s.cf_field == 0 { s.cf_v1.push(text) } else { s.cf_v2.push(text) }
+        return
+    }
     if !s.dlg.is_empty() { return }
     if !s.menu.is_empty() {
         s.menu = ""
@@ -663,6 +676,13 @@ priv fn cancel(mut s: sheet.input.State) {
 priv fn on_key(mut s: sheet.input.State, key: ui.KeyIn, mods: ui.Mods) {
     if !s.dlg.is_empty() {
         match key {
+            .Backspace if s.dlg == "cf" => {
+                if s.cf_field == 0 { s.cf_v1 = sheet.model.drop_last_char(s.cf_v1) } else { s.cf_v2 = sheet.model.drop_last_char(s.cf_v2) }
+            }
+            .Tab if s.dlg == "cf" => s.cf_field = 1 - s.cf_field
+            .Up if s.dlg == "cfm" => s.cf_pick = if s.cf_pick > 0 { s.cf_pick - 1 } else { 0 }
+            .Down if s.dlg == "cfm" => s.cf_pick = std.num.min<u64>(s.cf_pick + 1, if s.cf_work.is_empty() { 0 } else { s.cf_work.len() - 1 })
+            .Space if s.dlg == "cf" => type_text(mut s, " ")
             .Enter => tool(mut s, "dlg_ok", "")
             .Escape => tool(mut s, "dlg_cancel", "")
             _ => {}
@@ -1193,7 +1213,8 @@ pub fn ribbon_tools(tab: str) -> Vec<(str, str, str, f32)> {
         return [
             ("sa", "Sort A→Z", "sort_asc", 78.0), ("sd", "Sort Z→A", "sort_desc", 78.0), ("|1", "", "", 9.0),
             ("filter", "Filter", "filter_toggle", 58.0), ("|2", "", "", 9.0),
-            ("find", "Find", "find_bar", 50.0), ("repl", "Replace", "replace_bar", 70.0),
+            ("find", "Find", "find_bar", 50.0), ("repl", "Replace", "replace_bar", 70.0), ("|3", "", "", 9.0),
+            ("cf", "Conditional formatting ▾", "menu:cf", 176.0), ("cfm", "Manage rules…", "cf_manage", 110.0),
         ]
     }
     if tab == "view" {
@@ -1203,12 +1224,12 @@ pub fn ribbon_tools(tab: str) -> Vec<(str, str, str, f32)> {
         ]
     }
     [
-        ("undo", "Undo", "undo", 46.0), ("redo", "Redo", "redo", 46.0), ("|1", "", "", 9.0),
-        ("cut", "Cut", "cut", 38.0), ("copy", "Copy", "copy", 44.0), ("paste", "Paste ▾", "menu:paste", 62.0), ("|2", "", "", 9.0),
+        ("undo", "Undo", "undo", 42.0), ("redo", "Redo", "redo", 42.0), ("|1", "", "", 7.0),
+        ("cut", "Cut", "cut", 38.0), ("copy", "Copy", "copy", 44.0), ("paste", "Paste ▾", "menu:paste", 62.0), ("|2", "", "", 7.0),
         ("b", "B", "bold", 28.0), ("i", "I", "italic", 28.0), ("u", "U", "underline", 28.0), ("s", "S", "strike", 28.0), ("size", "Size ▾", "menu:size", 58.0),
-        ("fill", "Fill ▾", "menu:fill", 52.0), ("color", "Colour ▾", "menu:color", 66.0), ("border", "Borders ▾", "menu:border", 72.0), ("|3", "", "", 9.0),
-        ("al", "Left", "align:left", 40.0), ("ac", "Centre", "align:center", 52.0), ("ar", "Right", "align:right", 44.0), ("wrap", "Wrap", "wrap", 44.0), ("merge", "Merge", "merge", 50.0), ("|4", "", "", 9.0),
-        ("format", "Format ▾", "menu:format", 100.0), ("cells", "Cells…", "format_cells", 54.0), ("clear", "Clear ▾", "menu:clear", 58.0),
+        ("fill", "Fill ▾", "menu:fill", 52.0), ("color", "Colour ▾", "menu:color", 62.0), ("border", "Borders ▾", "menu:border", 70.0), ("|3", "", "", 7.0),
+        ("al", "Left", "align:left", 40.0), ("ac", "Centre", "align:center", 52.0), ("ar", "Right", "align:right", 44.0), ("wrap", "Wrap", "wrap", 44.0), ("merge", "Merge", "merge", 50.0), ("|4", "", "", 7.0),
+        ("format", "Format ▾", "menu:format", 84.0), ("cells", "Cells…", "format_cells", 54.0), ("cf", "Rules ▾", "menu:cf", 60.0), ("clear", "Clear ▾", "menu:clear", 58.0),
     ]
 }
 
@@ -1252,6 +1273,25 @@ pub fn menu_list(s: sheet.input.State) -> Vec<(str, str, str)> {
         out.push(("Paste formulas", "paste_formulas", ""))
         out.push(("Paste formats", "paste_formats", ""))
         out.push(("Paste transposed", "paste_transpose", ""))
+    } else if m == "cf" {
+        out = [("Greater than…", "cf_new", "gt"), ("Less than…", "cf_new", "lt"), ("Between…", "cf_new", "between"), ("Equal to…", "cf_new", "eq"), ("Text that contains…", "cf_new", "text"), ("A date occurring…", "cf_new", "date"), ("Duplicate values…", "cf_new", "dup"), ("-", "", "")]
+        out.push(("Top and bottom ▸", "menu", "cf_top"))
+        out.push(("Data bars ▸", "menu", "cf_bars"))
+        out.push(("Colour scales ▸", "menu", "cf_scales"))
+        out.push(("Icon sets ▸", "menu", "cf_icons"))
+        out.push(("-", "", ""))
+        out.push(("New rule…", "cf_new", ""))
+        out.push(("Manage rules…", "cf_manage", ""))
+        out.push(("Clear rules from selection", "cf_clear", "sel"))
+        out.push(("Clear rules from sheet", "cf_clear", ""))
+    } else if m == "cf_top" {
+        out = [("Top 10 items…", "cf_new", "top"), ("Top 10%…", "cf_new", "top%"), ("Bottom 10 items…", "cf_new", "bottom"), ("Bottom 10%…", "cf_new", "bottom%"), ("-", "", ""), ("Above average", "cf_add", "above"), ("Below average", "cf_add", "below")]
+    } else if m == "cf_bars" {
+        for b in sheet.model.cf_bars() { out.push(("${b.1} bars", "cf_add", "bar:${b.0}")) }
+    } else if m == "cf_scales" {
+        for c in sheet.model.cf_scales() { out.push((c.1.clone(), "cf_add", "scale:${c.0}")) }
+    } else if m == "cf_icons" {
+        for c in sheet.model.cf_icon_sets() { out.push((c.1.clone(), "cf_add", "icons:${c.0}")) }
     } else if m == "clear" {
         out.push(("Clear contents", "clear", ""))
         out.push(("Clear formats", "clear_formats", ""))
@@ -1550,10 +1590,13 @@ priv fn dialog_tool(mut s: sheet.input.State, op: str, arg: str) -> bool {
         s.draft_border = ""
         return true
     }
+    if cf_tool(mut s, op, arg) { return true }
     if !op.starts_with("dlg_") && !op.starts_with("d_") { return false }
     if s.dlg.is_empty() { return true }
     if op == "dlg_tab" { s.dlg_tab = arg.clone() }
     else if op == "dlg_cancel" { s.dlg = "" }
+    else if op == "dlg_ok" && s.dlg == "cf" { cf_ok(mut s) }
+    else if op == "dlg_ok" && s.dlg == "cfm" { cfm_ok(mut s) }
     else if op == "dlg_ok" { apply_draft(mut s) }
     else if op == "d_fmt" { s.draft.fmt = arg.clone() }
     else if op == "d_h" { s.draft.h = arg.clone() }
@@ -1950,4 +1993,197 @@ priv fn transpose_text(t: str) -> str {
         }
     }
     out
+}
+
+// ---------- stage 8: conditional formatting ----------
+
+/// Rule types in the new-rule dialog: (kind, label).
+pub fn cf_kinds() -> Vec<(str, str)> {
+    [("cellIs", "Cell value"), ("containsText", "Text contains"), ("notContainsText", "Text does not contain"), ("beginsWith", "Begins with"), ("endsWith", "Ends with"), ("timePeriod", "Date occurring"), ("top10", "Top or bottom"), ("aboveAverage", "Above or below average"), ("duplicateValues", "Duplicate values"), ("uniqueValues", "Unique values"), ("containsBlanks", "Blank cells"), ("containsErrors", "Errors"), ("expression", "Formula"), ("colorScale", "Colour scale"), ("dataBar", "Data bar"), ("iconSet", "Icon set")]
+}
+
+/// Cell value operators: (file name, label).
+pub fn cf_ops() -> Vec<(str, str)> {
+    [("greaterThan", ">"), ("lessThan", "<"), ("greaterThanOrEqual", "≥"), ("lessThanOrEqual", "≤"), ("equal", "="), ("notEqual", "≠"), ("between", "between"), ("notBetween", "not between")]
+}
+
+/// Whether the new-rule dialog shows a second value field.
+pub fn cf_two_values(r: sheet.model.CfRule) -> bool { r.kind == "cellIs" && (r.op == "between" || r.op == "notBetween") }
+
+/// Opens the new-rule dialog for a quick kind (or a blank rule).
+priv fn cf_open(mut s: sheet.input.State, quick: str) {
+    let sel = s.selection()
+    let r = sheet.model.CfRule { ranges: [sel], kind: "cellIs", op: "greaterThan" }
+    s.cf_v1 = ""
+    s.cf_v2 = ""
+    if quick == "lt" { r.op = "lessThan" }
+    if quick == "eq" { r.op = "equal" }
+    if quick == "between" { r.op = "between" }
+    if quick == "text" { r.kind = "containsText" }
+    if quick == "date" {
+        r.kind = "timePeriod"
+        r.period = "last7Days"
+    }
+    if quick == "dup" { r.kind = "duplicateValues" }
+    if quick.starts_with("top") || quick.starts_with("bottom") {
+        r = sheet.model.cf_quick(if quick.starts_with("top") { "top" } else { "bottom" }, sel, if quick.ends_with("%") { "%" } else { "" })
+        s.cf_v1 = "10"
+    }
+    s.cf_draft = r
+    s.cf_fmt = "red"
+    s.cf_field = 0
+    s.dlg = "cf"
+}
+
+/// Conditional format commands. Returns whether `op` was one.
+priv fn cf_tool(mut s: sheet.input.State, op: str, arg: str) -> bool {
+    if op == "cf_new" {
+        cf_open(mut s, arg)
+        return true
+    }
+    if op == "cf_add" {
+        let p = arg.split(":")
+        let k = p[0].clone()
+        let a = if p.len() > 1 { p[1].clone() } else { "" }
+        let fmt = if k == "above" { "green" } else { "red" }
+        s.sheet.begin("Conditional format")
+        s.sheet.add_cf(sheet.model.cf_quick(k, s.selection(), a), cf_preset(fmt))
+        s.sheet.end()
+        s.status = "Added ${sheet.model.cf_summary(s.sheet.tabs[s.sheet.active].cf[0])} to ${s.selection().name()}"
+        return true
+    }
+    if op == "cf_clear" {
+        s.sheet.begin("Clear rules")
+        s.sheet.clear_cf(if arg == "sel" { Option<sheet.model.Range>.Some(s.selection()) } else { Option<sheet.model.Range>.None })
+        s.sheet.end()
+        s.status = if arg == "sel" { "Cleared rules from ${s.selection().name()}" } else { "Cleared every rule on this sheet" }
+        return true
+    }
+    if op == "cf_manage" {
+        s.cf_work = s.sheet.tabs[s.sheet.active].cf.clone()
+        s.cf_pick = 0
+        s.dlg = "cfm"
+        return true
+    }
+    if !op.starts_with("cf_") || (s.dlg != "cf" && s.dlg != "cfm") { return false }
+    if op == "cf_kind" {
+        let sel = s.cf_draft.ranges.clone()
+        let r = sheet.model.CfRule { ranges: sel, kind: arg.clone(), op: "greaterThan" }
+        if arg == "timePeriod" { r.period = "last7Days" }
+        if arg == "colorScale" { r = sheet.model.cf_quick("scale", r.ranges[0], "gyr") }
+        if arg == "dataBar" { r = sheet.model.cf_quick("bar", r.ranges[0], "blue") }
+        if arg == "iconSet" { r = sheet.model.cf_quick("icons", r.ranges[0], "3TrafficLights1") }
+        if arg == "top10" { s.cf_v1 = "10" }
+        s.cf_draft = r
+    } else if op == "cf_op" {
+        s.cf_draft.op = arg.clone()
+    } else if op == "cf_period" {
+        s.cf_draft.period = arg.clone()
+    } else if op == "cf_fmt" {
+        s.cf_fmt = arg.clone()
+    } else if op == "cf_field" {
+        s.cf_field = if arg == "1" { 1 } else { 0 }
+    } else if op == "cf_flag" {
+        if arg == "bottom" { s.cf_draft.bottom = !s.cf_draft.bottom }
+        if arg == "percent" { s.cf_draft.percent = !s.cf_draft.percent }
+        if arg == "above" { s.cf_draft.above = true }
+        if arg == "below" { s.cf_draft.above = false }
+        if arg == "equal" { s.cf_draft.equal_avg = !s.cf_draft.equal_avg }
+        if arg == "stop" { s.cf_draft.stop = !s.cf_draft.stop }
+    } else if op == "cf_style" {
+        let k = s.cf_draft.kind.clone()
+        let rg = s.cf_draft.ranges[0]
+        if k == "colorScale" { s.cf_draft = sheet.model.cf_quick("scale", rg, arg) }
+        if k == "dataBar" { s.cf_draft = sheet.model.cf_quick("bar", rg, arg) }
+        if k == "iconSet" { s.cf_draft = sheet.model.cf_quick("icons", rg, arg) }
+    } else if op == "cf_sel" {
+        s.cf_pick = std.f64.trunc(sheet.formula.parse_number(arg) ?? 0.0).to_u64()
+    } else if op == "cf_del" {
+        if s.cf_pick < s.cf_work.len() {
+            let keep: Vec<sheet.model.CfRule> = []
+            for i in 0..s.cf_work.len() {
+                if i != s.cf_pick { keep.push(s.cf_work[i].clone()) }
+            }
+            s.cf_work = keep
+            if s.cf_pick > 0 && s.cf_pick >= s.cf_work.len() { s.cf_pick -= 1 }
+        }
+    } else if op == "cf_up" || op == "cf_down" {
+        let i = s.cf_pick
+        let j = if op == "cf_up" { if i == 0 { i } else { i - 1 } } else { i + 1 }
+        if j != i && j < s.cf_work.len() && i < s.cf_work.len() {
+            sheet.model.cf_swap(mut s.cf_work, i, j)
+            s.cf_pick = j
+        }
+    } else if op == "cf_stop" {
+        let i = s.cf_pick
+        sheet.model.cf_toggle_stop(mut s.cf_work, i)
+    }
+    true
+}
+
+/// A highlight format preset by key.
+pub fn cf_preset(key: str) -> sheet.xlsx.Dxf {
+    for f in sheet.model.cf_formats() {
+        if f.0 == key { return f.2.clone() }
+    }
+    sheet.model.cf_formats()[0].2.clone()
+}
+
+/// The rule the new-rule dialog would add, with its typed values in place.
+pub fn cf_built(s: sheet.input.State) -> sheet.model.CfRule {
+    let r = s.cf_draft.clone()
+    let v1 = std.text.trim(s.cf_v1)
+    let k = r.kind
+    if k == "cellIs" {
+        r.f1 = cf_operand(v1)
+        r.f2 = cf_operand(std.text.trim(s.cf_v2))
+    } else if k == "containsText" || k == "notContainsText" || k == "beginsWith" || k == "endsWith" {
+        r.text = v1.clone()
+    } else if k == "expression" {
+        r.f1 = if v1.starts_with("=") { v1[1..].clone() } else { v1.clone() }
+    } else if k == "top10" {
+        r.rank = std.f64.trunc(sheet.formula.parse_number(v1) ?? 10.0).to_u64()
+    }
+    r
+}
+
+/// A typed value as a rule formula: numbers and formulas as they are, other text in quotes.
+priv fn cf_operand(v: str) -> str {
+    if v.is_empty() || sheet.formula.parse_number(v) is .Some(_) { return v.clone() }
+    if v.starts_with("=") { return v[1..].clone() }
+    if v.starts_with("\"") { return v.clone() }
+    "\"${v.replace("\"", "\"\"")}\""
+}
+
+/// OK in the new-rule dialog: adds the rule to the selection as one undo step.
+priv fn cf_ok(mut s: sheet.input.State) {
+    let r = cf_built(s)
+    let k = r.kind
+    let needs = (k == "cellIs" && r.f1.is_empty()) || (cf_two_values(r) && r.f2.is_empty()) || (k == "expression" && r.f1.is_empty()) || ((k == "containsText" || k == "beginsWith" || k == "endsWith" || k == "notContainsText") && r.text.is_empty())
+    if needs {
+        s.status = "Type a value first"
+        return
+    }
+    s.dlg = ""
+    s.sheet.begin("Conditional format")
+    s.sheet.add_cf(r, cf_preset(s.cf_fmt))
+    s.sheet.end()
+    s.status = "Added ${sheet.model.cf_summary(s.sheet.tabs[s.sheet.active].cf[0])} to ${s.selection().name()}"
+}
+
+/// OK in the manage dialog: the working list replaces the sheet's rules, one undo step.
+priv fn cfm_ok(mut s: sheet.input.State) {
+    s.dlg = ""
+    let t = s.sheet.active
+    let before = s.sheet.tabs[t].cf.len()
+    let changed = before != s.cf_work.len() || for i in 0..before {
+        if s.sheet.tabs[t].cf[i].raw != s.cf_work[i].raw || s.sheet.tabs[t].cf[i].kind != s.cf_work[i].kind || s.sheet.tabs[t].cf[i].stop != s.cf_work[i].stop || s.sheet.tabs[t].cf[i].ranges[0] != s.cf_work[i].ranges[0] { break true }
+    } else { false }
+    if !changed { return }
+    s.sheet.begin("Manage rules")
+    s.sheet.tabs[t].cf = s.cf_work.clone()
+    s.sheet.tabs[t].cf_dirty = true
+    s.sheet.dirty = true
+    s.sheet.end()
+    s.status = "Rules updated: ${s.cf_work.len()} on this sheet"
 }

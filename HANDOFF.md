@@ -1,4 +1,34 @@
-# Handoff: stage 7 (fill handle, autocomplete, range picking, hide and unhide, autofit, paste special)
+# Handoff: stage 8 (conditional formatting)
+
+## Status (stage 8)
+
+Done:
+- Every common rule type is read, drawn and saved (`cf.blood`, `xlsx_cf.blood`): cell value with 8
+  operators, colour scales (2 and 3 stops), data bars (2007 bars and `x14` bars with negatives and
+  an axis), icon sets of 3, 4 and 5 (drawn with Unicode glyphs), top/bottom N and N%, above/below
+  average, duplicates and unique, text contains / not / begins / ends, blanks, errors, dates
+  occurring, and formula rules. Priority order and stop if true.
+- Home tab "Rules ▾" and Data tab "Conditional formatting ▾" menus with sub-menus for top and
+  bottom, data bars, colour scales and icon sets; quick rules apply at once.
+- New-rule dialog (16 types, operator, typed values with Tab between them, format presets, stop
+  if true) and a manage-rules dialog (move up and down, stop if true, delete; Up and Down keys
+  scroll long lists). OK is one undo step; Cancel and Escape change nothing.
+- Save: sheets whose rules were not changed keep the rule XML byte for byte; changed sheets get
+  every rule and the `x14` extension rewritten from fields, new formats added to `<dxfs>`.
+- Fixture `testdata/public/conditional.xlsx` (one column per rule type); demos
+  `BLOOD_SHEET_UI="home:cf[:<type>]"`, `"home:cfm"`, `"home:rules"`; `docs/stage8.png` shows the
+  manage dialog over the fixture.
+
+Checked: `blood test` 87 pass; `blood lint` 0 findings; build and make-app 0.8.0 (3.4 MB app,
+1.7 MB zip); harness all phases public 9 files 527/527 and private 5 files 1,558/1,558, nothing
+lost; openpyxl style check public 541/541 and private 1,558/1,558, edits 9/9 and 5/5.
+
+Open:
+- An existing rule's settings cannot be edited in place (delete and make a new one).
+- Scale and bar colours are presets only; the menus offer the ten 2007 icon sets.
+- Mouse work in the dialogs was not run by hand; the same Tool messages are tested.
+- Stage 9 next: notes and comments, hyperlinks, CSV, remove duplicates, text to columns, freeze menu.
+
 
 ## Status (stage 7)
 

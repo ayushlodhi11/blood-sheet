@@ -135,6 +135,7 @@ pub struct Styles {
     pub base_fills: u64 = 0
     pub base_borders: u64 = 0
     pub base_xfs: u64 = 0
+    pub base_dxfs: u64 = 0
     pub base_fmts: Vec<u64> = []
     /// The file's styles.xml text, or "" for a new workbook.
     pub xml: str = ""
@@ -379,6 +380,7 @@ pub fn parse_styles(xml: str, theme_xml: str) -> sheet.xlsx.Styles {
     if st.xfs.is_empty() { st.xfs.push(Xf {}) }
     st.relook()
     for raw in children_of(xml, "dxfs") { st.dxfs.push(st.parse_dxf(raw)) }
+    st.base_dxfs = st.dxfs.len()
     st
 }
 
@@ -736,7 +738,7 @@ pub fn Styles.apply(mut st: sheet.xlsx.Styles, id: u64, e: sheet.xlsx.Edit) -> u
 /// True when edits added entries the file's styles.xml does not have.
 pub fn Styles.added(st: sheet.xlsx.Styles) -> bool {
     if st.xml.is_empty() { return true }
-    if st.fonts.len() > st.base_fonts || st.fills.len() > st.base_fills || st.borders.len() > st.base_borders || st.xfs.len() > st.base_xfs { return true }
+    if st.fonts.len() > st.base_fonts || st.fills.len() > st.base_fills || st.borders.len() > st.base_borders || st.xfs.len() > st.base_xfs || st.dxfs.len() > st.base_dxfs { return true }
     for id in st.fmts.keys_view() {
         if !st.base_fmts.contains(id) { return true }
     }
@@ -820,6 +822,23 @@ pub fn Styles.to_xml(st: sheet.xlsx.Styles) -> str {
     add = ""
     for i in st.base_xfs..st.xfs.len() { add.push(xf_xml(st.xfs[i])) }
     if !add.is_empty() { out = insert_into(out, "cellXfs", add, st.xfs.len(), "cellStyleXfs") }
+    add = ""
+    for i in st.base_dxfs..st.dxfs.len() { add.push(dxf_xml(st.dxfs[i])) }
+    if !add.is_empty() { out = insert_into(out, "dxfs", add, st.dxfs.len(), "cellStyles") }
+    out
+}
+
+/// A `<dxf>` from what it sets.
+pub fn dxf_xml(d: sheet.xlsx.Dxf) -> str {
+    let font = ""
+    if d.bold { font.push("<b/>") }
+    if d.italic { font.push("<i/>") }
+    if d.strike { font.push("<strike/>") }
+    if !d.color.is_empty() { font.push("<color rgb=\"${d.color}\"/>") }
+    let out = "<dxf>"
+    if !font.is_empty() { out.push("<font>$font</font>") }
+    if !d.fill.is_empty() { out.push("<fill><patternFill><bgColor rgb=\"${d.fill}\"/></patternFill></fill>") }
+    out.push("</dxf>")
     out
 }
 
@@ -843,6 +862,12 @@ pub fn Styles.full_xml(st: sheet.xlsx.Styles) -> str {
     out.push("</borders><cellStyleXfs count=\"1\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/></cellStyleXfs>")
     out.push("<cellXfs count=\"${st.xfs.len()}\">")
     for x in st.xfs { out.push(xf_xml(x)) }
-    out.push("</cellXfs><cellStyles count=\"1\"><cellStyle name=\"Normal\" xfId=\"0\" builtinId=\"0\"/></cellStyles></styleSheet>")
+    out.push("</cellXfs><cellStyles count=\"1\"><cellStyle name=\"Normal\" xfId=\"0\" builtinId=\"0\"/></cellStyles>")
+    if !st.dxfs.is_empty() {
+        out.push("<dxfs count=\"${st.dxfs.len()}\">")
+        for d in st.dxfs { out.push(dxf_xml(d)) }
+        out.push("</dxfs>")
+    }
+    out.push("</styleSheet>")
     out
 }

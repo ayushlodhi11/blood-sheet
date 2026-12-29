@@ -166,8 +166,9 @@ test "conditional format cellIs and list validation" {
     put5(mut s, 1, 0, "4")
     s.sheet.styles.dxfs.push(sheet.xlsx.Dxf { fill: "FFFFC7CE", color: "FF9C0006" })
     s.sheet.tabs[0].cf.push(sheet.model.CfRule { ranges: [sheet.model.Range { top: 0, left: 0, bottom: 9, right: 0 }], op: "greaterThan", f1: "10", dxf: 0 })
-    assert s.sheet.cf_at(0, 0) is .Some(_)
-    assert s.sheet.cf_at(1, 0) is .None
+    let marks = s.sheet.cf_marks([sheet.model.Addr { row: 0, col: 0 }, sheet.model.Addr { row: 1, col: 0 }])
+    assert (marks.lookup(sheet.model.Addr { row: 0, col: 0 }) ?? sheet.model.CfMark {}).has_dxf
+    assert marks.lookup(sheet.model.Addr { row: 1, col: 0 }) is .None
     assert sheet.model.cf_holds(.Num(5.0), "between", .Num(10.0), .Num(1.0))
     s.sheet.tabs[0].lists.push(sheet.model.ListRule { ranges: [sheet.model.Range { top: 0, left: 2, bottom: 0, right: 2 }], source: "\"Yes,No\"" })
     put5(mut s, 0, 2, "Maybe")

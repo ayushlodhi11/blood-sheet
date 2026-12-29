@@ -171,6 +171,20 @@ priv fn file_demo(mut s: sheet.input.State) {
             s.cur = sheet.model.Addr { row: 2, col: 6 }
             s.ext = s.cur
             sheet.input.update(mut s, sheet.input.Msg.Text { text: "=SUMIF(B2:B9,\"North\",D2:D9", w: 1180.0, h: 560.0 })
+        } else if parts.len() > 1 && (parts[1] == "cf" || parts[1] == "cfm" || parts[1] == "rules") {
+            // Conditional formats: the new-rule dialog with a value typed, the manage dialog, or the menu.
+            s.cur = sheet.model.Addr { row: 1, col: 4 }
+            s.ext = sheet.model.Addr { row: 10, col: 4 }
+            if parts[1] == "cf" {
+                sheet.input.update(mut s, sheet.input.Msg.Tool { op: "cf_new", arg: "gt" })
+                if parts.len() > 2 { sheet.input.update(mut s, sheet.input.Msg.Tool { op: "cf_kind", arg: parts[2].clone() }) }
+                sheet.input.update(mut s, sheet.input.Msg.Tool { op: "cf_fmt", arg: "green" })
+                sheet.input.update(mut s, sheet.input.Msg.Text { text: "15", w: 1180.0, h: 560.0 })
+            } else if parts[1] == "cfm" {
+                sheet.input.update(mut s, sheet.input.Msg.Tool { op: "cf_manage", arg: "" })
+            } else {
+                sheet.input.update(mut s, sheet.input.Msg.Tool { op: "menu", arg: "cf" })
+            }
         } else if parts.len() > 1 && parts[1] == "context" {
             let (x, y) = sheet.input.cell_origin(s, s.cur)
             sheet.input.update(mut s, sheet.input.Msg.Context { x: x + 40.0, y: y + 12.0, w: 1180.0, h: 560.0 })

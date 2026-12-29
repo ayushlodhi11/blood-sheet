@@ -1,0 +1,136 @@
+namespace sheet.input
+
+priv fn k8(mut s: State, k: ui.KeyIn) {
+    update(mut s, Msg.Key { key: k, mods: ui.Mods {}, w: 1000.0, h: 600.0 })
+}
+
+priv fn op8(mut s: State, op: str, arg: str) {
+    update(mut s, Msg.Tool { op: op.clone(), arg: arg.clone() })
+}
+
+priv fn typed8(mut s: State, t: str) {
+    update(mut s, Msg.Text { text: t.clone(), w: 1000.0, h: 600.0 })
+}
+
+priv fn numbers8() -> State {
+    let s = State {}
+    for r in 0..6u64 { s.sheet.set(r, 0, "${(r + 1) * 10}") }
+    s.cur = sheet.model.Addr { row: 0, col: 0 }
+    s.ext = sheet.model.Addr { row: 5, col: 0 }
+    s
+}
+
+priv fn fill8(s: State, row: u64) -> str {
+    let a = sheet.model.Addr { row, col: 0 }
+    (s.sheet.cf_marks([a]).lookup(a) ?? sheet.model.CfMark {}).dxf.fill
+}
+
+test "S8-3 the Rules menu lists every group and its sub-menus" {
+    let s = numbers8()
+    op8(mut s, "menu", "cf")
+    let ops: Vec<str> = []
+    for m in menu_list(s) { ops.push("${m.1}:${m.2}") }
+    for want in ["cf_new:gt", "cf_new:lt", "cf_new:between", "cf_new:eq", "cf_new:text", "cf_new:date", "cf_new:dup", "menu:cf_top", "menu:cf_bars", "menu:cf_scales", "menu:cf_icons", "cf_new:", "cf_manage:", "cf_clear:sel", "cf_clear:"] {
+        assert ops.contains(want)
+    }
+    op8(mut s, "menu", "cf_top")
+    assert menu_list(s).len() == 7
+    op8(mut s, "menu", "cf_icons")
+    assert menu_list(s).len() == sheet.model.cf_icon_sets().len()
+    // The Home and Data tabs both reach it.
+    let home = for b in ribbon_tools("home") { if b.2 == "menu:cf" { break true } } else { false }
+    let data = for b in ribbon_tools("data") { if b.2 == "menu:cf" { break true } } else { false }
+    assert home && data
+}
+
+test "S8-3 S8-4 quick rules and the new-rule dialog: type a value, pick a format, OK is one undo step" {
+    let s = numbers8()
+    op8(mut s, "cf_new", "gt")
+    assert s.dlg == "cf" && s.cf_draft.op == "greaterThan"
+    typed8(mut s, "35")
+    op8(mut s, "cf_fmt", "green")
+    k8(mut s, .Enter)
+    assert s.dlg.is_empty()
+    assert fill8(s, 3) == "FFC6EFCE" && fill8(s, 2) == ""
+    op8(mut s, "undo", "")
+    assert s.sheet.tabs[0].cf.is_empty()
+    // Between needs both values; Tab moves to the second field.
+    s.cur = sheet.model.Addr { row: 0, col: 0 }
+    s.ext = sheet.model.Addr { row: 5, col: 0 }
+    op8(mut s, "cf_new", "between")
+    typed8(mut s, "20")
+    k8(mut s, .Enter)
+    assert s.dlg == "cf" && s.status.contains("Type a value")
+    k8(mut s, .Tab)
+    typed8(mut s, "301")
+    k8(mut s, .Backspace)
+    assert s.cf_v1 == "20" && s.cf_v2 == "30"
+    k8(mut s, .Enter)
+    assert s.dlg.is_empty() && s.sheet.tabs[0].cf.len() == 1
+    assert fill8(s, 1) == "FFFFC7CE" && fill8(s, 2) == "FFFFC7CE" && fill8(s, 3) == ""
+    // Escape changes nothing.
+    op8(mut s, "cf_new", "text")
+    typed8(mut s, "x")
+    k8(mut s, .Escape)
+    assert s.dlg.is_empty() && s.sheet.tabs[0].cf.len() == 1
+    // Quick rules from the sub-menus apply at once.
+    op8(mut s, "cf_add", "above")
+    op8(mut s, "cf_add", "bar:green")
+    op8(mut s, "cf_add", "scale:ryg")
+    op8(mut s, "cf_add", "icons:3Arrows")
+    assert s.sheet.tabs[0].cf.len() == 5
+    let a = sheet.model.Addr { row: 5, col: 0 }
+    let m = s.sheet.cf_marks([a]).lookup(a) ?? sheet.model.CfMark {}
+    assert m.icon == "↑" && m.bar == 0.9 && m.scale == "FF63BE7B" && m.dxf.fill == "FFC6EFCE"
+    // Every rule type can be picked in the dialog and added.
+    for kd in cf_kinds() {
+        op8(mut s, "cf_new", "")
+        op8(mut s, "cf_kind", kd.0)
+        typed8(mut s, if kd.0 == "expression" { "=A1>25" } else if kd.0 == "cellIs" { "1" } else { "1" })
+        k8(mut s, .Enter)
+        assert s.dlg.is_empty()
+        assert s.sheet.tabs[0].cf[0].kind == kd.0
+    }
+    // The formula rule is written for the top-left cell and follows each row.
+    op8(mut s, "cf_clear", "")
+    op8(mut s, "cf_new", "")
+    op8(mut s, "cf_kind", "expression")
+    typed8(mut s, "=A1>25")
+    op8(mut s, "cf_fmt", "blue")
+    k8(mut s, .Enter)
+    assert fill8(s, 2) == "FFDDEBF7" && fill8(s, 1) == ""
+}
+
+test "S8-5 manage rules: pick, move, stop if true, delete; OK applies as one undo step, Cancel changes nothing" {
+    let s = numbers8()
+    op8(mut s, "cf_add", "above")
+    op8(mut s, "cf_add", "below")
+    op8(mut s, "cf_add", "icons:3Flags")
+    op8(mut s, "cf_manage", "")
+    assert s.dlg == "cfm" && s.cf_work.len() == 3
+    k8(mut s, .Down)
+    assert s.cf_pick == 1
+    op8(mut s, "cf_up", "")
+    assert s.cf_pick == 0 && s.cf_work[0].kind == "aboveAverage" && !s.cf_work[0].above
+    op8(mut s, "cf_stop", "")
+    op8(mut s, "cf_sel", "2")
+    op8(mut s, "cf_del", "")
+    assert s.cf_work.len() == 2
+    // Nothing changes until OK.
+    assert s.sheet.tabs[0].cf.len() == 3
+    k8(mut s, .Enter)
+    assert s.sheet.tabs[0].cf.len() == 2 && s.sheet.tabs[0].cf[0].stop && s.sheet.tabs[0].cf[0].kind == "aboveAverage"
+    op8(mut s, "undo", "")
+    assert s.sheet.tabs[0].cf.len() == 3 && s.sheet.tabs[0].cf[0].kind == "iconSet"
+    op8(mut s, "cf_manage", "")
+    op8(mut s, "cf_del", "")
+    k8(mut s, .Escape)
+    assert s.sheet.tabs[0].cf.len() == 3
+    // Clear from the selection, then from the sheet.
+    s.cur = sheet.model.Addr { row: 0, col: 0 }
+    s.ext = sheet.model.Addr { row: 2, col: 0 }
+    op8(mut s, "cf_clear", "sel")
+    assert s.sheet.tabs[0].cf[0].ranges[0].name() == "A4:A6"
+    op8(mut s, "cf_clear", "")
+    assert s.sheet.tabs[0].cf.is_empty()
+}

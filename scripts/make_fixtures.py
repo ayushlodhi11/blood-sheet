@@ -38,8 +38,8 @@ class Styles:
                 + ('<numFmts count="%d">%s</numFmts>' % (len(self.numfmts), nf) if nf else '')
                 + '<fonts count="%d">%s</fonts><fills count="%d">%s</fills><borders count="%d">%s</borders>' % (len(self.fonts), ''.join(self.fonts), len(self.fills), ''.join(self.fills), len(self.borders), ''.join(self.borders))
                 + '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>'
-                + '<cellXfs count="%d">%s</cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>'
-                  '<dxfs count="1"><dxf><font><b/></font><fill><patternFill><bgColor rgb="FFFFC7CE"/></patternFill></fill></dxf></dxfs></styleSheet>' % (len(self.xfs), ''.join(self.xfs)))
+                + '<cellXfs count="%d">%s</cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>' % (len(self.xfs), ''.join(self.xfs))
+                + (getattr(self, "dxfs", None) or '<dxfs count="1"><dxf><font><b/></font><fill><patternFill><bgColor rgb="FFFFC7CE"/></patternFill></fill></dxf></dxfs>') + '</styleSheet>')
 
 def colname(n):
     s = ""
@@ -100,6 +100,7 @@ def write_xlsx(path, sheets, st, inline=False, names=(), theme=None):
         if sh.merges: x.append('<mergeCells count="%d">%s</mergeCells>' % (len(sh.merges), ''.join('<mergeCell ref="%s"/>' % m for m in sh.merges)))
         for n, (sq, rule) in enumerate(sh.cf, 1): x.append('<conditionalFormatting sqref="%s">%s</conditionalFormatting>' % (sq, rule.replace("PRI", str(n))))
         if sh.dv: x.append('<dataValidations count="%d">%s</dataValidations>' % (len(sh.dv), ''.join(sh.dv)))
+        if getattr(sh, "ext", None): x.append(sh.ext)
         x.append('</worksheet>')
         parts['xl/worksheets/sheet%d.xml' % i] = ''.join(x)
     ct = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>'
@@ -300,10 +301,74 @@ def fx_sheets(out):
     lists.tab = "FFFFC000"
     write_xlsx(os.path.join(out, "sheets.xlsx"), [sales, regions, lists], st, names=[("SalesTotal", "Sales!$D$11")])
 
+X14 = 'xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main"'
+XM = 'xmlns:xm="http://schemas.microsoft.com/office/excel/2006/main"'
+
+def fx_conditional(out):
+    """One column per conditional format rule type, including two 2010 (x14) rules."""
+    st = Styles(); h = st.get(bold=True); day = st.get(fmt="yyyy-mm-dd")
+    st.dxfs = ('<dxfs count="5">'
+               '<dxf><font><color rgb="FF9C0006"/></font><fill><patternFill><bgColor rgb="FFFFC7CE"/></patternFill></fill></dxf>'
+               '<dxf><font><color rgb="FF9C5700"/></font><fill><patternFill><bgColor rgb="FFFFEB9C"/></patternFill></fill></dxf>'
+               '<dxf><font><color rgb="FF006100"/></font><fill><patternFill><bgColor rgb="FFC6EFCE"/></patternFill></fill></dxf>'
+               '<dxf><font><b/></font></dxf>'
+               '<dxf><font><color rgb="FF1F4E78"/></font><fill><patternFill><bgColor rgb="FFDDEBF7"/></patternFill></fill></dxf></dxfs>')
+    s = Sheet("Rules")
+    heads = ["Fruit", "Fruit again", "Note", "Name", "Over 20", "5 to 10", "Scale 2", "Scale 3", "Bar", "Bar +/-", "Arrows",
+             "Rating", "Quarters", "Top 3", "Bottom 20%", "Above avg", "Below avg", "Last 7 days", "This month", "Formula", "Errors", "Stars"]
+    for i, t in enumerate(heads, 1): s.put(colname(i) + "1", 's', t, style=h)
+    fruit = ["Apple", "Banana", "Cherry", "Apple", "Date", "Fig", "Grape", "Banana", "Kiwi", "Lemon"]
+    notes = ["ripe", "needs check", "ripe soon", "bad", "ok", "check later", None, "ripe", "fine", None]
+    nums = [12, 30, 5, 8, 3, 25, 17, 9, 41, 2]
+    signed = [-20, 15, 30, -5, 10, 0, 25, -12, 8, 40]
+    dates = [45995, 45998, 46000, 46001, 45990, 45970, 46003, 45999, 45960, 46010]
+    for k in range(10):
+        r = k + 2
+        s.put("A%d" % r, 's', fruit[k]); s.put("B%d" % r, 's', fruit[k])
+        if notes[k]: s.put("C%d" % r, 's', notes[k])
+        s.put("D%d" % r, 's', fruit[(k + 3) % 10])
+        for c in "EFGHIKLMNOPQV": s.put("%s%d" % (c, r), 'n', nums[k])
+        s.put("J%d" % r, 'n', signed[k])
+        s.put("R%d" % r, 'n', dates[k], style=day); s.put("S%d" % r, 'n', dates[k], style=day)
+        s.put("T%d" % r, 'n', nums[k] * 2)
+        if k % 3 == 0: s.put("U%d" % r, 'e', "#DIV/0!", f="1/0")
+        else: s.put("U%d" % r, 'n', k, f="%d+0" % k)
+    cf = s.cf.append
+    cf(("A2:A11", '<cfRule type="duplicateValues" dxfId="0" priority="PRI"/>'))
+    cf(("B2:B11", '<cfRule type="uniqueValues" dxfId="2" priority="PRI"/>'))
+    cf(("C2:C11", '<cfRule type="containsText" dxfId="1" priority="PRI" operator="containsText" text="check"><formula>NOT(ISERROR(SEARCH("check",C2)))</formula></cfRule>'))
+    cf(("C2:C11", '<cfRule type="containsBlanks" dxfId="4" priority="PRI"><formula>LEN(TRIM(C2))=0</formula></cfRule>'))
+    cf(("C2:C11", '<cfRule type="notContainsText" dxfId="3" priority="PRI" operator="notContains" text="ripe"><formula>ISERROR(SEARCH("ripe",C2))</formula></cfRule>'))
+    cf(("D2:D11", '<cfRule type="beginsWith" dxfId="2" priority="PRI" stopIfTrue="1" operator="beginsWith" text="B"><formula>LEFT(D2,LEN("B"))="B"</formula></cfRule>'))
+    cf(("D2:D11", '<cfRule type="endsWith" dxfId="1" priority="PRI" operator="endsWith" text="e"><formula>RIGHT(D2,LEN("e"))="e"</formula></cfRule>'))
+    cf(("E2:E11", '<cfRule type="cellIs" dxfId="0" priority="PRI" operator="greaterThan"><formula>20</formula></cfRule>'))
+    cf(("F2:F11", '<cfRule type="cellIs" dxfId="1" priority="PRI" operator="between"><formula>5</formula><formula>10</formula></cfRule>'))
+    cf(("G2:G11", '<cfRule type="colorScale" priority="PRI"><colorScale><cfvo type="min"/><cfvo type="max"/><color rgb="FFFCFCFF"/><color rgb="FF63BE7B"/></colorScale></cfRule>'))
+    cf(("H2:H11", '<cfRule type="colorScale" priority="PRI"><colorScale><cfvo type="min"/><cfvo type="percentile" val="50"/><cfvo type="max"/><color rgb="FFF8696B"/><color rgb="FFFFEB84"/><color rgb="FF63BE7B"/></colorScale></cfRule>'))
+    cf(("I2:I11", '<cfRule type="dataBar" priority="PRI"><dataBar><cfvo type="min"/><cfvo type="max"/><color rgb="FF638EC6"/></dataBar></cfRule>'))
+    cf(("J2:J11", '<cfRule type="dataBar" priority="PRI"><dataBar><cfvo type="min"/><cfvo type="max"/><color rgb="FF63C384"/></dataBar><extLst><ext uri="{B025F937-C7B1-47D3-B67F-A62EFF666E3E}" %s><x14:id>{0A1B2C3D-0001-4000-8000-000000000001}</x14:id></ext></extLst></cfRule>' % X14))
+    cf(("K2:K11", '<cfRule type="iconSet" priority="PRI"><iconSet iconSet="3Arrows"><cfvo type="percent" val="0"/><cfvo type="percent" val="33"/><cfvo type="percent" val="67"/></iconSet></cfRule>'))
+    cf(("L2:L11", '<cfRule type="iconSet" priority="PRI"><iconSet iconSet="4Rating" reverse="1"><cfvo type="percent" val="0"/><cfvo type="percent" val="25"/><cfvo type="percent" val="50"/><cfvo type="percent" val="75"/></iconSet></cfRule>'))
+    cf(("M2:M11", '<cfRule type="iconSet" priority="PRI"><iconSet iconSet="5Quarters" showValue="0"><cfvo type="percent" val="0"/><cfvo type="percent" val="20"/><cfvo type="percent" val="40"/><cfvo type="num" val="25"/><cfvo type="num" val="35" gte="0"/></iconSet></cfRule>'))
+    cf(("N2:N11", '<cfRule type="top10" dxfId="2" priority="PRI" rank="3"/>'))
+    cf(("O2:O11", '<cfRule type="top10" dxfId="0" priority="PRI" percent="1" bottom="1" rank="20"/>'))
+    cf(("P2:P11", '<cfRule type="aboveAverage" dxfId="2" priority="PRI"/>'))
+    cf(("Q2:Q11", '<cfRule type="aboveAverage" dxfId="0" priority="PRI" aboveAverage="0"/>'))
+    cf(("R2:R11", '<cfRule type="timePeriod" dxfId="1" priority="PRI" timePeriod="last7Days"><formula>AND(TODAY()-FLOOR(R2,1)&lt;=6,FLOOR(R2,1)&lt;=TODAY())</formula></cfRule>'))
+    cf(("S2:S11", '<cfRule type="timePeriod" dxfId="4" priority="PRI" timePeriod="thisMonth"><formula>AND(MONTH(S2)=MONTH(TODAY()),YEAR(S2)=YEAR(TODAY()))</formula></cfRule>'))
+    cf(("T2:T11", '<cfRule type="expression" dxfId="3" priority="PRI"><formula>$T2&gt;$E2*1.5</formula></cfRule>'))
+    cf(("U2:U11", '<cfRule type="containsErrors" dxfId="0" priority="PRI"><formula>ISERROR(U2)</formula></cfRule>'))
+    s.ext = ('<extLst><ext uri="{78C0D931-6437-407d-A8EE-F0AAD7539E65}" %s><x14:conditionalFormattings>' % X14
+             + '<x14:conditionalFormatting %s><x14:cfRule type="dataBar" id="{0A1B2C3D-0001-4000-8000-000000000001}"><x14:dataBar minLength="0" maxLength="100" gradient="0" negativeBarColorSameAsPositive="0" axisPosition="automatic"><x14:cfvo type="autoMin"/><x14:cfvo type="autoMax"/><x14:negativeFillColor rgb="FFFF0000"/><x14:axisColor rgb="FF000000"/></x14:dataBar></x14:cfRule><xm:sqref>J2:J11</xm:sqref></x14:conditionalFormatting>' % XM
+             + '<x14:conditionalFormatting %s><x14:cfRule type="iconSet" priority="40" id="{0A1B2C3D-0002-4000-8000-000000000002}"><x14:iconSet iconSet="3Stars"><x14:cfvo type="percent"><xm:f>0</xm:f></x14:cfvo><x14:cfvo type="percent"><xm:f>33</xm:f></x14:cfvo><x14:cfvo type="percent"><xm:f>67</xm:f></x14:cfvo></x14:iconSet></x14:cfRule><xm:sqref>V2:V11</xm:sqref></x14:conditionalFormatting>' % XM
+             + '</x14:conditionalFormattings></ext></extLst>')
+    s.cols = [(1, 4, 11), (5, 17, 9), (18, 19, 11), (20, 22, 9)]
+    write_xlsx(os.path.join(out, "conditional.xlsx"), [s], st)
+
 if __name__ == "__main__":
     out = sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "testdata", "public")
     os.makedirs(out, exist_ok=True)
     only = sys.argv[2:]   # optional fixture names, e.g. "styles"
-    for fn in (fx_arith, fx_functions, fx_formats, fx_layout, fx_types, fx_styles, fx_sheets):
+    for fn in (fx_arith, fx_functions, fx_formats, fx_layout, fx_types, fx_styles, fx_sheets, fx_conditional):
         if not only or fn.__name__[3:] in only: fn(out)
     print("wrote", sorted(f for f in os.listdir(out) if f.endswith(".xlsx")))

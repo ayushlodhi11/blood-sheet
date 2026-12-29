@@ -74,6 +74,18 @@ priv fn same_tabs(a: Vec<sheet.model.Tab>, b: Vec<sheet.model.Tab>) -> bool {
         for c in x.hidden.keys_view() {
             if !y.hidden.contains(c) { return false }
         }
+        if !same_cf(x.cf, y.cf) { return false }
+    }
+    true
+}
+
+/// Whether two rule lists are the same, as far as an edit can change them.
+priv fn same_cf(a: Vec<sheet.model.CfRule>, b: Vec<sheet.model.CfRule>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        let x = a[i]
+        let y = b[i]
+        if x.kind != y.kind || x.stop != y.stop || x.ranges != y.ranges || x.dxf != y.dxf || x.raw != y.raw || x.f1 != y.f1 || x.f2 != y.f2 || x.text != y.text { return false }
     }
     true
 }
@@ -582,25 +594,6 @@ priv fn char_count(t: str) -> u64 {
 }
 
 // ---------- conditional formats and list validation ----------
-
-/// The differential format of the first cellIs rule that matches a cell on the active sheet.
-pub fn Sheet.cf_at(s: sheet.model.Sheet, row: u64, col: u64) -> Option<sheet.xlsx.Dxf> {
-    let rules = s.tabs[s.active].cf
-    if rules.is_empty() { return .None }
-    let v = s.engine.peek(s.base() + row, col)
-    if v is .Empty { return .None }
-    for r in rules {
-        let inside = false
-        for g in r.ranges {
-            if g.contains(row, col) { inside = true }
-        }
-        if !inside { continue }
-        if cf_holds(v, r.op, cf_operand(r.f1), cf_operand(r.f2)) {
-            if r.dxf < s.styles.dxfs.len() { return .Some(s.styles.dxfs[r.dxf].clone()) }
-        }
-    }
-    .None
-}
 
 /// A rule's operand: a number, or text in quotes.
 priv fn cf_operand(f: str) -> sheet.formula.Value {

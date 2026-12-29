@@ -1,4 +1,4 @@
-# Fidelity scorecard: stage 7 (fill handle, autocomplete, range picking, hide and unhide, autofit, paste special)
+# Fidelity scorecard: stage 8 (conditional formatting)
 
 Made with `BLOOD_SHEET_ENGINE="$PWD/sheet --headless" python3 -I scripts/real_xlsx_check.py <folder> --phase all`
 (definitions in [SPEC.md](./SPEC.md)) and the openpyxl style check
@@ -8,6 +8,7 @@ Made with `BLOOD_SHEET_ENGINE="$PWD/sheet --headless" python3 -I scripts/real_xl
 
 | File | OPEN | FORMULA | EDIT | SAVE | REOPEN value | Formula round-trip | Format | Merges and widths | Lost |
 |---|---|---|---|---|---|---|---|---|---|
+| conditional.xlsx | 100.0% (240/240) | 100.0% (10/10) | n/a | written | 100.0% | 100.0% | 100.0% | equal | none |
 | arith.xlsx | 100.0% (41/41) | 100.0% (15/15) | 100.0% (32/32) | written | 100.0% | 100.0% | 100.0% | equal | none |
 | formats.xlsx | 100.0% (24/24) | 100.0% (1/1) | 100.0% (2/2) | written | 100.0% | 100.0% | 100.0% | equal | none |
 | functions.xlsx | 100.0% (35/35) | 100.0% (20/20) | 100.0% (3/3), 21 dependents UNPROVEN* | written | 100.0% | 100.0% | n/a | equal | none |
@@ -18,9 +19,12 @@ Made with `BLOOD_SHEET_ENGINE="$PWD/sheet --headless" python3 -I scripts/real_xl
 | types_shared.xlsx | 100.0% (12/12) | n/a | n/a | written | 100.0% | n/a | 100.0% | equal | none |
 
 `sheets.xlsx` has three sheets with tab colours, a cross-sheet `SUMIF`, a defined name, two
-`cellIs` conditional formats, a data-bar rule (kept verbatim), a list validation fed from another
+`cellIs` conditional formats, a data-bar rule, a list validation fed from another
 sheet, an autofilter and a frozen row. Every saved file passes the package check
 (`structure_problems: []`).
+
+`conditional.xlsx` has one column per rule type: 24 rules in the 2007 format plus an `x14` data
+bar (negative colour, axis) and an `x14`-only icon set (3 stars), with 5 formats in `<dxfs>`.
 
 \* The harness's small evaluator computes expected values only for SUM/AVERAGE/MIN/MAX/COUNT
 and arithmetic; dependents that use other functions are counted as UNPROVEN, not as passes.
@@ -28,7 +32,7 @@ The new functions are checked by `formula_more_tests.blood` against documented e
 
 ### Style check with openpyxl (an independent reader)
 
-- Public: 301 of 301 cell styles equal (100%); layout equal in 8 of 8 files; edits 8 of 8 correct.
+- Public: 541 of 541 cell styles equal (100%); layout equal in 9 of 9 files; edits 9 of 9 correct.
 - What it compares is described in the stage 4 notes: font, fill, borders, number format and
   alignment per cell; merges, widths, heights, hidden rows and columns, panes, autofilter and tab
   colour per sheet; with `--edits`, five toolbar commands on one cell.
@@ -40,6 +44,24 @@ The new functions are checked by `formula_more_tests.blood` against documented e
   features 0; lost zip parts 0; package problems 0
 - openpyxl style check: 1,558 of 1,558 cell styles equal (100%); layout equal in 5 of 5; edits 5 of 5
 - none of these files contains formulas, so FORMULA and EDIT are n/a for them
+
+## Stage 8 checks (`blood test`, 87 tests)
+
+| SPEC | What | How it is checked | Result |
+|---|---|---|---|
+| S8-1 | every rule type read and drawn: cell value (8 operators), colour scales with 2 and 3 stops, data bars (with negatives and axis), icon sets of 3, 4 and 5, top/bottom N and N%, above/below average, duplicates and unique, text rules, blanks, errors, dates occurring, formula rules | `cf_tests.blood` checks the drawn mark (fill, scale colour, bar, icon) of every cell of `conditional.xlsx`; `docs/stage8.png` | pass |
+| S8-2 | priority order, first rule to set a property wins it, stop if true | `cf_tests.blood` | pass |
+| S8-3 | Rules menu (Home) and Conditional formatting menu (Data): highlight rules, top and bottom, data bars, colour scales, icon sets, new, manage, clear from selection or sheet | `cf_ui_tests.blood` | pass |
+| S8-4 | rule dialog: 16 rule types, operator, typed values (Tab, Backspace), format presets, stop if true; OK is one undo step; Cancel and Escape change nothing | `cf_ui_tests.blood` (adds one rule of every type through the dialog) | pass |
+| S8-5 | manage rules: list in priority order with swatch, range and stop flag; move up and down, stop if true, delete; OK is one undo step, Cancel changes nothing | `cf_ui_tests.blood` | pass |
+| S8-6 | rules recalculate with their cells | `cf_tests.blood` (edit a value, the highlight follows) | pass |
+| S8-7 | save and reopen: untouched rules kept byte for byte; edited sheets rewrite every rule from its fields, new formats go to `<dxfs>`, `x14` rules kept and linked by id | `cf_tests.blood` (marks equal before and after, one `x14` extension); harness and style check | pass |
+| S8-8 | insert and delete move rules from a file and rules made in the app (ranges and formula references) | `cf_tests.blood` | pass |
+| S8-9 | no regressions | all 87 tests; harness and style check at 100% on public (9) and private (5) | pass |
+
+Not done in stage 8: editing an existing rule's settings in the manage dialog (delete it and
+make a new one instead); custom colours for scales and bars beyond the presets; icon sets other
+than the ten 2007 sets in the menus (files with any of the 2010 sets still draw them).
 
 ## Stage 7 checks (`blood test`, 80 tests)
 
@@ -98,16 +120,16 @@ with tests; the screenshot was retaken.
 
 ## Size and speed
 
-Sizes are for the stage 7 build; times and memory were measured at stage 5 on the Mac Studio
+Sizes are for the stage 8 build; times and memory were measured at stage 5 on the Mac Studio
 (Apple silicon) with `/usr/bin/time -l`, release build of Blood 0.0.26.
 The 100k-cell file is 10,000 rows by 10 columns: 9 numbers and one `=SUM(A1:I1)` per row
 (10,000 formulas), saved by openpyxl without cached values, so opening computes every formula.
 
 | What | Value |
 |---|---|
-| `Blood Sheet.app` on disk | 3.2 MB |
-| Zip to share (`dist/Blood-Sheet-macOS.zip`) | 1.6 MB |
-| Binary (`Contents/MacOS/blood-sheet`) | 3.13 MB (3,134,738 bytes) |
+| `Blood Sheet.app` on disk | 3.4 MB |
+| Zip to share (`dist/Blood-Sheet-macOS.zip`) | 1.7 MB (1,728,430 bytes) |
+| Binary (`Contents/MacOS/blood-sheet`) | 3.28 MB (3,281,088 bytes) |
 | Startup to first frame | about 0.3 s (screenshot mode exits after 1.08 s, of which 0.8 s is a fixed wait before the capture) |
 | Startup with the 100k-cell file | about 0.5 s to first frame (1.28 s in screenshot mode) |
 | Memory (max RSS), app with an empty sheet | 136 MB |
@@ -121,16 +143,16 @@ The 100k-cell file is 10,000 rows by 10 columns: 9 numbers and one `=SUM(A1:I1)`
 
 | Module | Files | Lines |
 |---|---|---|
-| Formula engine (parse, evaluate, 301 functions, names and hints, engine) | formula_parse, formula_eval, formula_more, formula_value, formula_engine, formula_names | 3,979 |
+| Formula engine (parse, evaluate, 301 functions, names and hints, engine) | formula_parse, formula_eval, formula_more, formula_value, formula_engine, formula_names | 3,992 |
 | Number formats | number_format | 884 |
-| Workbook model, sheet operations, undo, find, sort, filter, lines, fill, hide, autofit | model, sheet_ops, sheet_lines, sheet_fill | 1,629 |
-| xlsx read and write (zip, XML, styles, sheets) | xlsx_zip, xlsx_xml, xlsx_read, xlsx_write, xlsx_sheets, styles | 2,330 |
-| UI (input, view, tool tabs, menus, dialog, editing helpers, app entry) | input, view, main | 3,136 |
+| Workbook model, sheet operations, undo, find, sort, filter, lines, fill, hide, autofit, conditional formats | model, sheet_ops, sheet_lines, sheet_fill, cf | 2,332 |
+| xlsx read and write (zip, XML, styles, sheets, conditional formats) | xlsx_zip, xlsx_xml, xlsx_read, xlsx_write, xlsx_sheets, styles, xlsx_cf | 2,738 |
+| UI (input, view, tool tabs, menus, dialogs, editing helpers, app entry) | input, view, main | 3,669 |
 | Headless harness entry | headless | 213 |
-| Tests | *_tests | 1,860 |
-| Total | 31 files | 14,031 |
+| Tests | *_tests | 2,208 |
+| Total | 36 files | 16,042 |
 
-Scripts (Python and shell, harness, fixtures, icon, bundle, name check): 1,251 lines.
+Scripts (Python and shell, harness, fixtures, icon, bundle, name check): 1,295 lines.
 
 ## Not proven here
 

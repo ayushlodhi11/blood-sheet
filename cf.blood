@@ -1,0 +1,661 @@
+/// Conditional formats: what each rule does to the cells it covers (highlight
+/// formats, colour scales, data bars, icons), and editing the rule list.
+namespace sheet.model
+
+/// What conditional formats do to one cell.
+pub struct CfMark {
+    /// Highlight format, merged over the rules that matched (the first rule to set a property wins it).
+    pub dxf: sheet.xlsx.Dxf = sheet.xlsx.Dxf {}
+    pub has_dxf: bool = false
+    /// Fill from a colour scale (ARGB), or "".
+    pub scale: str = ""
+    /// Data bar: start and length as parts of the cell width (length < 0: no bar).
+    pub bar_start: f64 = 0.0
+    pub bar: f64 = -1.0
+    pub bar_color: str = ""
+    /// Icon glyph and colour, or "".
+    pub icon: str = ""
+    pub icon_color: str = ""
+    /// The rule asked to show only the bar or icon.
+    pub hide_value: bool = false
+}
+
+/// Numbers a rule looks at, with what scales, bars, icons and ranks need.
+priv struct Stats {
+    nums: Vec<f64> = []
+    lo: f64 = 0.0
+    hi: f64 = 0.0
+    avg: f64 = 0.0
+    sd: f64 = 0.0
+    counts: Map<str, u64> = Map.new()
+    ths: Vec<f64> = []
+    cut: f64 = 0.0
+}
+
+/// Working state while marking cells: a copy of the formula cache for rule formulas.
+priv struct CfEnv {
+    cache: sheet.formula.Cache
+    ctx: sheet.formula.Ctx
+    today: f64 = 0.0
+}
+
+priv fn in_rule(r: sheet.model.CfRule, a: sheet.model.Addr) -> bool {
+    for g in r.ranges {
+        if g.contains(a.row, a.col) { return true }
+    }
+    false
+}
+
+priv fn needs_stats(k: str) -> bool {
+    k == "colorScale" || k == "dataBar" || k == "iconSet" || k == "top10" || k == "aboveAverage" || k == "duplicateValues" || k == "uniqueValues"
+}
+
+/// The value of a cell on the active sheet.
+priv fn val_at(s: sheet.model.Sheet, a: sheet.model.Addr) -> sheet.formula.Value {
+    s.engine.peek(s.base() + a.row, a.col)
+}
+
+priv fn key_of(v: sheet.formula.Value) -> str {
+    match v {
+        .Num(n) => "n${sheet.formula.num_raw(n)}"
+        .Str(t) => "s${std.text.lower(t)}"
+        .Bool(b) => if b { "bT" } else { "bF" }
+        .Err(e) => "e${sheet.formula.err_text(e)}"
+        .Empty => ""
+    }
+}
+
+priv fn text_of(v: sheet.formula.Value) -> str {
+    match v {
+        .Num(n) => sheet.formula.num_raw(n)
+        .Str(t) => t.clone()
+        .Bool(b) => if b { "TRUE" } else { "FALSE" }
+        .Err(e) => sheet.formula.err_text(e)
+        .Empty => ""
+    }
+}
+
+/// The last used row and column of the active sheet.
+priv fn extent(s: sheet.model.Sheet) -> (u64, u64) {
+    let base = s.base()
+    let top = base + sheet.formula.STRIDE
+    let r: u64 = 0
+    let c: u64 = 0
+    for a in s.engine.book.cells.keys_view() {
+        if a.row >= base && a.row < top {
+            if a.row - base > r { r = a.row - base }
+            if a.col > c { c = a.col }
+        }
+    }
+    (r, c)
+}
+
+/// Inclusive percentile of sorted numbers.
+priv fn percentile(xs: Vec<f64>, p: f64) -> f64 {
+    if xs.is_empty() { return 0.0 }
+    let q = std.f64.min(std.f64.max(p, 0.0), 1.0) * (xs.len() - 1).to_f64()
+    let i = std.f64.floor(q).to_u64()
+    let j = std.num.min<u64>(i + 1, xs.len() - 1)
+    xs[i] + (xs[j] - xs[i]) * (q - i.to_f64())
+}
+
+priv fn stats_of(s: sheet.model.Sheet, mut env: sheet.model.CfEnv, r: sheet.model.CfRule, ext: (u64, u64)) -> sheet.model.Stats {
+    let st = Stats {}
+    for g in r.ranges {
+        let bottom = std.num.min<u64>(g.bottom, ext.0)
+        let right = std.num.min<u64>(g.right, ext.1)
+        if g.top > bottom || g.left > right { continue }
+        for row in g.top..bottom + 1 {
+            for col in g.left..right + 1 {
+                let v = val_at(s, Addr { row, col })
+                if v is .Num(n) { st.nums.push(n) }
+                let k = key_of(v)
+                if !k.is_empty() {
+                    let c = st.counts.lookup(k) ?? 0
+                    st.counts.insert(k, c + 1)
+                }
+            }
+        }
+    }
+    std.slice.sort_f64(mut st.nums)
+    let n = st.nums.len()
+    if n > 0 {
+        st.lo = st.nums[0]
+        st.hi = st.nums[n - 1]
+        let sum = 0.0
+        for x in st.nums { sum += x }
+        st.avg = sum / n.to_f64()
+        if n > 1 {
+            let ss = 0.0
+            for x in st.nums { ss += (x - st.avg) * (x - st.avg) }
+            st.sd = std.f64.sqrt(ss / (n - 1).to_f64())
+        }
+    }
+    let home = if r.ranges.is_empty() { Addr { row: 0, col: 0 } } else { Addr { row: r.ranges[0].top, col: r.ranges[0].left } }
+    for c in r.cfvos { st.ths.push(cfvo_value(s, mut env, c, st, home, r.kind == "dataBar")) }
+    if r.kind == "top10" && n > 0 {
+        let k = if r.percent { std.num.max<u64>(1, std.f64.floor(n.to_f64() * r.rank.to_f64() / 100.0).to_u64()) } else { std.num.max<u64>(1, std.num.min<u64>(r.rank, n)) }
+        let kk = std.num.min<u64>(k, n)
+        st.cut = if r.bottom { st.nums[kk - 1] } else { st.nums[n - kk] }
+    }
+    st
+}
+
+priv fn cfvo_value(s: sheet.model.Sheet, mut env: sheet.model.CfEnv, c: sheet.model.Cfvo, st: sheet.model.Stats, home: sheet.model.Addr, bar: bool) -> f64 {
+    let k = c.kind
+    if k == "min" { return st.lo }
+    if k == "max" { return st.hi }
+    if k == "autoMin" { return if bar { std.f64.min(st.lo, 0.0) } else { st.lo } }
+    if k == "autoMax" { return if bar { std.f64.max(st.hi, 0.0) } else { st.hi } }
+    let x = match sheet.formula.parse_number(c.val) {
+        .Some(n) => n
+        .None => {
+            let t = if c.val.starts_with("=") { c.val[1..].clone() } else { c.val.clone() }
+            match rule_value(s, mut env, t, home, home) {
+                .Num(n) => n
+                _ => 0.0
+            }
+        }
+    }
+    if k == "percent" { return st.lo + (st.hi - st.lo) * x / 100.0 }
+    if k == "percentile" { return percentile(st.nums, x / 100.0) }
+    x
+}
+
+/// A rule formula's value at cell `a` (the formula is written for cell `home`).
+priv fn rule_value(s: sheet.model.Sheet, mut env: sheet.model.CfEnv, f: str, home: sheet.model.Addr, a: sheet.model.Addr) -> sheet.formula.Value {
+    let t = std.text.trim(f)
+    if t.is_empty() { return .Empty }
+    if sheet.formula.parse_number(t) is .Some(n) { return .Num(n) }
+    let shifted = sheet.formula.shift_formula("=$t", a.row.to_i64() - home.row.to_i64(), a.col.to_i64() - home.col.to_i64())
+    let base = s.base()
+    sheet.formula.eval_in(s.engine.book, mut env.cache, env.ctx, shifted[1..].clone(), Addr { row: base + a.row, col: a.col })
+}
+
+priv fn truthy(v: sheet.formula.Value) -> bool {
+    match v {
+        .Bool(b) => b
+        .Num(n) => n != 0.0
+        .Str(t) => std.text.upper(t) == "TRUE"
+        _ => false
+    }
+}
+
+/// Whether a highlight rule matches cell `a` with value `v`.
+priv fn rule_hits(s: sheet.model.Sheet, mut env: sheet.model.CfEnv, r: sheet.model.CfRule, st: sheet.model.Stats, a: sheet.model.Addr, v: sheet.formula.Value) -> bool {
+    let k = r.kind
+    let home = if r.ranges.is_empty() { a } else { Addr { row: r.ranges[0].top, col: r.ranges[0].left } }
+    if k == "cellIs" {
+        if v is .Empty { return false }
+        let x = rule_value(s, mut env, r.f1, home, a)
+        let y = rule_value(s, mut env, r.f2, home, a)
+        return cf_holds(v, r.op, x, y)
+    }
+    if k == "expression" { return truthy(rule_value(s, mut env, r.f1, home, a)) }
+    if k == "containsBlanks" || k == "notContainsBlanks" {
+        let blank = std.text.trim(text_of(v)).is_empty() && !(v is .Err(_))
+        return if k == "containsBlanks" { blank } else { !blank }
+    }
+    if k == "containsErrors" { return v is .Err(_) }
+    if k == "notContainsErrors" { return !(v is .Err(_)) }
+    if k == "containsText" || k == "notContainsText" || k == "beginsWith" || k == "endsWith" {
+        let t = std.text.lower(text_of(v))
+        let p = std.text.lower(r.text)
+        if k == "containsText" { return t.contains(p) }
+        if k == "notContainsText" { return !t.contains(p) }
+        if k == "beginsWith" { return t.starts_with(p) }
+        return t.ends_with(p)
+    }
+    if k == "duplicateValues" || k == "uniqueValues" {
+        let key = key_of(v)
+        if key.is_empty() { return false }
+        let n = st.counts.lookup(key) ?? 0
+        return if k == "duplicateValues" { n > 1 } else { n == 1 }
+    }
+    let .Num(x) = v else { return false }
+    if k == "top10" { return if r.bottom { x <= st.cut } else { x >= st.cut } }
+    if k == "aboveAverage" {
+        let d = st.sd * r.std_dev.to_f64()
+        if r.above { return if r.equal_avg { x >= st.avg + d } else { x > st.avg + d } }
+        return if r.equal_avg { x <= st.avg - d } else { x < st.avg - d }
+    }
+    if k == "timePeriod" { return in_period(std.f64.floor(x), std.f64.floor(env.today), r.period) }
+    false
+}
+
+/// Whether day serial `d` falls in a period counted from today `t`.
+pub fn in_period(d: f64, t: f64, p: str) -> bool {
+    if p == "today" { return d == t }
+    if p == "yesterday" { return d == t - 1.0 }
+    if p == "tomorrow" { return d == t + 1.0 }
+    if p == "last7Days" { return d >= t - 6.0 && d <= t }
+    // Weeks start on Sunday: serial 1 was a Sunday.
+    let dow = (t.to_i64() + 6) % 7
+    let week = t - dow.to_f64()
+    if p == "thisWeek" { return d >= week && d < week + 7.0 }
+    if p == "lastWeek" { return d >= week - 7.0 && d < week }
+    if p == "nextWeek" { return d >= week + 7.0 && d < week + 14.0 }
+    let (ty, tm, _) = sheet.formula.civil(t.to_i64())
+    let (dy, dm, _) = sheet.formula.civil(d.to_i64())
+    let months = (dy * 12 + dm) - (ty * 12 + tm)
+    if p == "thisMonth" { return months == 0 }
+    if p == "lastMonth" { return months == -1 }
+    if p == "nextMonth" { return months == 1 }
+    false
+}
+
+/// A colour between `a` and `b` (ARGB), `f` of the way.
+pub fn mix_argb(a: str, b: str, f: f64) -> str {
+    let x = sheet.xlsx.rgb_of(a)
+    let y = sheet.xlsx.rgb_of(b)
+    let g = std.f64.min(std.f64.max(f, 0.0), 1.0)
+    "FF${hex2(mix_ch(x.0, y.0, g))}${hex2(mix_ch(x.1, y.1, g))}${hex2(mix_ch(x.2, y.2, g))}"
+}
+
+priv fn mix_ch(p: u64, q: u64, g: f64) -> u64 {
+    std.f64.round(p.to_f64() + (q.to_f64() - p.to_f64()) * g).to_u64()
+}
+
+priv fn hex2(n: u64) -> str {
+    let d = "0123456789ABCDEF"
+    "${d[(n / 16) % 16..(n / 16) % 16 + 1]}${d[n % 16..n % 16 + 1]}"
+}
+
+priv fn scale_color(s: sheet.model.Sheet, r: sheet.model.CfRule, st: sheet.model.Stats, x: f64) -> str {
+    let n = std.num.min<u64>(st.ths.len(), r.colors.len())
+    if n == 0 { return "" }
+    let cs: Vec<str> = []
+    for i in 0..n { cs.push(s.styles.resolve(r.colors[i])) }
+    if x <= st.ths[0] { return cs[0].clone() }
+    if x >= st.ths[n - 1] { return cs[n - 1].clone() }
+    for i in 1..n {
+        if x <= st.ths[i] {
+            let span = st.ths[i] - st.ths[i - 1]
+            let f = if span == 0.0 { 1.0 } else { (x - st.ths[i - 1]) / span }
+            return mix_argb(cs[i - 1], cs[i], f)
+        }
+    }
+    cs[n - 1].clone()
+}
+
+/// The marks of the given cells on the active sheet (only cells some rule touches are in the map).
+pub fn Sheet.cf_marks(s: sheet.model.Sheet, cells: Vec<sheet.model.Addr>) -> Map<sheet.model.Addr, sheet.model.CfMark> {
+    let out: Map<sheet.model.Addr, sheet.model.CfMark> = Map.new()
+    let rules = s.tabs[s.active].cf
+    if rules.is_empty() || cells.is_empty() { return out }
+    let env = CfEnv { cache: s.engine.cache.clone(), ctx: sheet.formula.Ctx { home: s.active, sheets: s.engine.ctx.sheets.clone(), names: s.engine.ctx.names.clone() }, today: s.engine.cache.now }
+    let ext = extent(s)
+    // Which cells each rule covers; rules that cover none are skipped.
+    let stats: Vec<sheet.model.Stats> = []
+    let used: Vec<bool> = []
+    for r in rules {
+        let any = for a in cells {
+            if in_rule(r, a) { break true }
+        } else { false }
+        used.push(any)
+        stats.push(if any && needs_stats(r.kind) { stats_of(s, mut env, r, ext) } else { Stats {} })
+    }
+    for a in cells {
+        let m = CfMark {}
+        let hit = false
+        let v = val_at(s, a)
+        for i in 0..rules.len() {
+            if !used[i] { continue }
+            let r = rules[i]
+            if !in_rule(r, a) { continue }
+            let k = r.kind
+            let applied = if k == "colorScale" {
+                if v is .Num(x) {
+                    if m.scale.is_empty() { m.scale = scale_color(s, r, stats[i], x) }
+                    true
+                } else { false }
+            } else if k == "dataBar" {
+                if v is .Num(x) {
+                    if m.bar < 0.0 { bar_of(s, mut m, r, stats[i], x) }
+                    true
+                } else { false }
+            } else if k == "iconSet" {
+                if v is .Num(x) {
+                    if m.icon.is_empty() { icon_of(mut m, r, stats[i], x) }
+                    true
+                } else { false }
+            } else if rule_hits(s, mut env, r, stats[i], a, v) {
+                if r.has_dxf && r.dxf < s.styles.dxfs.len() {
+                    let d = s.styles.dxfs[r.dxf]
+                    if m.dxf.fill.is_empty() { m.dxf.fill = d.fill.clone() }
+                    if m.dxf.color.is_empty() { m.dxf.color = d.color.clone() }
+                    m.dxf.bold = m.dxf.bold || d.bold
+                    m.dxf.italic = m.dxf.italic || d.italic
+                    m.dxf.strike = m.dxf.strike || d.strike
+                    m.has_dxf = true
+                }
+                true
+            } else { false }
+            if applied {
+                hit = true
+                if r.stop { break }
+            }
+        }
+        if hit { out.insert(a, m) }
+    }
+    out
+}
+
+priv fn bar_of(s: sheet.model.Sheet, mut m: sheet.model.CfMark, r: sheet.model.CfRule, st: sheet.model.Stats, x: f64) {
+    let lo = if st.ths.len() > 0 { st.ths[0] } else { st.lo }
+    let hi = if st.ths.len() > 1 { st.ths[1] } else { st.hi }
+    m.bar_color = if r.colors.is_empty() { "FF638EC6" } else { s.styles.resolve(r.colors[0]) }
+    m.hide_value = !r.show_value
+    if !r.x14_bar {
+        // 2007 bars run from 10% to 90% of the cell.
+        let f = if hi == lo { 1.0 } else { (x - lo) / (hi - lo) }
+        m.bar_start = 0.0
+        m.bar = 0.1 + 0.8 * std.f64.min(std.f64.max(f, 0.0), 1.0)
+        return
+    }
+    // 2010 bars: an axis when the values cross zero, negative bars to its left.
+    let lo2 = std.f64.min(lo, 0.0)
+    let hi2 = std.f64.max(hi, 0.0)
+    let span = hi2 - lo2
+    let axis = if lo2 < 0.0 && span > 0.0 { -lo2 / span } else { 0.0 }
+    if x >= 0.0 {
+        let top = if hi2 <= 0.0 { 1.0 } else { hi2 }
+        let base = if axis > 0.0 { 0.0 } else { std.f64.max(lo, 0.0) }
+        let f = if top == base { 1.0 } else { (x - base) / (top - base) }
+        m.bar_start = axis
+        m.bar = (1.0 - axis) * std.f64.min(std.f64.max(f, 0.0), 1.0)
+    } else {
+        let f = if lo2 == 0.0 { 0.0 } else { x / lo2 }
+        let len = axis * std.f64.min(std.f64.max(f, 0.0), 1.0)
+        m.bar_start = axis - len
+        m.bar = len
+        m.bar_color = if r.neg_color.is_empty() { "FFFF0000" } else { s.styles.resolve(r.neg_color) }
+    }
+}
+
+priv fn icon_of(mut m: sheet.model.CfMark, r: sheet.model.CfRule, st: sheet.model.Stats, x: f64) {
+    let n = st.ths.len()
+    if n == 0 { return }
+    let idx: u64 = 0
+    for i in 1..n {
+        let ok = if r.cfvos[i].gte { x >= st.ths[i] } else { x > st.ths[i] }
+        if ok { idx = i }
+    }
+    if r.reverse { idx = n - 1 - idx }
+    let g = icon_glyph(r.icon_set, idx, n)
+    m.icon = g.0
+    m.icon_color = g.1
+    m.hide_value = !r.show_value
+}
+
+/// The glyph and colour (ARGB) of icon `i` of `n` in a set, 0 being the lowest.
+pub fn icon_glyph(set: str, i: u64, n: u64) -> (str, str) {
+    let traffic: Vec<str> = if n == 4 { ["FF303030", "FFE0393E", "FFF2B705", "FF2E9E4F"] } else { ["FFE0393E", "FFF2B705", "FF2E9E4F"] }
+    let c3 = traffic[std.num.min<u64>(i, traffic.len() - 1)].clone()
+    let ramp: Vec<str> = if n == 5 { ["FFE0393E", "FFEE7D31", "FFF2B705", "FF8CBF3F", "FF2E9E4F"] } else if n == 4 { ["FFE0393E", "FFF2B705", "FF8CBF3F", "FF2E9E4F"] } else { ["FFE0393E", "FFF2B705", "FF2E9E4F"] }
+    let cr = ramp[std.num.min<u64>(i, ramp.len() - 1)].clone()
+    if set.contains("Arrows") {
+        let gl: Vec<str> = if n == 5 { ["↓", "↘", "→", "↗", "↑"] } else if n == 4 { ["↓", "↘", "↗", "↑"] } else { ["↓", "→", "↑"] }
+        return (gl[std.num.min<u64>(i, gl.len() - 1)].clone(), if set.contains("Gray") { "FF7F8790" } else { cr })
+    }
+    if set.contains("Flags") { return ("⚑", c3) }
+    if set.contains("Signs") {
+        let gl: Vec<str> = ["◆", "▲", "●"]
+        return (gl[std.num.min<u64>(i, 2)].clone(), c3)
+    }
+    if set.contains("Symbols") {
+        let gl: Vec<str> = ["✖", "!", "✔"]
+        return (gl[std.num.min<u64>(i, 2)].clone(), c3)
+    }
+    if set == "4RedToBlack" {
+        let cs: Vec<str> = ["FF303030", "FF7F8790", "FFF4A6A8", "FFE0393E"]
+        return ("●", cs[std.num.min<u64>(i, 3)].clone())
+    }
+    if set.contains("Rating") {
+        let gl: Vec<str> = if n == 5 { ["▁", "▂", "▄", "▆", "█"] } else { ["▂", "▄", "▆", "█"] }
+        return (gl[std.num.min<u64>(i, gl.len() - 1)].clone(), "FF2F6FD0")
+    }
+    if set.contains("Quarters") {
+        let gl: Vec<str> = ["○", "◔", "◑", "◕", "●"]
+        return (gl[std.num.min<u64>(i, 4)].clone(), "FF404040")
+    }
+    if set.contains("Stars") {
+        let gl: Vec<str> = ["☆", "✬", "★"]
+        return (gl[std.num.min<u64>(i, 2)].clone(), "FFE8A317")
+    }
+    if set.contains("Triangles") {
+        let gl: Vec<str> = ["▼", "▬", "▲"]
+        return (gl[std.num.min<u64>(i, 2)].clone(), c3)
+    }
+    if set.contains("Boxes") {
+        let gl: Vec<str> = ["□", "▤", "▥", "▦", "■"]
+        return (gl[std.num.min<u64>(i, 4)].clone(), "FF2F6FD0")
+    }
+    if set == "NoIcons" { return ("", "") }
+    ("●", c3)
+}
+
+// ---------- editing ----------
+
+/// Whether a rule type uses a highlight format.
+pub fn cf_uses_format(kind: str) -> bool { kind != "colorScale" && kind != "dataBar" && kind != "iconSet" }
+
+/// Adds a rule on top of the others (highest priority). Highlight rules get `fmt` as a new format.
+pub fn Sheet.add_cf(mut s: sheet.model.Sheet, rule: sheet.model.CfRule, fmt: sheet.xlsx.Dxf) {
+    let r = rule.clone()
+    r.raw = ""
+    r.x14 = ""
+    r.x14_only = false
+    if cf_uses_format(r.kind) {
+        s.styles.dxfs.push(fmt.clone())
+        r.dxf = s.styles.dxfs.len() - 1
+        r.has_dxf = true
+    } else {
+        r.has_dxf = false
+    }
+    let t = s.active
+    let rest = std.mem.replace(mut s.tabs[t].cf, [])
+    s.tabs[t].cf.push(r)
+    for x in rest { s.tabs[t].cf.push(x.clone()) }
+    cf_changed(mut s)
+}
+
+priv fn cf_changed(mut s: sheet.model.Sheet) {
+    s.tabs[s.active].cf_dirty = true
+    s.dirty = true
+}
+
+/// Removes rules from the cells of `r` (every rule of the sheet when `r` is None).
+/// A rule keeps the parts of its ranges outside `r`.
+pub fn Sheet.clear_cf(mut s: sheet.model.Sheet, r: Option<sheet.model.Range>) {
+    let t = s.active
+    let keep: Vec<sheet.model.CfRule> = []
+    if r is .Some(sel) {
+        for rule in s.tabs[t].cf {
+            let rs: Vec<sheet.model.Range> = []
+            for g in rule.ranges {
+                for piece in range_minus(g, sel) { rs.push(piece) }
+            }
+            if rs.is_empty() { continue }
+            let nr = rule.clone()
+            if rs.len() != rule.ranges.len() || rs[0] != rule.ranges[0] { nr.ranges = rs }
+            keep.push(nr)
+        }
+    }
+    s.tabs[t].cf = keep
+    cf_changed(mut s)
+}
+
+/// The parts of `g` outside `cut` (up to four rectangles).
+pub fn range_minus(g: sheet.model.Range, cut: sheet.model.Range) -> Vec<sheet.model.Range> {
+    let out: Vec<sheet.model.Range> = []
+    if cut.bottom < g.top || cut.top > g.bottom || cut.right < g.left || cut.left > g.right {
+        out.push(g)
+        return out
+    }
+    if cut.top > g.top { out.push(Range { top: g.top, left: g.left, bottom: cut.top - 1, right: g.right }) }
+    if cut.bottom < g.bottom { out.push(Range { top: cut.bottom + 1, left: g.left, bottom: g.bottom, right: g.right }) }
+    let t = std.num.max<u64>(g.top, cut.top)
+    let b = std.num.min<u64>(g.bottom, cut.bottom)
+    if cut.left > g.left { out.push(Range { top: t, left: g.left, bottom: b, right: cut.left - 1 }) }
+    if cut.right < g.right { out.push(Range { top: t, left: cut.right + 1, bottom: b, right: g.right }) }
+    out
+}
+
+/// Deletes rule i of the active sheet.
+pub fn Sheet.delete_cf(mut s: sheet.model.Sheet, i: u64) {
+    let t = s.active
+    if i >= s.tabs[t].cf.len() { return }
+    let keep: Vec<sheet.model.CfRule> = []
+    for j in 0..s.tabs[t].cf.len() {
+        if j != i { keep.push(s.tabs[t].cf[j].clone()) }
+    }
+    s.tabs[t].cf = keep
+    cf_changed(mut s)
+}
+
+/// Swaps rules i and j of a list (for moving a rule up or down).
+pub fn cf_swap(mut rules: Vec<sheet.model.CfRule>, i: u64, j: u64) {
+    if i >= rules.len() || j >= rules.len() || i == j { return }
+    let a = rules[i].clone()
+    rules[i] = rules[j].clone()
+    rules[j] = a
+}
+
+/// Turns "stop if true" on or off for rule i of a list.
+pub fn cf_toggle_stop(mut rules: Vec<sheet.model.CfRule>, i: u64) {
+    if i >= rules.len() { return }
+    let on = !rules[i].stop
+    rules[i].stop = on
+    if !rules[i].raw.is_empty() { rules[i].raw = sheet.xlsx.set_head_attr(rules[i].raw, "stopIfTrue", if on { "1" } else { "0" }) }
+}
+
+/// A short description of a rule for the manage dialog.
+pub fn cf_summary(r: sheet.model.CfRule) -> str {
+    let k = r.kind
+    if k == "cellIs" {
+        let ops: Vec<(str, str)> = [("greaterThan", ">"), ("lessThan", "<"), ("equal", "="), ("notEqual", "≠"), ("greaterThanOrEqual", "≥"), ("lessThanOrEqual", "≤")]
+        for o in ops {
+            if o.0 == r.op { return "Cell value ${o.1} ${r.f1}" }
+        }
+        if r.op == "between" { return "Cell value between ${r.f1} and ${r.f2}" }
+        if r.op == "notBetween" { return "Cell value not between ${r.f1} and ${r.f2}" }
+        return "Cell value"
+    }
+    if k == "expression" { return "Formula: =${r.f1}" }
+    if k == "colorScale" { return "Colour scale (${r.cfvos.len()} colours)" }
+    if k == "dataBar" { return "Data bar" }
+    if k == "iconSet" { return "Icon set ${r.icon_set}${if r.reverse { ", reversed" } else { "" }}" }
+    if k == "top10" { return "${if r.bottom { "Bottom" } else { "Top" }} ${r.rank}${if r.percent { "%" } else { "" }}" }
+    if k == "aboveAverage" {
+        let sd = if r.std_dev > 0 { " by ${r.std_dev} std dev" } else { "" }
+        return "${if r.above { "Above" } else { "Below" }}${if r.equal_avg { " or equal to" } else { "" }} average$sd"
+    }
+    if k == "duplicateValues" { return "Duplicate values" }
+    if k == "uniqueValues" { return "Unique values" }
+    if k == "containsText" { return "Text contains \"${r.text}\"" }
+    if k == "notContainsText" { return "Text does not contain \"${r.text}\"" }
+    if k == "beginsWith" { return "Text begins with \"${r.text}\"" }
+    if k == "endsWith" { return "Text ends with \"${r.text}\"" }
+    if k == "containsBlanks" { return "Blank cells" }
+    if k == "notContainsBlanks" { return "Non-blank cells" }
+    if k == "containsErrors" { return "Errors" }
+    if k == "notContainsErrors" { return "No errors" }
+    if k == "timePeriod" { return "Date: ${period_label(r.period)}" }
+    k.clone()
+}
+
+/// Date periods in menu order: (file name, label).
+pub fn cf_periods() -> Vec<(str, str)> {
+    [("yesterday", "yesterday"), ("today", "today"), ("tomorrow", "tomorrow"), ("last7Days", "in the last 7 days"), ("lastWeek", "last week"), ("thisWeek", "this week"), ("nextWeek", "next week"), ("lastMonth", "last month"), ("thisMonth", "this month"), ("nextMonth", "next month")]
+}
+
+priv fn period_label(p: str) -> str {
+    for x in cf_periods() {
+        if x.0 == p { return x.1.clone() }
+    }
+    p.clone()
+}
+
+/// Highlight format presets: (key, label, format).
+pub fn cf_formats() -> Vec<(str, str, sheet.xlsx.Dxf)> {
+    [
+        ("red", "Light red fill, dark red text", sheet.xlsx.Dxf { fill: "FFFFC7CE", color: "FF9C0006" }),
+        ("yellow", "Yellow fill, dark yellow text", sheet.xlsx.Dxf { fill: "FFFFEB9C", color: "FF9C5700" }),
+        ("green", "Green fill, dark green text", sheet.xlsx.Dxf { fill: "FFC6EFCE", color: "FF006100" }),
+        ("blue", "Light blue fill, dark blue text", sheet.xlsx.Dxf { fill: "FFDDEBF7", color: "FF1F4E78" }),
+        ("redtext", "Red text", sheet.xlsx.Dxf { color: "FF9C0006" }),
+        ("bold", "Bold", sheet.xlsx.Dxf { bold: true }),
+    ]
+}
+
+/// A colour scale preset: (key, label, colours low to high).
+pub fn cf_scales() -> Vec<(str, str, Vec<str>)> {
+    [
+        ("gyr", "Green, yellow, red", ["FF63BE7B", "FFFFEB84", "FFF8696B"]),
+        ("ryg", "Red, yellow, green", ["FFF8696B", "FFFFEB84", "FF63BE7B"]),
+        ("bwr", "Blue, white, red", ["FF5A8AC6", "FFFCFCFF", "FFF8696B"]),
+        ("wg", "White to green", ["FFFCFCFF", "FF63BE7B"]),
+        ("wr", "White to red", ["FFFCFCFF", "FFF8696B"]),
+        ("gw", "Green to white", ["FF63BE7B", "FFFCFCFF"]),
+    ]
+}
+
+/// Data bar colours: (key, label, ARGB).
+pub fn cf_bars() -> Vec<(str, str, str)> {
+    [("blue", "Blue", "FF638EC6"), ("green", "Green", "FF63C384"), ("red", "Red", "FFFF555A"), ("orange", "Orange", "FFFFB628"), ("sky", "Light blue", "FF008AEF"), ("purple", "Purple", "FFD6007B")]
+}
+
+/// Icon set presets (2007 names, so any reader can show them).
+pub fn cf_icon_sets() -> Vec<(str, str)> {
+    [("3Arrows", "3 arrows"), ("3TrafficLights1", "3 traffic lights"), ("3Symbols", "3 symbols"), ("3Flags", "3 flags"), ("4Arrows", "4 arrows"), ("4Rating", "4 ratings"), ("4TrafficLights", "4 traffic lights"), ("5Arrows", "5 arrows"), ("5Quarters", "5 quarters"), ("5Rating", "5 ratings")]
+}
+
+/// A new rule of a quick kind on `sel`, before its values are filled in.
+pub fn cf_quick(kind: str, sel: sheet.model.Range, arg: str) -> sheet.model.CfRule {
+    let r = CfRule { ranges: [sel] }
+    if kind == "scale" {
+        r.kind = "colorScale"
+        let cs: Vec<str> = []
+        for p in cf_scales() {
+            if p.0 == arg { cs = p.2.clone() }
+        }
+        if cs.is_empty() { cs = cf_scales()[0].2.clone() }
+        r.cfvos.push(Cfvo { kind: "min" })
+        if cs.len() == 3 { r.cfvos.push(Cfvo { kind: "percentile", val: "50" }) }
+        r.cfvos.push(Cfvo { kind: "max" })
+        for c in cs { r.colors.push("<color rgb=\"$c\"/>") }
+        return r
+    }
+    if kind == "bar" {
+        r.kind = "dataBar"
+        let c = "FF638EC6"
+        for b in cf_bars() {
+            if b.0 == arg { c = b.2.clone() }
+        }
+        r.cfvos = [Cfvo { kind: "min" }, Cfvo { kind: "max" }]
+        r.colors.push("<color rgb=\"$c\"/>")
+        return r
+    }
+    if kind == "icons" {
+        r.kind = "iconSet"
+        r.icon_set = if arg.is_empty() { "3TrafficLights1" } else { arg.clone() }
+        let n = if r.icon_set.starts_with("5") { 5u64 } else if r.icon_set.starts_with("4") { 4u64 } else { 3u64 }
+        for i in 0..n { r.cfvos.push(Cfvo { kind: "percent", val: "${i * 100 / n}" }) }
+        return r
+    }
+    if kind == "top" || kind == "bottom" {
+        r.kind = "top10"
+        r.bottom = kind == "bottom"
+        r.percent = arg == "%"
+        return r
+    }
+    if kind == "above" || kind == "below" {
+        r.kind = "aboveAverage"
+        r.above = kind == "above"
+        return r
+    }
+    if kind == "dup" { r.kind = "duplicateValues" }
+    if kind == "unique" { r.kind = "uniqueValues" }
+    r
+}

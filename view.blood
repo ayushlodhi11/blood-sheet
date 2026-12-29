@@ -143,6 +143,15 @@ pub fn draw(s: sheet.input.State, mut v: ui.View<sheet.input.Msg>) {
             }
         }
         if s.find { find_bar(mut v, s, pal) }
+        // Conditional formats of the visible cells, worked out once per frame.
+        let seen: Vec<sheet.model.Addr> = []
+        if !tab.cf.is_empty() {
+            for r in rows {
+                for c in cols { seen.push(sheet.model.Addr { row: r, col: c }) }
+            }
+            for m in tab.merges { seen.push(sheet.model.Addr { row: m.top, col: m.left }) }
+        }
+        let marks = s.sheet.cf_marks(seen)
         v.stack("grid", ui.Box { h: .Fixed(grid_h) }) { mut v =>
             // Cells: gaps of 1pt over a line-coloured background draw the grid lines.
             v.col("cells", ui.Box { h: .Fill, gap: 1.0, style: lines }) { mut v =>
@@ -166,7 +175,7 @@ pub fn draw(s: sheet.input.State, mut v: ui.View<sheet.input.Msg>) {
                                 // Drawn once, on top, by the merged layer.
                                 v.rect("c$c", ui.Box { w: .Fixed(ws[j] - 1.0), h: .Fixed(rh_r), style: v.style(ui.Style { bg: .Some(rgb(255, 255, 255)) }) })
                             } else {
-                                cell(mut v, s, pal, "c$c", r, c, ws[j] - 1.0, rh_r, sel.contains(r, c))
+                                cell(mut v, s, pal, "c$c", r, c, ws[j] - 1.0, rh_r, sel.contains(r, c), marks.lookup(sheet.model.Addr { row: r, col: c }))
                             }
                         }
                     }
@@ -181,7 +190,7 @@ pub fn draw(s: sheet.input.State, mut v: ui.View<sheet.input.Msg>) {
                 let w = xs[span.3] + ws[span.3] - x0 - 1.0
                 let h = ys[span.1] + hs[span.1] - y0 - 1.0
                 v.col("m$k", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: x0, top: y0, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
-                    cell(mut v, s, pal, "c", m.top, m.left, w, h, sel.contains(m.top, m.left))
+                    cell(mut v, s, pal, "c", m.top, m.left, w, h, sel.contains(m.top, m.left), marks.lookup(sheet.model.Addr { row: m.top, col: m.left }))
                 }
             }
             // Borders and frozen-pane dividers.
@@ -240,7 +249,7 @@ pub fn draw(s: sheet.input.State, mut v: ui.View<sheet.input.Msg>) {
             if menu_rect is .Some(mr) { menu(mut v, s, pal, mr) }
             if dlg_rect is .Some(dr) {
                 v.rect("shade", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.srgb(20u8, 24u8, 32u8, 0.18)) }) })
-                format_dialog(mut v, s, pal, dr)
+                if s.dlg == "cf" { cf_dialog(mut v, s, pal, dr) } else if s.dlg == "cfm" { cfm_dialog(mut v, s, pal, dr) } else { format_dialog(mut v, s, pal, dr) }
             }
         }
         v.on_input { move e =>
@@ -372,17 +381,17 @@ priv fn border_lines(s: sheet.input.State, rows: Vec<u64>, cols: Vec<u64>, xs: V
 }
 
 /// One cell: fill, the value in its number format, font, alignment, wrapping.
-priv fn cell(mut v: ui.View<sheet.input.Msg>, s: sheet.input.State, pal: sheet.view.Pal, key: str, r: u64, c: u64, w: f32, h: f32, selected: bool) {
+priv fn cell(mut v: ui.View<sheet.input.Msg>, s: sheet.input.State, pal: sheet.view.Pal, key: str, r: u64, c: u64, w: f32, h: f32, selected: bool, mark: Option<sheet.model.CfMark>) {
     let lk = s.sheet.look(r, c)
     let is_cur = r == s.cur.row && c == s.cur.col
     let editing_here = is_cur && s.editing
     let shown = if editing_here { sheet.formula.Shown { text: "${s.buf}|" } } else if s.show_formulas && s.sheet.get(r, c).starts_with("=") { sheet.formula.Shown { text: s.sheet.get(r, c) } } else { s.sheet.shown_fmt(r, c) }
     // A matching conditional format overrides the fill, font colour and weight.
-    let cf = if editing_here { Option<sheet.xlsx.Dxf>.None } else { s.sheet.cf_at(r, c) }
-    let cf_fill = if cf is .Some(d) { d.fill.clone() } else { "" }
-    let cf_color = if cf is .Some(d) { d.color.clone() } else { "" }
-    let cf_bold = if cf is .Some(d) { d.bold } else { false }
-    let cf_italic = if cf is .Some(d) { d.italic } else { false }
+    let mk = if editing_here { sheet.model.CfMark {} } else { mark ?? sheet.model.CfMark {} }
+    let cf_fill = if !mk.dxf.fill.is_empty() { mk.dxf.fill.clone() } else { mk.scale.clone() }
+    let cf_color = mk.dxf.color.clone()
+    let cf_bold = mk.dxf.bold
+    let cf_italic = mk.dxf.italic
     let fill = if !cf_fill.is_empty() { cf_fill } else if lk.fill.is_empty() { "FFFFFFFF" } else { lk.fill.clone() }
     let bg = if selected && !is_cur { hex_color(fill, (37, 99, 235), 0.14) } else { hex_color(fill, (0, 0, 0), 0.0) }
     let left_pad = 5.0 + lk.indent.to_f32() * 14.0
@@ -403,6 +412,10 @@ priv fn cell(mut v: ui.View<sheet.input.Msg>, s: sheet.input.State, pal: sheet.v
     let face = if bold && italic { FACE_BOLD_ITALIC } else if italic { FACE_ITALIC } else if bold { ui.FACE_BOLD } else { ui.FACE_REGULAR }
     let font = ui.Font { size_pt: sheet.model.ui_size(lk.size), face, explicit_face: face != ui.FACE_REGULAR }
     let t_st = v.style(ui.Style { color: .Some(ink), font })
+    if mk.bar >= 0.0 || !mk.icon.is_empty() {
+        cf_cell(mut v, key, mk, shown.text, w, h, box, t_st, font, align, justify)
+        return
+    }
     v.row(key, ui.Box { w: .Fixed(w), h: .Fixed(h), align, justify, style: box }) { mut v =>
         if shown.text.is_empty() { return }
         if lk.wrap && !editing_here {
@@ -427,6 +440,31 @@ priv fn cell(mut v: ui.View<sheet.input.Msg>, s: sheet.input.State, pal: sheet.v
             }
         } else {
             v.text_box("t", shown.text, .Fixed(tw), .Hug, t_st)
+        }
+    }
+}
+
+/// A cell with a data bar or an icon: the bar under the text, the icon at the left.
+priv fn cf_cell(mut v: ui.View<sheet.input.Msg>, key: str, mk: sheet.model.CfMark, text: str, w: f32, h: f32, box: ui.StyleId, t_st: ui.StyleId, font: ui.Font, align: ui.Align, justify: ui.Justify) {
+    let inner = std.f32.max(w - 6.0, 1.0)
+    v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(h), style: box }) { mut v =>
+        if mk.bar >= 0.0 {
+            let bar = v.style(ui.Style { bg: .Some(hex_color(mk.bar_color, (255, 255, 255), 0.35)), border_w: 1.0, border: .Some(hex_color(mk.bar_color, (0, 0, 0), 0.0)), radius: 1.5 })
+            let x0 = mk.bar_start.to_f32() * inner
+            let bw = std.f32.max(mk.bar.to_f32() * inner, 1.0)
+            v.row("bar", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { left: x0 - 2.0, top: 2.0, right: 0.0, bottom: 2.0, specified: true } }) { mut v =>
+                v.rect("b", ui.Box { w: .Fixed(bw), h: .Fill, style: bar })
+            }
+        }
+        v.row("t", ui.Box { w: .Fill, h: .Fill, align, justify: if mk.icon.is_empty() || mk.hide_value { justify } else { .SpaceBetween }, gap: 4.0 }) { mut v =>
+            if !mk.icon.is_empty() {
+                let ic = v.style(ui.Style { color: .Some(hex_color(mk.icon_color, (0, 0, 0), 0.0)), font: ui.Font { size_pt: font.size_pt, face: ui.FACE_BOLD, explicit_face: true } })
+                v.text("i", mk.icon, ic)
+            }
+            if !mk.hide_value && !text.is_empty() {
+                let tw = v.measure_text(text, font) + 1.0
+                v.text_box("v", text, .Fixed(tw), .Hug, t_st)
+            }
         }
     }
 }
@@ -524,13 +562,15 @@ priv fn menu_box(s: sheet.input.State, grid_w: f32, grid_h: f32) -> Option<(f32,
     if is_swatch_menu(s.menu) { return .Some((sheet.input.ribbon_x(s, s.menu), 2.0, sw, sw)) }
     let items = sheet.input.menu_list(s)
     let h = menu_height(items, menu_cap(s.menu))
-    let w = if s.menu == "format" { 220.0 } else if s.menu.starts_with("ctx_") { 210.0 } else if s.menu == "border" { 170.0 } else { 200.0 }
+    let w = if s.menu == "format" || s.menu.starts_with("cf") { 220.0 } else if s.menu.starts_with("ctx_") { 210.0 } else if s.menu == "border" { 170.0 } else { 200.0 }
     if is_pointer_menu(s.menu) {
         let x = std.f32.max(2.0, std.f32.min(s.menu_x, grid_w - w - 2.0))
         let y = if s.menu_y < 0.0 { std.f32.max(2.0, grid_h - h - 2.0) } else if s.menu_y + h > grid_h { std.f32.max(2.0, grid_h - h) } else { s.menu_y }
         return .Some((x, y, w, h))
     }
-    .Some((sheet.input.ribbon_x(s, s.menu), 2.0, w, h))
+    let key = if s.menu.starts_with("cf") { "cf" } else { s.menu.clone() }
+    let x = sheet.input.ribbon_x(s, key) + (if s.menu.starts_with("cf_") { 40.0 } else { 0.0 })
+    .Some((std.f32.min(x, grid_w - w - 4.0), 2.0, w, h))
 }
 
 priv fn menu(mut v: ui.View<sheet.input.Msg>, s: sheet.input.State, pal: sheet.view.Pal, mr: (f32, f32, f32, f32)) {
@@ -596,7 +636,9 @@ pub const DLG_H: f32 = 372.0
 /// The open dialog's rectangle in grid coordinates.
 priv fn dlg_box(s: sheet.input.State, grid_w: f32, grid_h: f32) -> Option<(f32, f32, f32, f32)> {
     if s.dlg.is_empty() { return .None }
-    .Some((std.f32.max(8.0, (grid_w - DLG_W) / 2.0), std.f32.max(8.0, (grid_h - DLG_H) / 2.0 - 20.0), DLG_W, DLG_H))
+    let w = if s.dlg == "format" { DLG_W } else { CF_W }
+    let h = if s.dlg == "format" { DLG_H } else { CF_H }
+    .Some((std.f32.max(8.0, (grid_w - w) / 2.0), std.f32.max(8.0, (grid_h - h) / 2.0 - 20.0), w, h))
 }
 
 /// The Format Cells dialog: tabs, the tab's choices, a preview, OK and Cancel.
@@ -894,6 +936,247 @@ priv fn smart_overlays(mut v: ui.View<sheet.input.Msg>, s: sheet.input.State, pa
                 v.text("a$k", args[k], if k == cur && !hint.1.is_empty() { bold } else { t })
             }
             v.text("e", ")", t)
+        }
+    }
+}
+
+pub const CF_W: f32 = 640.0
+pub const CF_H: f32 = 420.0
+
+/// Styles shared by the conditional format dialogs.
+@derive(Copy)
+priv struct DlgLook {
+    panel: ui.StyleId
+    t: ui.StyleId
+    tm: ui.StyleId
+    title: ui.StyleId
+    btn: ui.StyleId
+    btn_on: ui.StyleId
+    ok: ui.StyleId
+    t_ok: ui.StyleId
+    well: ui.StyleId
+    field: ui.StyleId
+    field_on: ui.StyleId
+}
+
+priv fn dlg_look(mut v: ui.View<sheet.input.Msg>, pal: sheet.view.Pal) -> sheet.view.DlgLook {
+    DlgLook {
+        panel: v.style(ui.Style { bg: .Some(rgb(255, 255, 255)), border_w: 1.0, border: .Some(rgb(196, 200, 208)), radius: 10.0, pad: ui.Insets.xy(16.0, 12.0), shadow_blur: 24.0, shadow_dy: 6.0, shadow_alpha: 0.25 }),
+        t: v.style(ui.Style { color: .Some(pal.ink), font: ui.Font { size_pt: 12.0 } }),
+        tm: v.style(ui.Style { color: .Some(pal.muted), font: ui.Font { size_pt: 12.0 } }),
+        title: v.style(ui.Style { color: .Some(pal.ink), font: ui.Font { size_pt: 15.0, face: ui.FACE_BOLD, explicit_face: true } }),
+        btn: v.style(ui.Style { bg: .Some(rgb(255, 255, 255)), border_w: 1.0, border: .Some(rgb(218, 220, 224)), radius: 5.0, hover_bg: .Some(rgb(236, 240, 247)), pad: ui.Insets.xy(6.0, 0.0) }),
+        btn_on: v.style(ui.Style { bg: .Some(rgb(219, 230, 254)), border_w: 1.0, border: .Some(pal.accent), radius: 5.0, pad: ui.Insets.xy(6.0, 0.0) }),
+        ok: v.style(ui.Style { bg: .Some(pal.accent), radius: 5.0 }),
+        t_ok: v.style(ui.Style { color: .Some(rgb(255, 255, 255)), font: ui.Font { size_pt: 12.0, face: ui.FACE_BOLD, explicit_face: true } }),
+        well: v.style(ui.Style { bg: .Some(rgb(247, 248, 250)), border_w: 1.0, border: .Some(rgb(228, 231, 236)), radius: 6.0, pad: ui.Insets.xy(10.0, 8.0) }),
+        field: v.style(ui.Style { bg: .Some(rgb(255, 255, 255)), border_w: 1.0, border: .Some(rgb(200, 204, 210)), radius: 4.0, pad: ui.Insets.xy(8.0, 0.0) }),
+        field_on: v.style(ui.Style { bg: .Some(rgb(255, 255, 255)), border_w: 2.0, border: .Some(pal.accent), radius: 4.0, pad: ui.Insets.xy(7.0, 0.0) }),
+    }
+}
+
+/// OK and Cancel at the bottom of a dialog.
+priv fn dlg_foot(mut v: ui.View<sheet.input.Msg>, lk: sheet.view.DlgLook) {
+    v.row("foot", ui.Box { w: .Fill, h: .Fixed(30.0), gap: 8.0, justify: .End }) { mut v =>
+        put(mut v, "cancel", "Cancel", .Fixed(84.0), .Fixed(28.0), lk.btn, lk.t, .Center)
+        v.on_click(sheet.input.Msg.Tool { op: "dlg_cancel", arg: "" })
+        put(mut v, "ok", "OK", .Fixed(84.0), .Fixed(28.0), lk.ok, lk.t_ok, .Center)
+        v.on_click(sheet.input.Msg.Tool { op: "dlg_ok", arg: "" })
+    }
+}
+
+/// A row of choice buttons that send `op` with each choice's key.
+priv fn choices(mut v: ui.View<sheet.input.Msg>, key: str, items: Vec<(str, str)>, chosen: str, op: str, w: f32, lk: sheet.view.DlgLook) {
+    v.row(key, ui.Box { w: .Fill, h: .Fixed(26.0), gap: 4.0 }) { mut v =>
+        for k in 0..items.len() {
+            put(mut v, "c$k", items[k].1, .Fixed(w), .Fixed(24.0), if items[k].0 == chosen { lk.btn_on } else { lk.btn }, lk.t, .Center)
+            v.on_click(sheet.input.Msg.Tool { op: op.clone(), arg: items[k].0.clone() })
+        }
+    }
+}
+
+/// A typed value field; clicking it gives it the typing focus.
+priv fn value_field(mut v: ui.View<sheet.input.Msg>, key: str, label: str, text: str, on: bool, idx: str, lk: sheet.view.DlgLook) {
+    v.row(key, ui.Box { w: .Fill, h: .Fixed(28.0), gap: 8.0, align: .Center }) { mut v =>
+        put(mut v, "l", label, .Fixed(70.0), .Fixed(26.0), ui.StyleId.none(), lk.tm, .Start)
+        put(mut v, "f", if on { "$text|" } else { text }, .Fixed(240.0), .Fixed(26.0), if on { lk.field_on } else { lk.field }, lk.t, .Start)
+        v.on_click(sheet.input.Msg.Tool { op: "cf_field", arg: idx.clone() })
+    }
+}
+
+/// The new-rule dialog: rule type on the left, its settings and the format on the right.
+priv fn cf_dialog(mut v: ui.View<sheet.input.Msg>, s: sheet.input.State, pal: sheet.view.Pal, dr: (f32, f32, f32, f32)) {
+    let lk = dlg_look(mut v, pal)
+    let r = s.cf_draft
+    let k = r.kind
+    let item = v.style(ui.Style { hover_bg: .Some(rgb(232, 240, 254)), radius: 4.0, pad: ui.Insets.xy(8.0, 0.0) })
+    let item_on = v.style(ui.Style { bg: .Some(rgb(219, 230, 254)), radius: 4.0, pad: ui.Insets.xy(8.0, 0.0) })
+    v.col("dlg", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: dr.0, top: dr.1, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
+        v.col("panel", ui.Box { w: .Fixed(dr.2), h: .Fixed(dr.3), gap: 10.0, style: lk.panel }) { mut v =>
+            put(mut v, "title", "New conditional format rule for ${r.ranges[0].name()}", .Fill, .Fixed(22.0), ui.StyleId.none(), lk.title, .Start)
+            v.row("body", ui.Box { w: .Fill, h: .Fixed(CF_H - 104.0), gap: 12.0 }) { mut v =>
+                v.col("kinds", ui.Box { w: .Fixed(190.0), h: .Fill, gap: 1.0, style: lk.well }) { mut v =>
+                    for kd in sheet.input.cf_kinds() {
+                        put(mut v, "k_${kd.0}", kd.1, .Fill, .Fixed(18.0), if kd.0 == k { item_on } else { item }, lk.t, .Start)
+                        v.on_click(sheet.input.Msg.Tool { op: "cf_kind", arg: kd.0.clone() })
+                    }
+                }
+                v.col("opts", ui.Box { w: .Fill, h: .Fill, gap: 8.0, style: lk.well }) { mut v =>
+                    cf_options(mut v, s, lk)
+                }
+            }
+            dlg_foot(mut v, lk)
+        }
+    }
+}
+
+/// The settings of the rule type being made.
+priv fn cf_options(mut v: ui.View<sheet.input.Msg>, s: sheet.input.State, lk: sheet.view.DlgLook) {
+    let r = s.cf_draft
+    let k = r.kind
+    if k == "cellIs" {
+        put(mut v, "h", "Format cells whose value is", .Fill, .Fixed(18.0), ui.StyleId.none(), lk.tm, .Start)
+        let ops = sheet.input.cf_ops()
+        let a: Vec<(str, str)> = []
+        let b: Vec<(str, str)> = []
+        for i in 0..ops.len() {
+            if i < 6 { a.push(ops[i].clone()) } else { b.push(ops[i].clone()) }
+        }
+        choices(mut v, "ops", a, r.op, "cf_op", 46.0, lk)
+        choices(mut v, "ops2", b, r.op, "cf_op", 96.0, lk)
+        value_field(mut v, "v1", if sheet.input.cf_two_values(r) { "From" } else { "Value" }, s.cf_v1, s.cf_field == 0, "0", lk)
+        if sheet.input.cf_two_values(r) { value_field(mut v, "v2", "To", s.cf_v2, s.cf_field == 1, "1", lk) }
+    } else if k == "containsText" || k == "notContainsText" || k == "beginsWith" || k == "endsWith" {
+        value_field(mut v, "v1", "Text", s.cf_v1, true, "0", lk)
+    } else if k == "expression" {
+        put(mut v, "h", "Format cells where this formula is true (written for the top-left cell)", .Fill, .Fixed(18.0), ui.StyleId.none(), lk.tm, .Start)
+        value_field(mut v, "v1", "Formula", s.cf_v1, true, "0", lk)
+    } else if k == "timePeriod" {
+        let ps = sheet.model.cf_periods()
+        let a: Vec<(str, str)> = []
+        let b: Vec<(str, str)> = []
+        for i in 0..ps.len() {
+            if i < 5 { a.push(ps[i].clone()) } else { b.push(ps[i].clone()) }
+        }
+        choices(mut v, "p1", a, r.period, "cf_period", 76.0, lk)
+        choices(mut v, "p2", b, r.period, "cf_period", 76.0, lk)
+    } else if k == "top10" {
+        choices(mut v, "tb", [("top", "Top"), ("bottom", "Bottom")], if r.bottom { "bottom" } else { "top" }, "cf_flag", 80.0, lk)
+        value_field(mut v, "v1", "How many", s.cf_v1, true, "0", lk)
+        choices(mut v, "pc", [("percent", "% of the cells")], if r.percent { "percent" } else { "" }, "cf_flag", 140.0, lk)
+    } else if k == "aboveAverage" {
+        choices(mut v, "ab", [("above", "Above"), ("below", "Below")], if r.above { "above" } else { "below" }, "cf_flag", 80.0, lk)
+        choices(mut v, "eq", [("equal", "or equal to")], if r.equal_avg { "equal" } else { "" }, "cf_flag", 120.0, lk)
+    } else if k == "colorScale" {
+        put(mut v, "h", "Colours from the lowest value to the highest", .Fill, .Fixed(18.0), ui.StyleId.none(), lk.tm, .Start)
+        let items: Vec<(str, str)> = []
+        for c in sheet.model.cf_scales() { items.push((c.0.clone(), c.1.clone())) }
+        v.col("sc", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }) { mut v =>
+            for c in items { choices(mut v, "s_${c.0}", [c.clone()], "", "cf_style", 200.0, lk) }
+        }
+        cf_preview(mut v, r, lk)
+    } else if k == "dataBar" {
+        let items: Vec<(str, str)> = []
+        for c in sheet.model.cf_bars() { items.push((c.0.clone(), c.1.clone())) }
+        choices(mut v, "bars", items, "", "cf_style", 62.0, lk)
+        cf_preview(mut v, r, lk)
+    } else if k == "iconSet" {
+        let sets = sheet.model.cf_icon_sets()
+        let a: Vec<(str, str)> = []
+        let b: Vec<(str, str)> = []
+        for i in 0..sets.len() {
+            if i < 5 { a.push(sets[i].clone()) } else { b.push(sets[i].clone()) }
+        }
+        choices(mut v, "i1", a, r.icon_set, "cf_style", 76.0, lk)
+        choices(mut v, "i2", b, r.icon_set, "cf_style", 76.0, lk)
+        cf_preview(mut v, r, lk)
+    } else {
+        put(mut v, "h", "No settings: pick a format below.", .Fill, .Fixed(18.0), ui.StyleId.none(), lk.tm, .Start)
+    }
+    if sheet.model.cf_uses_format(k) {
+        put(mut v, "fh", "Format", .Fill, .Fixed(18.0), ui.StyleId.none(), lk.tm, .Start)
+        v.col("fmts", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }) { mut v =>
+            for f in sheet.model.cf_formats() {
+                let d = f.2
+                let sw = v.style(ui.Style { bg: .Some(hex_color(if d.fill.is_empty() { "FFFFFFFF" } else { d.fill }, (0, 0, 0), 0.0)), border_w: if s.cf_fmt == f.0 { 2.0 } else { 1.0 }, border: .Some(if s.cf_fmt == f.0 { rgb(37, 99, 235) } else { rgb(210, 212, 216) }), radius: 4.0, pad: ui.Insets.xy(8.0, 0.0) })
+                let ink = v.style(ui.Style { color: .Some(hex_color(if d.color.is_empty() { "FF202124" } else { d.color }, (0, 0, 0), 0.0)), font: ui.Font { size_pt: 12.0, face: if d.bold { ui.FACE_BOLD } else { ui.FACE_REGULAR }, explicit_face: d.bold } })
+                put(mut v, "f_${f.0}", f.1, .Fixed(260.0), .Fixed(22.0), sw, ink, .Start)
+                v.on_click(sheet.input.Msg.Tool { op: "cf_fmt", arg: f.0.clone() })
+            }
+        }
+        choices(mut v, "stop", [("stop", "Stop if true")], if r.stop { "stop" } else { "" }, "cf_flag", 110.0, lk)
+    }
+}
+
+/// A strip of sample cells for a colour scale, data bar or icon set.
+priv fn cf_preview(mut v: ui.View<sheet.input.Msg>, r: sheet.model.CfRule, lk: sheet.view.DlgLook) {
+    put(mut v, "ph", "Preview", .Fill, .Fixed(18.0), ui.StyleId.none(), lk.tm, .Start)
+    v.row("prev", ui.Box { w: .Hug, h: .Fixed(26.0), gap: 2.0 }) { mut v =>
+        for i in 0..5u64 {
+            let f = i.to_f64() / 4.0
+            if r.kind == "colorScale" {
+                let cs: Vec<str> = []
+                for c in r.colors { cs.push(sheet.xlsx.Styles.new().resolve(c)) }
+                let col = if cs.len() == 3 { if f <= 0.5 { sheet.model.mix_argb(cs[0], cs[1], f * 2.0) } else { sheet.model.mix_argb(cs[1], cs[2], f * 2.0 - 1.0) } } else if cs.len() == 2 { sheet.model.mix_argb(cs[0], cs[1], f) } else { "FFFFFFFF" }
+                v.rect("p$i", ui.Box { w: .Fixed(44.0), h: .Fixed(24.0), style: v.style(ui.Style { bg: .Some(hex_color(col, (0, 0, 0), 0.0)), radius: 3.0 }) })
+            } else if r.kind == "dataBar" {
+                let c = if r.colors.is_empty() { "FF638EC6" } else { sheet.xlsx.Styles.new().resolve(r.colors[0]) }
+                v.row("p$i", ui.Box { w: .Fixed(44.0), h: .Fixed(24.0), align: .Center, style: v.style(ui.Style { bg: .Some(rgb(255, 255, 255)), border_w: 1.0, border: .Some(rgb(228, 231, 236)) }) }) { mut v =>
+                    v.rect("b", ui.Box { w: .Fixed(4.0 + 36.0 * f.to_f32()), h: .Fixed(16.0), style: v.style(ui.Style { bg: .Some(hex_color(c, (255, 255, 255), 0.35)), border_w: 1.0, border: .Some(hex_color(c, (0, 0, 0), 0.0)) }) })
+                }
+            } else {
+                let n = if r.icon_set.starts_with("5") { 5u64 } else if r.icon_set.starts_with("4") { 4u64 } else { 3u64 }
+                let g = sheet.model.icon_glyph(r.icon_set, std.num.min<u64>((f * n.to_f64()).to_u64(), n - 1), n)
+                put(mut v, "p$i", g.0, .Fixed(30.0), .Fixed(24.0), ui.StyleId.none(), v.style(ui.Style { color: .Some(hex_color(g.1, (0, 0, 0), 0.0)), font: ui.Font { size_pt: 15.0, face: ui.FACE_BOLD, explicit_face: true } }), .Center)
+            }
+        }
+    }
+}
+
+/// The manage-rules dialog: the sheet's rules in priority order, with delete, move and stop if true.
+priv fn cfm_dialog(mut v: ui.View<sheet.input.Msg>, s: sheet.input.State, pal: sheet.view.Pal, dr: (f32, f32, f32, f32)) {
+    let lk = dlg_look(mut v, pal)
+    let row_on = v.style(ui.Style { bg: .Some(rgb(219, 230, 254)), radius: 4.0, pad: ui.Insets.xy(6.0, 0.0) })
+    let row_off = v.style(ui.Style { hover_bg: .Some(rgb(236, 240, 247)), radius: 4.0, pad: ui.Insets.xy(6.0, 0.0) })
+    let rules = s.cf_work
+    v.col("dlg", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: dr.0, top: dr.1, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
+        v.col("panel", ui.Box { w: .Fixed(dr.2), h: .Fixed(dr.3), gap: 10.0, style: lk.panel }) { mut v =>
+            put(mut v, "title", "Conditional format rules on ${s.sheet.tabs[s.sheet.active].name}", .Fill, .Fixed(22.0), ui.StyleId.none(), lk.title, .Start)
+            v.row("bar", ui.Box { w: .Fill, h: .Fixed(26.0), gap: 6.0 }) { mut v =>
+                for b in [("cf_up", "Move up"), ("cf_down", "Move down"), ("cf_stop", "Stop if true"), ("cf_del", "Delete rule")] {
+                    put(mut v, b.0, b.1, .Fixed(96.0), .Fixed(24.0), lk.btn, lk.t, .Center)
+                    v.on_click(sheet.input.Msg.Tool { op: b.0.clone(), arg: "" })
+                }
+            }
+            v.col("list", ui.Box { w: .Fill, h: .Fixed(CF_H - 140.0), gap: 2.0, style: lk.well }) { mut v =>
+                v.row("head", ui.Box { w: .Fill, h: .Fixed(18.0), gap: 8.0 }) { mut v =>
+                    put(mut v, "a", "Rule (first applies first)", .Fixed(300.0), .Fill, ui.StyleId.none(), lk.tm, .Start)
+                    put(mut v, "b", "Format", .Fixed(70.0), .Fill, ui.StyleId.none(), lk.tm, .Start)
+                    put(mut v, "c", "Applies to", .Fixed(120.0), .Fill, ui.StyleId.none(), lk.tm, .Start)
+                    put(mut v, "d", "Stop", .Fill, .Fill, ui.StyleId.none(), lk.tm, .Start)
+                }
+                if rules.is_empty() { put(mut v, "none", "No rules on this sheet.", .Fill, .Fixed(22.0), ui.StyleId.none(), lk.tm, .Start) }
+                // Eleven rows at a time, following the picked rule (Up and Down move it).
+                let first = if s.cf_pick >= 11 { s.cf_pick - 10 } else { 0 }
+                for i in first..std.num.min<u64>(rules.len(), first + 11) {
+                    let r = rules[i]
+                    v.row("r$i", ui.Box { w: .Fill, h: .Fixed(22.0), gap: 8.0, align: .Center, style: if i == s.cf_pick { row_on } else { row_off } }) { mut v =>
+                        put(mut v, "a", short(sheet.model.cf_summary(r), 40), .Fixed(300.0), .Fill, ui.StyleId.none(), lk.t, .Start)
+                        let d = if r.has_dxf && r.dxf < s.sheet.styles.dxfs.len() { s.sheet.styles.dxfs[r.dxf].clone() } else { sheet.xlsx.Dxf {} }
+                        let fill = if !d.fill.is_empty() { d.fill.clone() } else if r.kind == "colorScale" && r.colors.len() > 0 { s.sheet.styles.resolve(r.colors[r.colors.len() - 1]) } else if r.kind == "dataBar" && r.colors.len() > 0 { s.sheet.styles.resolve(r.colors[0]) } else { "FFFFFFFF" }
+                        let ink = v.style(ui.Style { color: .Some(hex_color(if d.color.is_empty() { "FF202124" } else { d.color }, (0, 0, 0), 0.0)), font: ui.Font { size_pt: 11.0, face: if d.bold { ui.FACE_BOLD } else { ui.FACE_REGULAR }, explicit_face: d.bold } })
+                        let sample = if r.kind == "iconSet" { sheet.model.icon_glyph(r.icon_set, 2, 3).0 } else { "AaBb" }
+                        put(mut v, "b", sample, .Fixed(70.0), .Fixed(18.0), v.style(ui.Style { bg: .Some(hex_color(fill, (0, 0, 0), 0.0)), border_w: 1.0, border: .Some(rgb(214, 218, 224)), radius: 3.0 }), ink, .Center)
+                        let names: Vec<str> = []
+                        for g in r.ranges { names.push(g.name()) }
+                        put(mut v, "c", short(std.text.join(names, " "), 16), .Fixed(120.0), .Fill, ui.StyleId.none(), lk.t, .Start)
+                        put(mut v, "d", if r.stop { "yes" } else { "" }, .Fill, .Fill, ui.StyleId.none(), lk.t, .Start)
+                    }
+                    v.on_click(sheet.input.Msg.Tool { op: "cf_sel", arg: "$i" })
+                }
+                if rules.len() > 11 { put(mut v, "more", "Rules ${first + 1} to ${std.num.min<u64>(rules.len(), first + 11)} of ${rules.len()} (Up and Down keys scroll)", .Fill, .Fixed(18.0), ui.StyleId.none(), lk.tm, .Start) }
+            }
+            dlg_foot(mut v, lk)
         }
     }
 }

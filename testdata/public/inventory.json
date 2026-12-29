@@ -303,6 +303,1534 @@
    "externalLinks": false
   }
  },
+ "conditional.xlsx": {
+  "summary": {
+   "sheets": 1,
+   "cells": 240,
+   "formulas": 10,
+   "shared_formula_cells": 0,
+   "array_formulas": 0,
+   "cross_sheet_formulas": 0,
+   "formulas_with_abs_refs": 0,
+   "error_cells": 4,
+   "functions": {},
+   "numFmts": {
+    "builtin:0": 22,
+    "yyyy-mm-dd": 20
+   },
+   "bold_cells": 22,
+   "filled_cells": 0,
+   "bordered_cells": 0,
+   "wrapped_cells": 0,
+   "merged_ranges": 0,
+   "sheets_with_col_widths": 1,
+   "sheets_frozen": 0,
+   "cf_blocks": 24,
+   "dv_blocks": 0,
+   "tables": 0,
+   "charts": 0,
+   "images": 0,
+   "defined_names": 0,
+   "autofilter_sheets": 0,
+   "hyperlinks": 0,
+   "comments_sheets": 0,
+   "hidden_rows": 0,
+   "custom_row_heights": 0,
+   "pivot": false,
+   "vba": false,
+   "external_links": false
+  },
+  "parse": {
+   "sheets": [
+    {
+     "index": 0,
+     "name": "Rules",
+     "part": "xl/worksheets/sheet1.xml",
+     "cells": {
+      "A1": {
+       "v": "Fruit",
+       "t": "s",
+       "style": {
+        "numFmt": "builtin:0",
+        "font": "<ns0:font xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:b /><ns0:sz val=\"11\" /><ns0:name val=\"Calibri\" /></ns0:font>",
+        "fill": "<ns0:fill xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:patternFill patternType=\"none\" /></ns0:fill>",
+        "border": "<ns0:border xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:left /><ns0:right /><ns0:top /><ns0:bottom /><ns0:diagonal /></ns0:border>",
+        "align": {}
+       }
+      },
+      "B1": {
+       "v": "Fruit again",
+       "t": "s",
+       "style": {
+        "numFmt": "builtin:0",
+        "font": "<ns0:font xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:b /><ns0:sz val=\"11\" /><ns0:name val=\"Calibri\" /></ns0:font>",
+        "fill": "<ns0:fill xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:patternFill patternType=\"none\" /></ns0:fill>",
+        "border": "<ns0:border xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:left /><ns0:right /><ns0:top /><ns0:bottom /><ns0:diagonal /></ns0:border>",
+        "align": {}
+       }
+      },
+      "C1": {
+       "v": "Note",
+       "t": "s",
+       "style": {
+        "numFmt": "builtin:0",
+        "font": "<ns0:font xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:b /><ns0:sz val=\"11\" /><ns0:name val=\"Calibri\" /></ns0:font>",
+        "fill": "<ns0:fill xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:patternFill patternType=\"none\" /></ns0:fill>",
+        "border": "<ns0:border xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:left /><ns0:right /><ns0:top /><ns0:bottom /><ns0:diagonal /></ns0:border>",
+        "align": {}
+       }
+      },
+      "D1": {
+       "v": "Name",
+       "t": "s",
+       "style": {
+        "numFmt": "builtin:0",
+        "font": "<ns0:font xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:b /><ns0:sz val=\"11\" /><ns0:name val=\"Calibri\" /></ns0:font>",
+        "fill": "<ns0:fill xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:patternFill patternType=\"none\" /></ns0:fill>",
+        "border": "<ns0:border xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:left /><ns0:right /><ns0:top /><ns0:bottom /><ns0:diagonal /></ns0:border>",
+        "align": {}
+       }
+      },
+      "E1": {
+       "v": "Over 20",
+       "t": "s",
+       "style": {
+        "numFmt": "builtin:0",
+        "font": "<ns0:font xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:b /><ns0:sz val=\"11\" /><ns0:name val=\"Calibri\" /></ns0:font>",
+        "fill": "<ns0:fill xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:patternFill patternType=\"none\" /></ns0:fill>",
+        "border": "<ns0:border xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:left /><ns0:right /><ns0:top /><ns0:bottom /><ns0:diagonal /></ns0:border>",
+        "align": {}
+       }
+      },
+      "F1": {
+       "v": "5 to 10",
+       "t": "s",
+       "style": {
+        "numFmt": "builtin:0",
+        "font": "<ns0:font xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:b /><ns0:sz val=\"11\" /><ns0:name val=\"Calibri\" /></ns0:font>",
+        "fill": "<ns0:fill xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:patternFill patternType=\"none\" /></ns0:fill>",
+        "border": "<ns0:border xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:left /><ns0:right /><ns0:top /><ns0:bottom /><ns0:diagonal /></ns0:border>",
+        "align": {}
+       }
+      },
+      "G1": {
+       "v": "Scale 2",
+       "t": "s",
+       "style": {
+        "numFmt": "builtin:0",
+        "font": "<ns0:font xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:b /><ns0:sz val=\"11\" /><ns0:name val=\"Calibri\" /></ns0:font>",
+        "fill": "<ns0:fill xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:patternFill patternType=\"none\" /></ns0:fill>",
+        "border": "<ns0:border xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:left /><ns0:right /><ns0:top /><ns0:bottom /><ns0:diagonal /></ns0:border>",
+        "align": {}
+       }
+      },
+      "H1": {
+       "v": "Scale 3",
+       "t": "s",
+       "style": {
+        "numFmt": "builtin:0",
+        "font": "<ns0:font xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:b /><ns0:sz val=\"11\" /><ns0:name val=\"Calibri\" /></ns0:font>",
+        "fill": "<ns0:fill xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:patternFill patternType=\"none\" /></ns0:fill>",
+        "border": "<ns0:border xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:left /><ns0:right /><ns0:top /><ns0:bottom /><ns0:diagonal /></ns0:border>",
+        "align": {}
+       }
+      },
+      "I1": {
+       "v": "Bar",
+       "t": "s",
+       "style": {
+        "numFmt": "builtin:0",
+        "font": "<ns0:font xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:b /><ns0:sz val=\"11\" /><ns0:name val=\"Calibri\" /></ns0:font>",
+        "fill": "<ns0:fill xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:patternFill patternType=\"none\" /></ns0:fill>",
+        "border": "<ns0:border xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:left /><ns0:right /><ns0:top /><ns0:bottom /><ns0:diagonal /></ns0:border>",
+        "align": {}
+       }
+      },
+      "J1": {
+       "v": "Bar +/-",
+       "t": "s",
+       "style": {
+        "numFmt": "builtin:0",
+        "font": "<ns0:font xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:b /><ns0:sz val=\"11\" /><ns0:name val=\"Calibri\" /></ns0:font>",
+        "fill": "<ns0:fill xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:patternFill patternType=\"none\" /></ns0:fill>",
+        "border": "<ns0:border xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:left /><ns0:right /><ns0:top /><ns0:bottom /><ns0:diagonal /></ns0:border>",
+        "align": {}
+       }
+      },
+      "K1": {
+       "v": "Arrows",
+       "t": "s",
+       "style": {
+        "numFmt": "builtin:0",
+        "font": "<ns0:font xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:b /><ns0:sz val=\"11\" /><ns0:name val=\"Calibri\" /></ns0:font>",
+        "fill": "<ns0:fill xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:patternFill patternType=\"none\" /></ns0:fill>",
+        "border": "<ns0:border xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:left /><ns0:right /><ns0:top /><ns0:bottom /><ns0:diagonal /></ns0:border>",
+        "align": {}
+       }
+      },
+      "L1": {
+       "v": "Rating",
+       "t": "s",
+       "style": {
+        "numFmt": "builtin:0",
+        "font": "<ns0:font xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:b /><ns0:sz val=\"11\" /><ns0:name val=\"Calibri\" /></ns0:font>",
+        "fill": "<ns0:fill xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:patternFill patternType=\"none\" /></ns0:fill>",
+        "border": "<ns0:border xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:left /><ns0:right /><ns0:top /><ns0:bottom /><ns0:diagonal /></ns0:border>",
+        "align": {}
+       }
+      },
+      "M1": {
+       "v": "Quarters",
+       "t": "s",
+       "style": {
+        "numFmt": "builtin:0",
+        "font": "<ns0:font xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:b /><ns0:sz val=\"11\" /><ns0:name val=\"Calibri\" /></ns0:font>",
+        "fill": "<ns0:fill xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:patternFill patternType=\"none\" /></ns0:fill>",
+        "border": "<ns0:border xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:left /><ns0:right /><ns0:top /><ns0:bottom /><ns0:diagonal /></ns0:border>",
+        "align": {}
+       }
+      },
+      "N1": {
+       "v": "Top 3",
+       "t": "s",
+       "style": {
+        "numFmt": "builtin:0",
+        "font": "<ns0:font xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:b /><ns0:sz val=\"11\" /><ns0:name val=\"Calibri\" /></ns0:font>",
+        "fill": "<ns0:fill xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:patternFill patternType=\"none\" /></ns0:fill>",
+        "border": "<ns0:border xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:left /><ns0:right /><ns0:top /><ns0:bottom /><ns0:diagonal /></ns0:border>",
+        "align": {}
+       }
+      },
+      "O1": {
+       "v": "Bottom 20%",
+       "t": "s",
+       "style": {
+        "numFmt": "builtin:0",
+        "font": "<ns0:font xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:b /><ns0:sz val=\"11\" /><ns0:name val=\"Calibri\" /></ns0:font>",
+        "fill": "<ns0:fill xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:patternFill patternType=\"none\" /></ns0:fill>",
+        "border": "<ns0:border xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:left /><ns0:right /><ns0:top /><ns0:bottom /><ns0:diagonal /></ns0:border>",
+        "align": {}
+       }
+      },
+      "P1": {
+       "v": "Above avg",
+       "t": "s",
+       "style": {
+        "numFmt": "builtin:0",
+        "font": "<ns0:font xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:b /><ns0:sz val=\"11\" /><ns0:name val=\"Calibri\" /></ns0:font>",
+        "fill": "<ns0:fill xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:patternFill patternType=\"none\" /></ns0:fill>",
+        "border": "<ns0:border xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:left /><ns0:right /><ns0:top /><ns0:bottom /><ns0:diagonal /></ns0:border>",
+        "align": {}
+       }
+      },
+      "Q1": {
+       "v": "Below avg",
+       "t": "s",
+       "style": {
+        "numFmt": "builtin:0",
+        "font": "<ns0:font xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:b /><ns0:sz val=\"11\" /><ns0:name val=\"Calibri\" /></ns0:font>",
+        "fill": "<ns0:fill xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:patternFill patternType=\"none\" /></ns0:fill>",
+        "border": "<ns0:border xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:left /><ns0:right /><ns0:top /><ns0:bottom /><ns0:diagonal /></ns0:border>",
+        "align": {}
+       }
+      },
+      "R1": {
+       "v": "Last 7 days",
+       "t": "s",
+       "style": {
+        "numFmt": "builtin:0",
+        "font": "<ns0:font xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:b /><ns0:sz val=\"11\" /><ns0:name val=\"Calibri\" /></ns0:font>",
+        "fill": "<ns0:fill xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:patternFill patternType=\"none\" /></ns0:fill>",
+        "border": "<ns0:border xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:left /><ns0:right /><ns0:top /><ns0:bottom /><ns0:diagonal /></ns0:border>",
+        "align": {}
+       }
+      },
+      "S1": {
+       "v": "This month",
+       "t": "s",
+       "style": {
+        "numFmt": "builtin:0",
+        "font": "<ns0:font xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:b /><ns0:sz val=\"11\" /><ns0:name val=\"Calibri\" /></ns0:font>",
+        "fill": "<ns0:fill xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:patternFill patternType=\"none\" /></ns0:fill>",
+        "border": "<ns0:border xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:left /><ns0:right /><ns0:top /><ns0:bottom /><ns0:diagonal /></ns0:border>",
+        "align": {}
+       }
+      },
+      "T1": {
+       "v": "Formula",
+       "t": "s",
+       "style": {
+        "numFmt": "builtin:0",
+        "font": "<ns0:font xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:b /><ns0:sz val=\"11\" /><ns0:name val=\"Calibri\" /></ns0:font>",
+        "fill": "<ns0:fill xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:patternFill patternType=\"none\" /></ns0:fill>",
+        "border": "<ns0:border xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:left /><ns0:right /><ns0:top /><ns0:bottom /><ns0:diagonal /></ns0:border>",
+        "align": {}
+       }
+      },
+      "U1": {
+       "v": "Errors",
+       "t": "s",
+       "style": {
+        "numFmt": "builtin:0",
+        "font": "<ns0:font xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:b /><ns0:sz val=\"11\" /><ns0:name val=\"Calibri\" /></ns0:font>",
+        "fill": "<ns0:fill xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:patternFill patternType=\"none\" /></ns0:fill>",
+        "border": "<ns0:border xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:left /><ns0:right /><ns0:top /><ns0:bottom /><ns0:diagonal /></ns0:border>",
+        "align": {}
+       }
+      },
+      "V1": {
+       "v": "Stars",
+       "t": "s",
+       "style": {
+        "numFmt": "builtin:0",
+        "font": "<ns0:font xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:b /><ns0:sz val=\"11\" /><ns0:name val=\"Calibri\" /></ns0:font>",
+        "fill": "<ns0:fill xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:patternFill patternType=\"none\" /></ns0:fill>",
+        "border": "<ns0:border xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:left /><ns0:right /><ns0:top /><ns0:bottom /><ns0:diagonal /></ns0:border>",
+        "align": {}
+       }
+      },
+      "A2": {
+       "v": "Apple",
+       "t": "s"
+      },
+      "B2": {
+       "v": "Apple",
+       "t": "s"
+      },
+      "C2": {
+       "v": "ripe",
+       "t": "s"
+      },
+      "D2": {
+       "v": "Apple",
+       "t": "s"
+      },
+      "E2": {
+       "v": 12.0,
+       "t": "n"
+      },
+      "F2": {
+       "v": 12.0,
+       "t": "n"
+      },
+      "G2": {
+       "v": 12.0,
+       "t": "n"
+      },
+      "H2": {
+       "v": 12.0,
+       "t": "n"
+      },
+      "I2": {
+       "v": 12.0,
+       "t": "n"
+      },
+      "J2": {
+       "v": -20.0,
+       "t": "n"
+      },
+      "K2": {
+       "v": 12.0,
+       "t": "n"
+      },
+      "L2": {
+       "v": 12.0,
+       "t": "n"
+      },
+      "M2": {
+       "v": 12.0,
+       "t": "n"
+      },
+      "N2": {
+       "v": 12.0,
+       "t": "n"
+      },
+      "O2": {
+       "v": 12.0,
+       "t": "n"
+      },
+      "P2": {
+       "v": 12.0,
+       "t": "n"
+      },
+      "Q2": {
+       "v": 12.0,
+       "t": "n"
+      },
+      "R2": {
+       "v": 45995.0,
+       "t": "n",
+       "style": {
+        "numFmt": "yyyy-mm-dd",
+        "font": "<ns0:font xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:sz val=\"11\" /><ns0:name val=\"Calibri\" /></ns0:font>",
+        "fill": "<ns0:fill xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:patternFill patternType=\"none\" /></ns0:fill>",
+        "border": "<ns0:border xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:left /><ns0:right /><ns0:top /><ns0:bottom /><ns0:diagonal /></ns0:border>",
+        "align": {}
+       }
+      },
+      "S2": {
+       "v": 45995.0,
+       "t": "n",
+       "style": {
+        "numFmt": "yyyy-mm-dd",
+        "font": "<ns0:font xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:sz val=\"11\" /><ns0:name val=\"Calibri\" /></ns0:font>",
+        "fill": "<ns0:fill xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:patternFill patternType=\"none\" /></ns0:fill>",
+        "border": "<ns0:border xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:left /><ns0:right /><ns0:top /><ns0:bottom /><ns0:diagonal /></ns0:border>",
+        "align": {}
+       }
+      },
+      "T2": {
+       "v": 24.0,
+       "t": "n"
+      },
+      "U2": {
+       "v": "#DIV/0!",
+       "t": "e",
+       "f": "1/0"
+      },
+      "V2": {
+       "v": 12.0,
+       "t": "n"
+      },
+      "A3": {
+       "v": "Banana",
+       "t": "s"
+      },
+      "B3": {
+       "v": "Banana",
+       "t": "s"
+      },
+      "C3": {
+       "v": "needs check",
+       "t": "s"
+      },
+      "D3": {
+       "v": "Date",
+       "t": "s"
+      },
+      "E3": {
+       "v": 30.0,
+       "t": "n"
+      },
+      "F3": {
+       "v": 30.0,
+       "t": "n"
+      },
+      "G3": {
+       "v": 30.0,
+       "t": "n"
+      },
+      "H3": {
+       "v": 30.0,
+       "t": "n"
+      },
+      "I3": {
+       "v": 30.0,
+       "t": "n"
+      },
+      "J3": {
+       "v": 15.0,
+       "t": "n"
+      },
+      "K3": {
+       "v": 30.0,
+       "t": "n"
+      },
+      "L3": {
+       "v": 30.0,
+       "t": "n"
+      },
+      "M3": {
+       "v": 30.0,
+       "t": "n"
+      },
+      "N3": {
+       "v": 30.0,
+       "t": "n"
+      },
+      "O3": {
+       "v": 30.0,
+       "t": "n"
+      },
+      "P3": {
+       "v": 30.0,
+       "t": "n"
+      },
+      "Q3": {
+       "v": 30.0,
+       "t": "n"
+      },
+      "R3": {
+       "v": 45998.0,
+       "t": "n",
+       "style": {
+        "numFmt": "yyyy-mm-dd",
+        "font": "<ns0:font xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:sz val=\"11\" /><ns0:name val=\"Calibri\" /></ns0:font>",
+        "fill": "<ns0:fill xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:patternFill patternType=\"none\" /></ns0:fill>",
+        "border": "<ns0:border xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:left /><ns0:right /><ns0:top /><ns0:bottom /><ns0:diagonal /></ns0:border>",
+        "align": {}
+       }
+      },
+      "S3": {
+       "v": 45998.0,
+       "t": "n",
+       "style": {
+        "numFmt": "yyyy-mm-dd",
+        "font": "<ns0:font xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:sz val=\"11\" /><ns0:name val=\"Calibri\" /></ns0:font>",
+        "fill": "<ns0:fill xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:patternFill patternType=\"none\" /></ns0:fill>",
+        "border": "<ns0:border xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:left /><ns0:right /><ns0:top /><ns0:bottom /><ns0:diagonal /></ns0:border>",
+        "align": {}
+       }
+      },
+      "T3": {
+       "v": 60.0,
+       "t": "n"
+      },
+      "U3": {
+       "v": 1.0,
+       "t": "n",
+       "f": "1+0"
+      },
+      "V3": {
+       "v": 30.0,
+       "t": "n"
+      },
+      "A4": {
+       "v": "Cherry",
+       "t": "s"
+      },
+      "B4": {
+       "v": "Cherry",
+       "t": "s"
+      },
+      "C4": {
+       "v": "ripe soon",
+       "t": "s"
+      },
+      "D4": {
+       "v": "Fig",
+       "t": "s"
+      },
+      "E4": {
+       "v": 5.0,
+       "t": "n"
+      },
+      "F4": {
+       "v": 5.0,
+       "t": "n"
+      },
+      "G4": {
+       "v": 5.0,
+       "t": "n"
+      },
+      "H4": {
+       "v": 5.0,
+       "t": "n"
+      },
+      "I4": {
+       "v": 5.0,
+       "t": "n"
+      },
+      "J4": {
+       "v": 30.0,
+       "t": "n"
+      },
+      "K4": {
+       "v": 5.0,
+       "t": "n"
+      },
+      "L4": {
+       "v": 5.0,
+       "t": "n"
+      },
+      "M4": {
+       "v": 5.0,
+       "t": "n"
+      },
+      "N4": {
+       "v": 5.0,
+       "t": "n"
+      },
+      "O4": {
+       "v": 5.0,
+       "t": "n"
+      },
+      "P4": {
+       "v": 5.0,
+       "t": "n"
+      },
+      "Q4": {
+       "v": 5.0,
+       "t": "n"
+      },
+      "R4": {
+       "v": 46000.0,
+       "t": "n",
+       "style": {
+        "numFmt": "yyyy-mm-dd",
+        "font": "<ns0:font xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:sz val=\"11\" /><ns0:name val=\"Calibri\" /></ns0:font>",
+        "fill": "<ns0:fill xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:patternFill patternType=\"none\" /></ns0:fill>",
+        "border": "<ns0:border xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:left /><ns0:right /><ns0:top /><ns0:bottom /><ns0:diagonal /></ns0:border>",
+        "align": {}
+       }
+      },
+      "S4": {
+       "v": 46000.0,
+       "t": "n",
+       "style": {
+        "numFmt": "yyyy-mm-dd",
+        "font": "<ns0:font xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:sz val=\"11\" /><ns0:name val=\"Calibri\" /></ns0:font>",
+        "fill": "<ns0:fill xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:patternFill patternType=\"none\" /></ns0:fill>",
+        "border": "<ns0:border xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:left /><ns0:right /><ns0:top /><ns0:bottom /><ns0:diagonal /></ns0:border>",
+        "align": {}
+       }
+      },
+      "T4": {
+       "v": 10.0,
+       "t": "n"
+      },
+      "U4": {
+       "v": 2.0,
+       "t": "n",
+       "f": "2+0"
+      },
+      "V4": {
+       "v": 5.0,
+       "t": "n"
+      },
+      "A5": {
+       "v": "Apple",
+       "t": "s"
+      },
+      "B5": {
+       "v": "Apple",
+       "t": "s"
+      },
+      "C5": {
+       "v": "bad",
+       "t": "s"
+      },
+      "D5": {
+       "v": "Grape",
+       "t": "s"
+      },
+      "E5": {
+       "v": 8.0,
+       "t": "n"
+      },
+      "F5": {
+       "v": 8.0,
+       "t": "n"
+      },
+      "G5": {
+       "v": 8.0,
+       "t": "n"
+      },
+      "H5": {
+       "v": 8.0,
+       "t": "n"
+      },
+      "I5": {
+       "v": 8.0,
+       "t": "n"
+      },
+      "J5": {
+       "v": -5.0,
+       "t": "n"
+      },
+      "K5": {
+       "v": 8.0,
+       "t": "n"
+      },
+      "L5": {
+       "v": 8.0,
+       "t": "n"
+      },
+      "M5": {
+       "v": 8.0,
+       "t": "n"
+      },
+      "N5": {
+       "v": 8.0,
+       "t": "n"
+      },
+      "O5": {
+       "v": 8.0,
+       "t": "n"
+      },
+      "P5": {
+       "v": 8.0,
+       "t": "n"
+      },
+      "Q5": {
+       "v": 8.0,
+       "t": "n"
+      },
+      "R5": {
+       "v": 46001.0,
+       "t": "n",
+       "style": {
+        "numFmt": "yyyy-mm-dd",
+        "font": "<ns0:font xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:sz val=\"11\" /><ns0:name val=\"Calibri\" /></ns0:font>",
+        "fill": "<ns0:fill xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:patternFill patternType=\"none\" /></ns0:fill>",
+        "border": "<ns0:border xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:left /><ns0:right /><ns0:top /><ns0:bottom /><ns0:diagonal /></ns0:border>",
+        "align": {}
+       }
+      },
+      "S5": {
+       "v": 46001.0,
+       "t": "n",
+       "style": {
+        "numFmt": "yyyy-mm-dd",
+        "font": "<ns0:font xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:sz val=\"11\" /><ns0:name val=\"Calibri\" /></ns0:font>",
+        "fill": "<ns0:fill xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:patternFill patternType=\"none\" /></ns0:fill>",
+        "border": "<ns0:border xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:left /><ns0:right /><ns0:top /><ns0:bottom /><ns0:diagonal /></ns0:border>",
+        "align": {}
+       }
+      },
+      "T5": {
+       "v": 16.0,
+       "t": "n"
+      },
+      "U5": {
+       "v": "#DIV/0!",
+       "t": "e",
+       "f": "1/0"
+      },
+      "V5": {
+       "v": 8.0,
+       "t": "n"
+      },
+      "A6": {
+       "v": "Date",
+       "t": "s"
+      },
+      "B6": {
+       "v": "Date",
+       "t": "s"
+      },
+      "C6": {
+       "v": "ok",
+       "t": "s"
+      },
+      "D6": {
+       "v": "Banana",
+       "t": "s"
+      },
+      "E6": {
+       "v": 3.0,
+       "t": "n"
+      },
+      "F6": {
+       "v": 3.0,
+       "t": "n"
+      },
+      "G6": {
+       "v": 3.0,
+       "t": "n"
+      },
+      "H6": {
+       "v": 3.0,
+       "t": "n"
+      },
+      "I6": {
+       "v": 3.0,
+       "t": "n"
+      },
+      "J6": {
+       "v": 10.0,
+       "t": "n"
+      },
+      "K6": {
+       "v": 3.0,
+       "t": "n"
+      },
+      "L6": {
+       "v": 3.0,
+       "t": "n"
+      },
+      "M6": {
+       "v": 3.0,
+       "t": "n"
+      },
+      "N6": {
+       "v": 3.0,
+       "t": "n"
+      },
+      "O6": {
+       "v": 3.0,
+       "t": "n"
+      },
+      "P6": {
+       "v": 3.0,
+       "t": "n"
+      },
+      "Q6": {
+       "v": 3.0,
+       "t": "n"
+      },
+      "R6": {
+       "v": 45990.0,
+       "t": "n",
+       "style": {
+        "numFmt": "yyyy-mm-dd",
+        "font": "<ns0:font xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:sz val=\"11\" /><ns0:name val=\"Calibri\" /></ns0:font>",
+        "fill": "<ns0:fill xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:patternFill patternType=\"none\" /></ns0:fill>",
+        "border": "<ns0:border xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:left /><ns0:right /><ns0:top /><ns0:bottom /><ns0:diagonal /></ns0:border>",
+        "align": {}
+       }
+      },
+      "S6": {
+       "v": 45990.0,
+       "t": "n",
+       "style": {
+        "numFmt": "yyyy-mm-dd",
+        "font": "<ns0:font xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:sz val=\"11\" /><ns0:name val=\"Calibri\" /></ns0:font>",
+        "fill": "<ns0:fill xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:patternFill patternType=\"none\" /></ns0:fill>",
+        "border": "<ns0:border xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:left /><ns0:right /><ns0:top /><ns0:bottom /><ns0:diagonal /></ns0:border>",
+        "align": {}
+       }
+      },
+      "T6": {
+       "v": 6.0,
+       "t": "n"
+      },
+      "U6": {
+       "v": 4.0,
+       "t": "n",
+       "f": "4+0"
+      },
+      "V6": {
+       "v": 3.0,
+       "t": "n"
+      },
+      "A7": {
+       "v": "Fig",
+       "t": "s"
+      },
+      "B7": {
+       "v": "Fig",
+       "t": "s"
+      },
+      "C7": {
+       "v": "check later",
+       "t": "s"
+      },
+      "D7": {
+       "v": "Kiwi",
+       "t": "s"
+      },
+      "E7": {
+       "v": 25.0,
+       "t": "n"
+      },
+      "F7": {
+       "v": 25.0,
+       "t": "n"
+      },
+      "G7": {
+       "v": 25.0,
+       "t": "n"
+      },
+      "H7": {
+       "v": 25.0,
+       "t": "n"
+      },
+      "I7": {
+       "v": 25.0,
+       "t": "n"
+      },
+      "J7": {
+       "v": 0.0,
+       "t": "n"
+      },
+      "K7": {
+       "v": 25.0,
+       "t": "n"
+      },
+      "L7": {
+       "v": 25.0,
+       "t": "n"
+      },
+      "M7": {
+       "v": 25.0,
+       "t": "n"
+      },
+      "N7": {
+       "v": 25.0,
+       "t": "n"
+      },
+      "O7": {
+       "v": 25.0,
+       "t": "n"
+      },
+      "P7": {
+       "v": 25.0,
+       "t": "n"
+      },
+      "Q7": {
+       "v": 25.0,
+       "t": "n"
+      },
+      "R7": {
+       "v": 45970.0,
+       "t": "n",
+       "style": {
+        "numFmt": "yyyy-mm-dd",
+        "font": "<ns0:font xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:sz val=\"11\" /><ns0:name val=\"Calibri\" /></ns0:font>",
+        "fill": "<ns0:fill xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:patternFill patternType=\"none\" /></ns0:fill>",
+        "border": "<ns0:border xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:left /><ns0:right /><ns0:top /><ns0:bottom /><ns0:diagonal /></ns0:border>",
+        "align": {}
+       }
+      },
+      "S7": {
+       "v": 45970.0,
+       "t": "n",
+       "style": {
+        "numFmt": "yyyy-mm-dd",
+        "font": "<ns0:font xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:sz val=\"11\" /><ns0:name val=\"Calibri\" /></ns0:font>",
+        "fill": "<ns0:fill xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:patternFill patternType=\"none\" /></ns0:fill>",
+        "border": "<ns0:border xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:left /><ns0:right /><ns0:top /><ns0:bottom /><ns0:diagonal /></ns0:border>",
+        "align": {}
+       }
+      },
+      "T7": {
+       "v": 50.0,
+       "t": "n"
+      },
+      "U7": {
+       "v": 5.0,
+       "t": "n",
+       "f": "5+0"
+      },
+      "V7": {
+       "v": 25.0,
+       "t": "n"
+      },
+      "A8": {
+       "v": "Grape",
+       "t": "s"
+      },
+      "B8": {
+       "v": "Grape",
+       "t": "s"
+      },
+      "D8": {
+       "v": "Lemon",
+       "t": "s"
+      },
+      "E8": {
+       "v": 17.0,
+       "t": "n"
+      },
+      "F8": {
+       "v": 17.0,
+       "t": "n"
+      },
+      "G8": {
+       "v": 17.0,
+       "t": "n"
+      },
+      "H8": {
+       "v": 17.0,
+       "t": "n"
+      },
+      "I8": {
+       "v": 17.0,
+       "t": "n"
+      },
+      "J8": {
+       "v": 25.0,
+       "t": "n"
+      },
+      "K8": {
+       "v": 17.0,
+       "t": "n"
+      },
+      "L8": {
+       "v": 17.0,
+       "t": "n"
+      },
+      "M8": {
+       "v": 17.0,
+       "t": "n"
+      },
+      "N8": {
+       "v": 17.0,
+       "t": "n"
+      },
+      "O8": {
+       "v": 17.0,
+       "t": "n"
+      },
+      "P8": {
+       "v": 17.0,
+       "t": "n"
+      },
+      "Q8": {
+       "v": 17.0,
+       "t": "n"
+      },
+      "R8": {
+       "v": 46003.0,
+       "t": "n",
+       "style": {
+        "numFmt": "yyyy-mm-dd",
+        "font": "<ns0:font xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:sz val=\"11\" /><ns0:name val=\"Calibri\" /></ns0:font>",
+        "fill": "<ns0:fill xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:patternFill patternType=\"none\" /></ns0:fill>",
+        "border": "<ns0:border xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:left /><ns0:right /><ns0:top /><ns0:bottom /><ns0:diagonal /></ns0:border>",
+        "align": {}
+       }
+      },
+      "S8": {
+       "v": 46003.0,
+       "t": "n",
+       "style": {
+        "numFmt": "yyyy-mm-dd",
+        "font": "<ns0:font xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:sz val=\"11\" /><ns0:name val=\"Calibri\" /></ns0:font>",
+        "fill": "<ns0:fill xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:patternFill patternType=\"none\" /></ns0:fill>",
+        "border": "<ns0:border xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:left /><ns0:right /><ns0:top /><ns0:bottom /><ns0:diagonal /></ns0:border>",
+        "align": {}
+       }
+      },
+      "T8": {
+       "v": 34.0,
+       "t": "n"
+      },
+      "U8": {
+       "v": "#DIV/0!",
+       "t": "e",
+       "f": "1/0"
+      },
+      "V8": {
+       "v": 17.0,
+       "t": "n"
+      },
+      "A9": {
+       "v": "Banana",
+       "t": "s"
+      },
+      "B9": {
+       "v": "Banana",
+       "t": "s"
+      },
+      "C9": {
+       "v": "ripe",
+       "t": "s"
+      },
+      "D9": {
+       "v": "Apple",
+       "t": "s"
+      },
+      "E9": {
+       "v": 9.0,
+       "t": "n"
+      },
+      "F9": {
+       "v": 9.0,
+       "t": "n"
+      },
+      "G9": {
+       "v": 9.0,
+       "t": "n"
+      },
+      "H9": {
+       "v": 9.0,
+       "t": "n"
+      },
+      "I9": {
+       "v": 9.0,
+       "t": "n"
+      },
+      "J9": {
+       "v": -12.0,
+       "t": "n"
+      },
+      "K9": {
+       "v": 9.0,
+       "t": "n"
+      },
+      "L9": {
+       "v": 9.0,
+       "t": "n"
+      },
+      "M9": {
+       "v": 9.0,
+       "t": "n"
+      },
+      "N9": {
+       "v": 9.0,
+       "t": "n"
+      },
+      "O9": {
+       "v": 9.0,
+       "t": "n"
+      },
+      "P9": {
+       "v": 9.0,
+       "t": "n"
+      },
+      "Q9": {
+       "v": 9.0,
+       "t": "n"
+      },
+      "R9": {
+       "v": 45999.0,
+       "t": "n",
+       "style": {
+        "numFmt": "yyyy-mm-dd",
+        "font": "<ns0:font xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:sz val=\"11\" /><ns0:name val=\"Calibri\" /></ns0:font>",
+        "fill": "<ns0:fill xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:patternFill patternType=\"none\" /></ns0:fill>",
+        "border": "<ns0:border xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:left /><ns0:right /><ns0:top /><ns0:bottom /><ns0:diagonal /></ns0:border>",
+        "align": {}
+       }
+      },
+      "S9": {
+       "v": 45999.0,
+       "t": "n",
+       "style": {
+        "numFmt": "yyyy-mm-dd",
+        "font": "<ns0:font xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:sz val=\"11\" /><ns0:name val=\"Calibri\" /></ns0:font>",
+        "fill": "<ns0:fill xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:patternFill patternType=\"none\" /></ns0:fill>",
+        "border": "<ns0:border xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:left /><ns0:right /><ns0:top /><ns0:bottom /><ns0:diagonal /></ns0:border>",
+        "align": {}
+       }
+      },
+      "T9": {
+       "v": 18.0,
+       "t": "n"
+      },
+      "U9": {
+       "v": 7.0,
+       "t": "n",
+       "f": "7+0"
+      },
+      "V9": {
+       "v": 9.0,
+       "t": "n"
+      },
+      "A10": {
+       "v": "Kiwi",
+       "t": "s"
+      },
+      "B10": {
+       "v": "Kiwi",
+       "t": "s"
+      },
+      "C10": {
+       "v": "fine",
+       "t": "s"
+      },
+      "D10": {
+       "v": "Banana",
+       "t": "s"
+      },
+      "E10": {
+       "v": 41.0,
+       "t": "n"
+      },
+      "F10": {
+       "v": 41.0,
+       "t": "n"
+      },
+      "G10": {
+       "v": 41.0,
+       "t": "n"
+      },
+      "H10": {
+       "v": 41.0,
+       "t": "n"
+      },
+      "I10": {
+       "v": 41.0,
+       "t": "n"
+      },
+      "J10": {
+       "v": 8.0,
+       "t": "n"
+      },
+      "K10": {
+       "v": 41.0,
+       "t": "n"
+      },
+      "L10": {
+       "v": 41.0,
+       "t": "n"
+      },
+      "M10": {
+       "v": 41.0,
+       "t": "n"
+      },
+      "N10": {
+       "v": 41.0,
+       "t": "n"
+      },
+      "O10": {
+       "v": 41.0,
+       "t": "n"
+      },
+      "P10": {
+       "v": 41.0,
+       "t": "n"
+      },
+      "Q10": {
+       "v": 41.0,
+       "t": "n"
+      },
+      "R10": {
+       "v": 45960.0,
+       "t": "n",
+       "style": {
+        "numFmt": "yyyy-mm-dd",
+        "font": "<ns0:font xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:sz val=\"11\" /><ns0:name val=\"Calibri\" /></ns0:font>",
+        "fill": "<ns0:fill xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:patternFill patternType=\"none\" /></ns0:fill>",
+        "border": "<ns0:border xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:left /><ns0:right /><ns0:top /><ns0:bottom /><ns0:diagonal /></ns0:border>",
+        "align": {}
+       }
+      },
+      "S10": {
+       "v": 45960.0,
+       "t": "n",
+       "style": {
+        "numFmt": "yyyy-mm-dd",
+        "font": "<ns0:font xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:sz val=\"11\" /><ns0:name val=\"Calibri\" /></ns0:font>",
+        "fill": "<ns0:fill xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:patternFill patternType=\"none\" /></ns0:fill>",
+        "border": "<ns0:border xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:left /><ns0:right /><ns0:top /><ns0:bottom /><ns0:diagonal /></ns0:border>",
+        "align": {}
+       }
+      },
+      "T10": {
+       "v": 82.0,
+       "t": "n"
+      },
+      "U10": {
+       "v": 8.0,
+       "t": "n",
+       "f": "8+0"
+      },
+      "V10": {
+       "v": 41.0,
+       "t": "n"
+      },
+      "A11": {
+       "v": "Lemon",
+       "t": "s"
+      },
+      "B11": {
+       "v": "Lemon",
+       "t": "s"
+      },
+      "D11": {
+       "v": "Cherry",
+       "t": "s"
+      },
+      "E11": {
+       "v": 2.0,
+       "t": "n"
+      },
+      "F11": {
+       "v": 2.0,
+       "t": "n"
+      },
+      "G11": {
+       "v": 2.0,
+       "t": "n"
+      },
+      "H11": {
+       "v": 2.0,
+       "t": "n"
+      },
+      "I11": {
+       "v": 2.0,
+       "t": "n"
+      },
+      "J11": {
+       "v": 40.0,
+       "t": "n"
+      },
+      "K11": {
+       "v": 2.0,
+       "t": "n"
+      },
+      "L11": {
+       "v": 2.0,
+       "t": "n"
+      },
+      "M11": {
+       "v": 2.0,
+       "t": "n"
+      },
+      "N11": {
+       "v": 2.0,
+       "t": "n"
+      },
+      "O11": {
+       "v": 2.0,
+       "t": "n"
+      },
+      "P11": {
+       "v": 2.0,
+       "t": "n"
+      },
+      "Q11": {
+       "v": 2.0,
+       "t": "n"
+      },
+      "R11": {
+       "v": 46010.0,
+       "t": "n",
+       "style": {
+        "numFmt": "yyyy-mm-dd",
+        "font": "<ns0:font xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:sz val=\"11\" /><ns0:name val=\"Calibri\" /></ns0:font>",
+        "fill": "<ns0:fill xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:patternFill patternType=\"none\" /></ns0:fill>",
+        "border": "<ns0:border xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:left /><ns0:right /><ns0:top /><ns0:bottom /><ns0:diagonal /></ns0:border>",
+        "align": {}
+       }
+      },
+      "S11": {
+       "v": 46010.0,
+       "t": "n",
+       "style": {
+        "numFmt": "yyyy-mm-dd",
+        "font": "<ns0:font xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:sz val=\"11\" /><ns0:name val=\"Calibri\" /></ns0:font>",
+        "fill": "<ns0:fill xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:patternFill patternType=\"none\" /></ns0:fill>",
+        "border": "<ns0:border xmlns:ns0=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><ns0:left /><ns0:right /><ns0:top /><ns0:bottom /><ns0:diagonal /></ns0:border>",
+        "align": {}
+       }
+      },
+      "T11": {
+       "v": 4.0,
+       "t": "n"
+      },
+      "U11": {
+       "v": "#DIV/0!",
+       "t": "e",
+       "f": "1/0"
+      },
+      "V11": {
+       "v": 2.0,
+       "t": "n"
+      }
+     },
+     "merges": [],
+     "cols": [
+      {
+       "min": 1,
+       "max": 4,
+       "width": "11",
+       "hidden": false
+      },
+      {
+       "min": 5,
+       "max": 17,
+       "width": "9",
+       "hidden": false
+      },
+      {
+       "min": 18,
+       "max": 19,
+       "width": "11",
+       "hidden": false
+      },
+      {
+       "min": 20,
+       "max": 22,
+       "width": "9",
+       "hidden": false
+      }
+     ],
+     "rows_custom_height": 0,
+     "freeze": null,
+     "cf": [
+      {
+       "sqref": "A2:A11",
+       "rules": [
+        "duplicateValues"
+       ]
+      },
+      {
+       "sqref": "B2:B11",
+       "rules": [
+        "uniqueValues"
+       ]
+      },
+      {
+       "sqref": "C2:C11",
+       "rules": [
+        "containsText"
+       ]
+      },
+      {
+       "sqref": "C2:C11",
+       "rules": [
+        "containsBlanks"
+       ]
+      },
+      {
+       "sqref": "C2:C11",
+       "rules": [
+        "notContainsText"
+       ]
+      },
+      {
+       "sqref": "D2:D11",
+       "rules": [
+        "beginsWith"
+       ]
+      },
+      {
+       "sqref": "D2:D11",
+       "rules": [
+        "endsWith"
+       ]
+      },
+      {
+       "sqref": "E2:E11",
+       "rules": [
+        "cellIs"
+       ]
+      },
+      {
+       "sqref": "F2:F11",
+       "rules": [
+        "cellIs"
+       ]
+      },
+      {
+       "sqref": "G2:G11",
+       "rules": [
+        "colorScale"
+       ]
+      },
+      {
+       "sqref": "H2:H11",
+       "rules": [
+        "colorScale"
+       ]
+      },
+      {
+       "sqref": "I2:I11",
+       "rules": [
+        "dataBar"
+       ]
+      },
+      {
+       "sqref": "J2:J11",
+       "rules": [
+        "dataBar"
+       ]
+      },
+      {
+       "sqref": "K2:K11",
+       "rules": [
+        "iconSet"
+       ]
+      },
+      {
+       "sqref": "L2:L11",
+       "rules": [
+        "iconSet"
+       ]
+      },
+      {
+       "sqref": "M2:M11",
+       "rules": [
+        "iconSet"
+       ]
+      },
+      {
+       "sqref": "N2:N11",
+       "rules": [
+        "top10"
+       ]
+      },
+      {
+       "sqref": "O2:O11",
+       "rules": [
+        "top10"
+       ]
+      },
+      {
+       "sqref": "P2:P11",
+       "rules": [
+        "aboveAverage"
+       ]
+      },
+      {
+       "sqref": "Q2:Q11",
+       "rules": [
+        "aboveAverage"
+       ]
+      },
+      {
+       "sqref": "R2:R11",
+       "rules": [
+        "timePeriod"
+       ]
+      },
+      {
+       "sqref": "S2:S11",
+       "rules": [
+        "timePeriod"
+       ]
+      },
+      {
+       "sqref": "T2:T11",
+       "rules": [
+        "expression"
+       ]
+      },
+      {
+       "sqref": "U2:U11",
+       "rules": [
+        "containsErrors"
+       ]
+      }
+     ],
+     "dv": [],
+     "hyperlinks": 0,
+     "tables": 0,
+     "drawings": 0,
+     "charts": 0,
+     "images": 0,
+     "comments": false,
+     "autofilter": false,
+     "protection": false,
+     "tabColor": false,
+     "rows_hidden": 0
+    }
+   ],
+   "defined_names": [],
+   "charts": 0,
+   "images": 0,
+   "parts": [
+    "[Content_Types].xml",
+    "_rels/.rels",
+    "xl/_rels/workbook.xml.rels",
+    "xl/sharedStrings.xml",
+    "xl/styles.xml",
+    "xl/workbook.xml",
+    "xl/worksheets/sheet1.xml"
+   ],
+   "part_sizes": {
+    "[Content_Types].xml": 815,
+    "_rels/.rels": 295,
+    "xl/workbook.xml": 326,
+    "xl/_rels/workbook.xml.rels": 564,
+    "xl/styles.xml": 1587,
+    "xl/sharedStrings.xml": 1765,
+    "xl/worksheets/sheet1.xml": 12788
+   },
+   "numFmts": [
+    "yyyy-mm-dd"
+   ],
+   "styles_xf_count": 3,
+   "calcChain": false,
+   "pivot": false,
+   "vba": false,
+   "externalLinks": false
+  }
+ },
  "formats.xlsx": {
   "summary": {
    "sheets": 1,

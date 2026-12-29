@@ -401,6 +401,11 @@ priv fn after_merges() -> Vec<str> {
     ["phoneticPr", "conditionalFormatting", "dataValidations", "hyperlinks", "printOptions", "pageMargins", "pageSetup", "headerFooter", "rowBreaks", "colBreaks", "customProperties", "cellWatches", "ignoredErrors", "smartTags", "drawing", "legacyDrawing", "legacyDrawingHF", "picture", "oleObjects", "controls", "webPublishItems", "tableParts", "extLst"]
 }
 
+/// Elements that come after `<conditionalFormatting>` in a worksheet.
+priv fn after_cf() -> Vec<str> {
+    ["dataValidations", "hyperlinks", "printOptions", "pageMargins", "pageSetup", "headerFooter", "rowBreaks", "colBreaks", "customProperties", "cellWatches", "ignoredErrors", "smartTags", "drawing", "legacyDrawing", "legacyDrawingHF", "picture", "oleObjects", "controls", "webPublishItems", "tableParts", "extLst"]
+}
+
 /// Replaces the first `<tag>` element with `new_xml` (which may be ""), or
 /// inserts it before the first of `before` (else before the root's end).
 pub fn replace_element(xml: str, tag: str, new_xml: str, before: Vec<str>) -> str {
@@ -463,6 +468,7 @@ priv fn relayout(t: sheet.model.Tab, xml: str) -> str {
     if t.cols_dirty { out = replace_element(out, "cols", cols_xml(t), ["sheetData"]) }
     if t.merges_dirty { out = replace_element(out, "mergeCells", merges_xml(t), after_merges()) }
     if t.panes_dirty { out = set_pane(out, pane_xml(t)) }
+    if t.cf_dirty { out = replace_cf(out, t, after_cf()) }
     out
 }
 
@@ -479,7 +485,10 @@ priv fn new_sheet_xml(s: sheet.model.Sheet, k: u64, data: str, dim: str) -> str 
     out.push(data)
     if t.filter is .Some(f) { out.push("<autoFilter ref=\"${f.name()}\"/>") }
     out.push(merges_xml(t))
+    let cf = cf_xml(t)
+    out.push(cf.0)
     out.push("<pageMargins left=\"0.7\" right=\"0.7\" top=\"0.75\" bottom=\"0.75\" header=\"0.3\" footer=\"0.3\"/>")
+    if !cf.1.is_empty() { out.push("<extLst>${cf.1}</extLst>") }
     out.push("</worksheet>")
     out
 }

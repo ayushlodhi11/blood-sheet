@@ -119,7 +119,13 @@ priv fn Sheet.move_lines(mut s: sheet.model.Sheet, rows: bool, at: u64, n: u64, 
     for r in t.cf {
         let rs = moved_ranges(r.ranges, rows, at, n, del)
         if rs.is_empty() { continue }
-        cf.push(CfRule { ranges: rs, op: r.op.clone(), f1: adjust_bare(r.f1, k, k, name, rows, at, n, del), f2: adjust_bare(r.f2, k, k, name, rows, at, n, del), dxf: r.dxf })
+        let nr = r.clone()
+        nr.ranges = rs
+        nr.f1 = adjust_bare(r.f1, k, k, name, rows, at, n, del)
+        nr.f2 = adjust_bare(r.f2, k, k, name, rows, at, n, del)
+        // A rule whose formulas moved is written from its fields, not its old XML.
+        if nr.f1 != r.f1 || nr.f2 != r.f2 { nr.raw = "" }
+        cf.push(nr)
     }
     t.cf = cf
     let lists: Vec<sheet.model.ListRule> = []

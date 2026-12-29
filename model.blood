@@ -42,6 +42,8 @@ pub struct Tab {
     pub merges_dirty: bool = false
     pub panes_dirty: bool = false
     pub rows_dirty: bool = false
+    /// Conditional formats were changed in the app: write them from the model.
+    pub cf_dirty: bool = false
     /// Conditional formats and list validations read from the sheet (drawn; the XML is kept).
     pub cf: Vec<sheet.model.CfRule> = []
     pub lists: Vec<sheet.model.ListRule> = []
@@ -435,14 +437,55 @@ pub fn drop_last_char(s: str) -> str {
     s[0..cut].clone()
 }
 
-/// A conditional format rule of type cellIs, as far as it is drawn.
+/// One threshold of a colour scale, data bar or icon set: its type (min, max,
+/// num, percent, percentile, formula, autoMin, autoMax) and value.
+pub struct Cfvo {
+    pub kind: str = "min"
+    pub val: str = ""
+    /// For icon sets: the value must be >= the threshold (false: >).
+    pub gte: bool = true
+}
+
+/// A conditional format rule. `kind` is the file's rule type: cellIs, expression,
+/// colorScale, dataBar, iconSet, top10, aboveAverage, duplicateValues,
+/// uniqueValues, containsText, notContainsText, beginsWith, endsWith,
+/// containsBlanks, notContainsBlanks, containsErrors, notContainsErrors, timePeriod.
 pub struct CfRule {
     pub ranges: Vec<sheet.model.Range> = []
+    pub kind: str = "cellIs"
     /// greaterThan, lessThan, equal, notEqual, greaterThanOrEqual, lessThanOrEqual, between, notBetween.
     pub op: str = ""
     pub f1: str = ""
     pub f2: str = ""
     pub dxf: u64 = 0
+    pub has_dxf: bool = true
+    pub stop: bool = false
+    /// containsText and friends.
+    pub text: str = ""
+    /// top10: how many (or what percent), and from the bottom.
+    pub rank: u64 = 10
+    pub percent: bool = false
+    pub bottom: bool = false
+    /// aboveAverage: above (false: below), or equal, and how many standard deviations.
+    pub above: bool = true
+    pub equal_avg: bool = false
+    pub std_dev: u64 = 0
+    /// timePeriod: today, yesterday, tomorrow, last7Days, thisWeek, lastWeek, nextWeek, thisMonth, lastMonth, nextMonth.
+    pub period: str = ""
+    /// Colour scale, data bar and icon set thresholds, and the scale or bar colours as `<color/>` elements.
+    pub cfvos: Vec<sheet.model.Cfvo> = []
+    pub colors: Vec<str> = []
+    pub icon_set: str = ""
+    pub reverse: bool = false
+    pub show_value: bool = true
+    /// Data bars from a 2010 file: negative bar colour (`<color/>`), and whether bars are solid.
+    pub neg_color: str = ""
+    pub x14_bar: bool = false
+    /// The rule as the file wrote it (kept on save unless the rule was changed), and its
+    /// 2010 extension rule; `x14_only` rules live only in the extension.
+    pub raw: str = ""
+    pub x14: str = ""
+    pub x14_only: bool = false
 }
 
 /// A data validation of type list: the allowed values come from a list

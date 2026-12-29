@@ -1066,3 +1066,16 @@ pub fn civil(serial: i64) -> (i64, i64, i64) {
 
 /// TEXT(value, format): the number shown in a format code (see number_format.blood).
 pub fn format_text(n: f64, fmt: str) -> str { format_number(n, fmt).text }
+
+/// Evaluates formula text (without "=") as if it were in cell `here`, reading
+/// cell values from `c` (a working copy of the engine cache). Used by
+/// conditional format rules.
+pub fn eval_in(b: sheet.formula.Book, mut c: sheet.formula.Cache, ctx: sheet.formula.Ctx, text: str, here: sheet.model.Addr) -> sheet.formula.Value {
+    let f = parse_in("=$text", ctx)
+    if !f.ok { return .Err(.Syntax) }
+    let outer = c.here
+    c.here = here
+    let v = scalar(b, mut c, f, f.root)
+    c.here = outer
+    v
+}

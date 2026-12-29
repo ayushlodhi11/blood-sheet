@@ -1,0 +1,379 @@
+/// Conditional formats in .xlsx files: reading `<cfRule>` (and the 2010 `x14`
+/// extension), and writing rules back.
+namespace sheet.xlsx
+
+priv fn cf_num(attrs: str, name: str, dflt: u64) -> u64 {
+    std.f64.trunc(sheet.formula.parse_number(attr(attrs, name) ?? "") ?? dflt.to_f64()).to_u64()
+}
+
+/// A `<cfRule>` element (as text) for the given ranges.
+pub fn parse_cf_rule(raw: str, ranges: Vec<sheet.model.Range>) -> sheet.model.CfRule {
+    let r = XReader.new(raw)
+    let head = r.next()
+    let a = head.attrs.clone()
+    let rule = sheet.model.CfRule { ranges: ranges.clone(), raw: raw.clone() }
+    rule.kind = attr(a, "type") ?? ""
+    rule.op = attr(a, "operator") ?? ""
+    rule.has_dxf = attr(a, "dxfId") is .Some(_)
+    rule.dxf = cf_num(a, "dxfId", 0)
+    rule.stop = (attr(a, "stopIfTrue") ?? "") == "1"
+    rule.text = attr(a, "text") ?? ""
+    rule.rank = cf_num(a, "rank", 10)
+    rule.percent = (attr(a, "percent") ?? "") == "1"
+    rule.bottom = (attr(a, "bottom") ?? "") == "1"
+    rule.above = (attr(a, "aboveAverage") ?? "1") != "0"
+    rule.equal_avg = (attr(a, "equalAverage") ?? "") == "1"
+    rule.std_dev = cf_num(a, "stdDev", 0)
+    rule.period = attr(a, "timePeriod") ?? ""
+    read_rule_body(mut rule, mut r, raw)
+    rule
+}
+
+/// Reads formulas, thresholds, colours and icon settings from a rule's children.
+priv fn read_rule_body(mut rule: sheet.model.CfRule, mut r: sheet.xlsx.XReader, raw: str) {
+    let fs: Vec<str> = []
+    let in_f = false
+    let in_cfvo = false
+    let in_id = false
+    let cur = ""
+    loop {
+        let x = r.next()
+        if x.kind == XKind.End { break }
+        let open = x.kind == XKind.Open || x.kind == XKind.Empty
+        if open && (x.name == "formula" || x.name == "f") {
+            in_f = x.kind == XKind.Open
+            cur = ""
+            if x.kind == XKind.Empty && !in_cfvo { fs.push("") }
+        } else if x.kind == XKind.Close && (x.name == "formula" || x.name == "f") {
+            if in_f {
+                // A formula inside a threshold (2010 files) is that threshold's value.
+                if in_cfvo {
+                    let k = rule.cfvos.len() - 1
+                    rule.cfvos[k].val = cur.clone()
+                } else {
+                    fs.push(cur.clone())
+                }
+            }
+            in_f = false
+        } else if x.kind == XKind.Close && x.name == "cfvo" {
+            in_cfvo = false
+        } else if x.kind == XKind.Text && in_f {
+            cur.push(x.text)
+        } else if open && x.name == "cfvo" {
+            in_cfvo = x.kind == XKind.Open
+            rule.cfvos.push(sheet.model.Cfvo { kind: attr(x.attrs, "type") ?? "min", val: attr(x.attrs, "val") ?? "", gte: (attr(x.attrs, "gte") ?? "1") != "0" })
+        } else if open && (x.name == "color" || x.name == "fillColor") && !raw[x.start..].starts_with("<x14:negative") {
+            rule.colors.push(raw[x.start..x.end].clone())
+        } else if open && x.name == "negativeFillColor" {
+            rule.neg_color = raw[x.start..x.end].clone().replace("x14:negativeFillColor", "color")
+        } else if open && (x.name == "iconSet" || x.name == "dataBar") {
+            if x.name == "iconSet" {
+                rule.icon_set = attr(x.attrs, "iconSet") ?? "3TrafficLights1"
+                rule.reverse = (attr(x.attrs, "reverse") ?? "") == "1"
+            }
+            rule.show_value = (attr(x.attrs, "showValue") ?? "1") != "0"
+        } else if open && x.name == "id" {
+            in_id = x.kind == XKind.Open
+        } else if x.kind == XKind.Text && in_id {
+            rule.x14 = "id:${std.text.trim(x.text)}"
+            in_id = false
+        }
+    }
+    if fs.len() > 0 { rule.f1 = fs[0].clone() }
+    if fs.len() > 1 { rule.f2 = fs[1].clone() }
+    if rule.kind == "iconSet" && rule.icon_set.is_empty() { rule.icon_set = "3TrafficLights1" }
+}
+
+/// Reads the 2010 extension's rules: a data bar's extras go to the rule above
+/// that points at it; other rules are added, kept as written.
+pub fn read_x14_cf(mut tab: sheet.model.Tab, ext: str) {
+    let r = XReader.new(ext)
+    loop {
+        let e = r.next()
+        if e.kind == XKind.End { break }
+        if e.kind != XKind.Open || e.name != "conditionalFormatting" { continue }
+        let rules: Vec<str> = []
+        let sq = ""
+        loop {
+            let x = r.next()
+            if x.kind == XKind.End || (x.kind == XKind.Close && x.name == "conditionalFormatting") { break }
+            if (x.kind == XKind.Open || x.kind == XKind.Empty) && x.name == "cfRule" {
+                let st = x.start
+                if x.kind == XKind.Open { r.skip() }
+                rules.push(ext[st..if x.kind == XKind.Open { r.pos } else { x.end }].clone())
+            } else if x.kind == XKind.Open && x.name == "sqref" {
+                let t = r.next()
+                if t.kind == XKind.Text { sq = t.text.clone() }
+            }
+        }
+        let ranges = ranges_of(sq)
+        for raw in rules {
+            let id = attr(head_attrs(raw), "id") ?? "-"
+            let linked = for i in 0..tab.cf.len() {
+                if tab.cf[i].x14 == "id:$id" { break Option<u64>.Some(i) }
+            } else { Option<u64>.None }
+            let parsed = parse_cf_rule(raw, ranges)
+            match linked {
+                .Some(i) => {
+                    tab.cf[i].x14 = raw.clone()
+                    tab.cf[i].x14_bar = true
+                    tab.cf[i].neg_color = parsed.neg_color.clone()
+                }
+                .None => {
+                    parsed.raw = ""
+                    parsed.x14 = raw.clone()
+                    parsed.x14_only = true
+                    parsed.x14_bar = parsed.kind == "dataBar"
+                    tab.cf.push(parsed)
+                }
+            }
+        }
+    }
+    // An id that found no extension rule is just a link: drop it.
+    for i in 0..tab.cf.len() {
+        if tab.cf[i].x14.starts_with("id:") { tab.cf[i].x14 = "" }
+    }
+}
+
+/// Rules in priority order (rules without a priority keep their place at the end).
+pub fn by_priority(rules: Vec<sheet.model.CfRule>) -> Vec<sheet.model.CfRule> {
+    let keyed: Vec<(u64, u64)> = []
+    for i in 0..rules.len() {
+        let raw = if rules[i].raw.is_empty() { rules[i].x14.clone() } else { rules[i].raw.clone() }
+        let p = cf_num(head_attrs(raw), "priority", 1000000)
+        keyed.push((p * 100000 + i, i))
+    }
+    keyed.sort()
+    let out: Vec<sheet.model.CfRule> = []
+    for kv in keyed { out.push(rules[kv.1].clone()) }
+    out
+}
+
+/// The attributes of the first tag in `el`.
+priv fn head_attrs(el: str) -> str {
+    let r = XReader.new(el)
+    r.next().attrs
+}
+
+// ---------- writing ----------
+
+/// Sets (or adds) attribute `name` on the start tag at the beginning of `el`.
+pub fn set_head_attr(el: str, name: str, value: str) -> str {
+    let r = XReader.new(el)
+    let h = r.next()
+    let tag = el[h.start..h.end].clone()
+    let key = " $name=\""
+    let out = match try std.text.find_from(tag, key, 0) {
+        .Ok(p) => {
+            let q = std.text.find_from(tag, "\"", p + key.len()) ?? tag.len()
+            "${tag[0..p + key.len()]}$value${tag[q..]}"
+        }
+        .Err(_) => {
+            let cut = if tag.ends_with("/>") { tag.len() - 2 } else { tag.len() - 1 }
+            "${tag[0..cut]}$key$value\"${tag[cut..]}"
+        }
+    }
+    "${el[0..h.start]}$out${el[h.end..]}"
+}
+
+priv fn sqref_of(rs: Vec<sheet.model.Range>) -> str {
+    let parts: Vec<str> = []
+    for g in rs { parts.push(g.name()) }
+    std.text.join(parts, " ")
+}
+
+priv fn quoted(t: str) -> str { "\"${t.replace("\"", "\"\"")}\"" }
+
+/// The formula Excel stores with a text, blank, error or date rule, written for cell `a`.
+pub fn helper_formula(rule: sheet.model.CfRule, a: str) -> str {
+    let k = rule.kind
+    let q = quoted(rule.text)
+    if k == "containsText" { return "NOT(ISERROR(SEARCH($q,$a)))" }
+    if k == "notContainsText" { return "ISERROR(SEARCH($q,$a))" }
+    if k == "beginsWith" { return "LEFT($a,LEN($q))=$q" }
+    if k == "endsWith" { return "RIGHT($a,LEN($q))=$q" }
+    if k == "containsBlanks" { return "LEN(TRIM($a))=0" }
+    if k == "notContainsBlanks" { return "LEN(TRIM($a))>0" }
+    if k == "containsErrors" { return "ISERROR($a)" }
+    if k == "notContainsErrors" { return "NOT(ISERROR($a))" }
+    if k != "timePeriod" { return "" }
+    let p = rule.period
+    let d = "FLOOR($a,1)"
+    if p == "today" { return "$d=TODAY()" }
+    if p == "yesterday" { return "$d=TODAY()-1" }
+    if p == "tomorrow" { return "$d=TODAY()+1" }
+    if p == "last7Days" { return "AND(TODAY()-$d<=6,$d<=TODAY())" }
+    if p == "thisMonth" { return "AND(MONTH($a)=MONTH(TODAY()),YEAR($a)=YEAR(TODAY()))" }
+    if p == "lastMonth" { return "AND(MONTH($a)=MONTH(EDATE(TODAY(),0-1)),YEAR($a)=YEAR(EDATE(TODAY(),0-1)))" }
+    if p == "nextMonth" { return "AND(MONTH($a)=MONTH(EDATE(TODAY(),0+1)),YEAR($a)=YEAR(EDATE(TODAY(),0+1)))" }
+    if p == "thisWeek" { return "AND(TODAY()-ROUNDDOWN($a,0)<=WEEKDAY(TODAY())-1,ROUNDDOWN($a,0)-TODAY()<=7-WEEKDAY(TODAY()))" }
+    if p == "lastWeek" { return "AND(TODAY()-ROUNDDOWN($a,0)>=(WEEKDAY(TODAY())),TODAY()-ROUNDDOWN($a,0)<(WEEKDAY(TODAY())+7))" }
+    if p == "nextWeek" { return "AND(ROUNDDOWN($a,0)-TODAY()>(7-WEEKDAY(TODAY())),ROUNDDOWN($a,0)-TODAY()<(15-WEEKDAY(TODAY())))" }
+    ""
+}
+
+/// One `<cfRule>` written from the rule's fields.
+pub fn cf_rule_xml(rule: sheet.model.CfRule, priority: u64) -> str {
+    let k = rule.kind
+    let o = "<cfRule type=\"$k\""
+    if rule.has_dxf && k != "colorScale" && k != "dataBar" && k != "iconSet" { o.push(" dxfId=\"${rule.dxf}\"") }
+    o.push(" priority=\"$priority\"")
+    if rule.stop { o.push(" stopIfTrue=\"1\"") }
+    if k == "cellIs" && !rule.op.is_empty() { o.push(" operator=\"${rule.op}\"") }
+    if k == "containsText" { o.push(" operator=\"containsText\"") }
+    if k == "notContainsText" { o.push(" operator=\"notContains\"") }
+    if k == "beginsWith" { o.push(" operator=\"beginsWith\"") }
+    if k == "endsWith" { o.push(" operator=\"endsWith\"") }
+    if k == "containsText" || k == "notContainsText" || k == "beginsWith" || k == "endsWith" { o.push(" text=\"${escape(rule.text)}\"") }
+    if k == "top10" {
+        if rule.percent { o.push(" percent=\"1\"") }
+        if rule.bottom { o.push(" bottom=\"1\"") }
+        o.push(" rank=\"${rule.rank}\"")
+    }
+    if k == "aboveAverage" {
+        if !rule.above { o.push(" aboveAverage=\"0\"") }
+        if rule.equal_avg { o.push(" equalAverage=\"1\"") }
+        if rule.std_dev > 0 { o.push(" stdDev=\"${rule.std_dev}\"") }
+    }
+    if k == "timePeriod" { o.push(" timePeriod=\"${rule.period}\"") }
+    let body = ""
+    if k == "cellIs" {
+        body.push("<formula>${escape_text(rule.f1)}</formula>")
+        if rule.op == "between" || rule.op == "notBetween" { body.push("<formula>${escape_text(rule.f2)}</formula>") }
+    } else if k == "expression" {
+        body.push("<formula>${escape_text(rule.f1)}</formula>")
+    } else if k == "colorScale" || k == "dataBar" || k == "iconSet" {
+        let head = if k == "iconSet" { "<iconSet iconSet=\"${rule.icon_set}\"${if rule.reverse { " reverse=\"1\"" } else { "" }}${if rule.show_value { "" } else { " showValue=\"0\"" }}>" } else if k == "dataBar" { "<dataBar${if rule.show_value { "" } else { " showValue=\"0\"" }}>" } else { "<colorScale>" }
+        body.push(head)
+        for c in rule.cfvos {
+            body.push("<cfvo type=\"${c.kind}\"${if c.val.is_empty() { "" } else { " val=\"${escape(c.val)}\"" }}${if !c.gte && k == "iconSet" { " gte=\"0\"" } else { "" }}/>")
+        }
+        if k != "iconSet" {
+            for c in rule.colors { body.push(c) }
+        }
+        body.push("</$k>")
+    } else {
+        let tl = if rule.ranges.is_empty() { "A1" } else { sheet.model.addr_name(rule.ranges[0].top, rule.ranges[0].left) }
+        let f = helper_formula(rule, tl)
+        if !f.is_empty() { body.push("<formula>${escape_text(f)}</formula>") }
+    }
+    if body.is_empty() { return "$o/>" }
+    "$o>$body</cfRule>"
+}
+
+/// The `<conditionalFormatting>` elements for a tab, and the x14 `<ext>` (or "").
+pub fn cf_xml(t: sheet.model.Tab) -> (str, str) {
+    let main = ""
+    let x14 = ""
+    for i in 0..t.cf.len() {
+        let r = t.cf[i]
+        let pri = i + 1
+        if r.ranges.is_empty() { continue }
+        let sq = sqref_of(r.ranges)
+        if !r.x14_only {
+            let el = if r.raw.is_empty() { cf_rule_xml(r, pri) } else { set_head_attr(r.raw, "priority", "$pri") }
+            main.push("<conditionalFormatting sqref=\"$sq\">$el</conditionalFormatting>")
+        }
+        if !r.x14.is_empty() && (r.x14_only || !r.raw.is_empty()) {
+            let el = if r.x14_only { set_head_attr(r.x14, "priority", "$pri") } else { r.x14.clone() }
+            x14.push("<x14:conditionalFormatting xmlns:xm=\"http://schemas.microsoft.com/office/excel/2006/main\">$el<xm:sqref>$sq</xm:sqref></x14:conditionalFormatting>")
+        }
+    }
+    let ext = if x14.is_empty() { "" } else { "<ext uri=\"{78C0D931-6437-407d-A8EE-F0AAD7539E65}\" xmlns:x14=\"http://schemas.microsoft.com/office/spreadsheetml/2009/9/main\"><x14:conditionalFormattings>$x14</x14:conditionalFormattings></ext>" }
+    (main, ext)
+}
+
+/// A worksheet with its conditional formats rewritten from the tab.
+pub fn replace_cf(xml: str, t: sheet.model.Tab, before: Vec<str>) -> str {
+    // Drop the old elements (main ones and the x14 extension).
+    let out = xml.clone()
+    loop {
+        let next = drop_first_main_cf(out)
+        if next == out { break }
+        out = next
+    }
+    out = drop_x14_ext(out)
+    let cf = cf_xml(t)
+    if !cf.0.is_empty() {
+        // Insert before the first element that follows conditional formats.
+        let r = XReader.new(out)
+        let at: Option<u64> = .None
+        let root_end = out.len()
+        let depth: u64 = 0
+        loop {
+            let e = r.next()
+            if e.kind == XKind.End { break }
+            if e.kind == XKind.Open { depth += 1 }
+            if e.kind == XKind.Close {
+                if depth == 1 && e.name == "worksheet" { root_end = e.start }
+                if depth > 0 { depth -= 1 }
+            }
+            if at is .None && (e.kind == XKind.Open || e.kind == XKind.Empty) && (depth == 2 || (depth == 1 && e.kind == XKind.Empty)) && before.contains(e.name) { at = .Some(e.start) }
+        }
+        let p = at ?? root_end
+        out = "${out[0..p]}${cf.0}${out[p..]}"
+    }
+    if !cf.1.is_empty() {
+        match top_extlst_end(out) {
+            .Some(p) => out = "${out[0..p]}${cf.1}${out[p..]}"
+            .None => {
+                let end = (try std.text.find_from(out, "</worksheet>", 0)).ok() ?? out.len()
+                out = "${out[0..end]}<extLst>${cf.1}</extLst>${out[end..]}"
+            }
+        }
+    }
+    out
+}
+
+/// Where the worksheet's own `</extLst>` starts.
+priv fn top_extlst_end(xml: str) -> Option<u64> {
+    let r = XReader.new(xml)
+    let depth: u64 = 0
+    loop {
+        let e = r.next()
+        if e.kind == XKind.End { break }
+        if e.kind == XKind.Open { depth += 1 }
+        if e.kind == XKind.Close {
+            if depth == 2 && e.name == "extLst" { return .Some(e.start) }
+            if depth > 0 { depth -= 1 }
+        }
+    }
+    .None
+}
+
+/// Removes the first top-level `<conditionalFormatting>` (not an x14 one).
+priv fn drop_first_main_cf(xml: str) -> str {
+    let r = XReader.new(xml)
+    let depth: u64 = 0
+    loop {
+        let e = r.next()
+        if e.kind == XKind.End { break }
+        if e.kind == XKind.Open {
+            depth += 1
+            if depth == 2 && e.name == "conditionalFormatting" {
+                let st = e.start
+                r.skip()
+                return "${xml[0..st]}${xml[r.pos..]}"
+            }
+        }
+        if e.kind == XKind.Empty && depth == 1 && e.name == "conditionalFormatting" { return "${xml[0..e.start]}${xml[e.end..]}" }
+        if e.kind == XKind.Close && depth > 0 { depth -= 1 }
+    }
+    xml.clone()
+}
+
+/// Removes the x14 conditional format `<ext>`, and an `<extLst>` left empty.
+priv fn drop_x14_ext(xml: str) -> str {
+    let r = XReader.new(xml)
+    loop {
+        let e = r.next()
+        if e.kind == XKind.End { break }
+        if e.kind == XKind.Open && e.name == "ext" && (attr(e.attrs, "uri") ?? "").contains("78C0D931") {
+            let st = e.start
+            r.skip()
+            let out = "${xml[0..st]}${xml[r.pos..]}"
+            return out.replace("<extLst></extLst>", "").replace("<x:extLst></x:extLst>", "")
+        }
+    }
+    xml.clone()
+}

@@ -293,27 +293,21 @@ priv fn read_sheet(mut s: sheet.model.Sheet, mut doc: sheet.xlsx.Doc, k: u64, xm
             }
         } else if e.kind == XKind.Open && e.name == "conditionalFormatting" {
             let ranges = ranges_of(attr(e.attrs, "sqref") ?? "")
-            // Rules until </conditionalFormatting>: cellIs rules are drawn.
-            let rule = sheet.model.CfRule {}
-            let in_rule = false
-            let fs: Vec<str> = []
             loop {
                 let x = r.next()
                 if x.kind == XKind.End || (x.kind == XKind.Close && x.name == "conditionalFormatting") { break }
                 if (x.kind == XKind.Open || x.kind == XKind.Empty) && x.name == "cfRule" {
-                    in_rule = (attr(x.attrs, "type") ?? "") == "cellIs"
-                    rule = sheet.model.CfRule { ranges: ranges.clone(), op: attr(x.attrs, "operator") ?? "", dxf: std.f64.trunc(sheet.formula.parse_number(attr(x.attrs, "dxfId") ?? "0") ?? 0.0).to_u64() }
-                    fs = []
-                    if x.kind == XKind.Empty && in_rule { tab.cf.push(rule.clone()) }
-                } else if x.kind == XKind.Text && in_rule {
-                    fs.push(x.text.clone())
-                } else if x.kind == XKind.Close && x.name == "cfRule" && in_rule {
-                    if fs.len() > 0 { rule.f1 = fs[0].clone() }
-                    if fs.len() > 1 { rule.f2 = fs[1].clone() }
-                    tab.cf.push(rule.clone())
-                    in_rule = false
+                    let st = x.start
+                    if x.kind == XKind.Open { r.skip() }
+                    let end = if x.kind == XKind.Open { r.pos } else { x.end }
+                    tab.cf.push(parse_cf_rule(xml[st..end].clone(), ranges))
                 }
             }
+        } else if e.kind == XKind.Open && e.name == "ext" && (attr(e.attrs, "uri") ?? "").contains("78C0D931") {
+            // 2010 conditional formats: data bar extras for rules above, and rules only kept here.
+            let st = e.start
+            r.skip()
+            read_x14_cf(mut tab, xml[st..r.pos].clone())
         } else if e.kind == XKind.Open && e.name == "dataValidation" && (attr(e.attrs, "type") ?? "") == "list" {
             let ranges = ranges_of(attr(e.attrs, "sqref") ?? "")
             let src = ""
@@ -420,6 +414,7 @@ priv fn read_sheet(mut s: sheet.model.Sheet, mut doc: sheet.xlsx.Doc, k: u64, xm
         }
         s.engine.load(ch.0, ch.1, raw, ch.3)
     }
+    tab.cf = by_priority(tab.cf)
     s.tabs[k] = move tab
     arrays
 }
