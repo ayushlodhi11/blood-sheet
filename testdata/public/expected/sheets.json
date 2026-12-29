@@ -1,0 +1,169 @@
+{
+ "sheets": [
+  {
+   "index": 0,
+   "formulas": [
+    {
+     "sheet": 0,
+     "ref": "D11",
+     "formula": "SUM(D2:D9)",
+     "ftype": null,
+     "shared_child": false,
+     "cached": 8265.75,
+     "cached_type": "n"
+    }
+   ],
+   "values": {
+    "A1": "Order",
+    "B1": "Region",
+    "C1": "Product",
+    "D1": "Amount",
+    "E1": "Status",
+    "A2": 1002.0,
+    "B2": "North",
+    "C2": "Apple",
+    "D2": 1250.0,
+    "E2": "Paid",
+    "A3": 1003.0,
+    "B3": "South",
+    "C3": "Banana",
+    "D3": 420.5,
+    "E3": "Open",
+    "A4": 1004.0,
+    "B4": "East",
+    "C4": "Cherry",
+    "D4": 980.0,
+    "E4": "Paid",
+    "A5": 1005.0,
+    "B5": "West",
+    "C5": "Date",
+    "D5": 1890.25,
+    "E5": "Late",
+    "A6": 1006.0,
+    "B6": "North",
+    "C6": "Elderberry",
+    "D6": 310.0,
+    "E6": "Open",
+    "A7": 1007.0,
+    "B7": "South",
+    "C7": "Apple",
+    "D7": 2240.0,
+    "E7": "Paid",
+    "A8": 1008.0,
+    "B8": "East",
+    "C8": "Banana",
+    "D8": 75.0,
+    "E8": "Late",
+    "A9": 1009.0,
+    "B9": "West",
+    "C9": "Cherry",
+    "D9": 1100.0,
+    "E9": "Open",
+    "C11": "Total"
+   }
+  },
+  {
+   "index": 1,
+   "formulas": [
+    {
+     "sheet": 1,
+     "ref": "B1",
+     "formula": "SUMIF(Sales!B2:B9,A1,Sales!D2:D9)",
+     "ftype": null,
+     "shared_child": false,
+     "cached": 1560.0,
+     "cached_type": "n"
+    },
+    {
+     "sheet": 1,
+     "ref": "B2",
+     "formula": "SUMIF(Sales!B2:B9,A2,Sales!D2:D9)",
+     "ftype": null,
+     "shared_child": false,
+     "cached": 2660.5,
+     "cached_type": "n"
+    },
+    {
+     "sheet": 1,
+     "ref": "B3",
+     "formula": "SUMIF(Sales!B2:B9,A3,Sales!D2:D9)",
+     "ftype": null,
+     "shared_child": false,
+     "cached": 1055.0,
+     "cached_type": "n"
+    },
+    {
+     "sheet": 1,
+     "ref": "B4",
+     "formula": "SUMIF(Sales!B2:B9,A4,Sales!D2:D9)",
+     "ftype": null,
+     "shared_child": false,
+     "cached": 2990.25,
+     "cached_type": "n"
+    }
+   ],
+   "values": {
+    "A1": "North",
+    "A2": "South",
+    "A3": "East",
+    "A4": "West"
+   }
+  },
+  {
+   "index": 2,
+   "formulas": [],
+   "values": {
+    "A1": "Paid",
+    "A2": "Open",
+    "A3": "Late"
+   }
+  }
+ ],
+ "edit_pairs": [
+  {
+   "sheet": 0,
+   "input": "D2",
+   "old": 1250.0,
+   "new": 1251.0,
+   "dependents": [
+    {
+     "cell": "D11",
+     "formula": "SUM(D2:D9)",
+     "before": 8265.75,
+     "expected_after": 8266.75,
+     "needs_engine": false
+    }
+   ]
+  },
+  {
+   "sheet": 0,
+   "input": "D3",
+   "old": 420.5,
+   "new": 421.5,
+   "dependents": [
+    {
+     "cell": "D11",
+     "formula": "SUM(D2:D9)",
+     "before": 8265.75,
+     "expected_after": 8266.75,
+     "needs_engine": false
+    }
+   ]
+  },
+  {
+   "sheet": 0,
+   "input": "D4",
+   "old": 980.0,
+   "new": 981.0,
+   "dependents": [
+    {
+     "cell": "D11",
+     "formula": "SUM(D2:D9)",
+     "before": 8265.75,
+     "expected_after": 8266.75,
+     "needs_engine": false
+    }
+   ]
+  }
+ ]
+}

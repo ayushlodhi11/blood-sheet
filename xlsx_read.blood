@@ -24,6 +24,10 @@ pub struct CellExtra {
 pub struct SheetPart {
     pub path: str
     pub xml: str
+    /// The workbook's `<sheet>` attributes: sheetId, relationship id, state.
+    pub sheet_id: str = ""
+    pub rid: str = ""
+    pub state: str = ""
     /// Original attributes of each `<row>`, by row index (0-based).
     pub rows: Map<u64, str> = Map.new()
 }
@@ -157,6 +161,7 @@ pub fn open_bytes(mut s: sheet.model.Sheet, data: Vec<u8>) fails { sheet.xlsx.Zi
     // Sheets and defined names.
     let tabs: Vec<sheet.model.Tab> = []
     let sheet_paths: Vec<str> = []
+    let sheet_attrs: Vec<(str, str, str)> = []
     let names: Vec<(str, str)> = []
     let r = XReader.new(wb_xml)
     loop {
@@ -170,6 +175,7 @@ pub fn open_bytes(mut s: sheet.model.Sheet, data: Vec<u8>) fails { sheet.xlsx.Zi
             }
             tabs.push(sheet.model.Tab { name: attr(e.attrs, "name") ?? "Sheet" })
             sheet_paths.push(path)
+            sheet_attrs.push((attr(e.attrs, "sheetId") ?? "", id.clone(), attr(e.attrs, "state") ?? ""))
         } else if e.kind == XKind.Open && e.name == "definedName" {
             let name = attr(e.attrs, "name") ?? ""
             let body = ""
@@ -201,7 +207,7 @@ pub fn open_bytes(mut s: sheet.model.Sheet, data: Vec<u8>) fails { sheet.xlsx.Zi
     let arrays: u64 = 0
     for k in 0..sheet_paths.len() {
         let xml = part_text(parts, sheet_paths[k])
-        let part = SheetPart { path: sheet_paths[k].clone(), xml: xml.clone() }
+        let part = SheetPart { path: sheet_paths[k].clone(), xml: xml.clone(), sheet_id: sheet_attrs[k].0.clone(), rid: sheet_attrs[k].1.clone(), state: sheet_attrs[k].2.clone() }
         arrays += read_sheet(mut s, mut doc, k, xml, sst, mut part)
         doc.sheets.push(move part)
     }
@@ -285,6 +291,38 @@ priv fn read_sheet(mut s: sheet.model.Sheet, mut doc: sheet.xlsx.Doc, k: u64, xm
             if (attr(e.attrs, "customHeight") ?? "") == "1" {
                 if sheet.formula.parse_number(attr(e.attrs, "ht") ?? "") is .Some(h) { tab.heights.insert(row_ix, h) }
             }
+        } else if e.kind == XKind.Open && e.name == "conditionalFormatting" {
+            let ranges = ranges_of(attr(e.attrs, "sqref") ?? "")
+            // Rules until </conditionalFormatting>: cellIs rules are drawn.
+            let rule = sheet.model.CfRule {}
+            let in_rule = false
+            let fs: Vec<str> = []
+            loop {
+                let x = r.next()
+                if x.kind == XKind.End || (x.kind == XKind.Close && x.name == "conditionalFormatting") { break }
+                if (x.kind == XKind.Open || x.kind == XKind.Empty) && x.name == "cfRule" {
+                    in_rule = (attr(x.attrs, "type") ?? "") == "cellIs"
+                    rule = sheet.model.CfRule { ranges: ranges.clone(), op: attr(x.attrs, "operator") ?? "", dxf: std.f64.trunc(sheet.formula.parse_number(attr(x.attrs, "dxfId") ?? "0") ?? 0.0).to_u64() }
+                    fs = []
+                    if x.kind == XKind.Empty && in_rule { tab.cf.push(rule.clone()) }
+                } else if x.kind == XKind.Text && in_rule {
+                    fs.push(x.text.clone())
+                } else if x.kind == XKind.Close && x.name == "cfRule" && in_rule {
+                    if fs.len() > 0 { rule.f1 = fs[0].clone() }
+                    if fs.len() > 1 { rule.f2 = fs[1].clone() }
+                    tab.cf.push(rule.clone())
+                    in_rule = false
+                }
+            }
+        } else if e.kind == XKind.Open && e.name == "dataValidation" && (attr(e.attrs, "type") ?? "") == "list" {
+            let ranges = ranges_of(attr(e.attrs, "sqref") ?? "")
+            let src = ""
+            loop {
+                let x = r.next()
+                if x.kind == XKind.End || (x.kind == XKind.Close && x.name == "dataValidation") { break }
+                if x.kind == XKind.Text { src.push(x.text) }
+            }
+            tab.lists.push(sheet.model.ListRule { ranges, source: src })
         } else if open && e.name == "mergeCell" {
             if range_pos(attr(e.attrs, "ref") ?? "") is .Some(m) { tab.merges.push(m) }
         } else if open && e.name == "c" {
@@ -384,4 +422,14 @@ priv fn read_sheet(mut s: sheet.model.Sheet, mut doc: sheet.xlsx.Doc, k: u64, xm
     }
     s.tabs[k] = move tab
     arrays
+}
+
+/// Ranges of a space-separated sqref ("A1:B5 D2").
+pub fn ranges_of(sqref: str) -> Vec<sheet.model.Range> {
+    let out: Vec<sheet.model.Range> = []
+    for part in sqref.split(" ") {
+        if part.is_empty() { continue }
+        if range_pos(part) is .Some(r) { out.push(r) }
+    }
+    out
 }

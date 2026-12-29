@@ -1,4 +1,49 @@
-# Handoff: stage 4 (formatting)
+# Handoff: stage 5 (sheets, undo, find, sort and filter, conditional formats, lists, functions, app)
+
+## Status (stage 5)
+
+Done:
+- Sheets (`sheet_ops.blood`, `xlsx_sheets.blood`): add, rename (double-click a tab or Rename),
+  delete, move left/right, tab colour menu. Formulas follow a rename (quoted when needed) and
+  turn into `#REF!` when their sheet is deleted; defined names follow too. Saving adds and drops
+  worksheet parts, relationships and content-type overrides, and rebuilds `<sheets>` and
+  `<definedNames>` (localSheetId remapped).
+- Undo/redo: Cmd+Z, Cmd+Shift+Z or Cmd+Y, toolbar buttons; 200 levels. Every message that
+  changes the sheet runs inside `begin`/`end`; cells and formats are recorded as before/after
+  pairs, sheet operations as whole snapshots. A step that changed nothing is dropped.
+- Find and replace: Cmd+F (find bar under the formula bar), Cmd+H or Cmd+Option+F (replace),
+  Cmd+G / Enter next, Shift+Enter previous; match case, whole cell, in formulas or in values;
+  searches every sheet; Replace all reports the count.
+- Sort A→Z / Z→A on the selection by the active column: stable, numbers before text, then
+  booleans and errors, blanks last; formulas in moved rows are shifted. Filter: toolbar button
+  sets an autofilter on the selection; the header arrows open a menu of values ("Show all" too);
+  hidden rows are written back to the file.
+- Conditional formats: `cellIs` (greater/less than, equal, not equal, between, >=, <=) are read
+  with their `dxf` and drawn (fill, font colour, bold, italic); every rule stays in the sheet XML
+  untouched, so other types (data bars, colour scales) are kept verbatim.
+- List validation: a ▼ button beside the active cell opens the values (a quoted list or a range,
+  also on another sheet); typing a value not in the list is refused with a status message.
+- Functions: `formula_more.blood` adds 238 (301 in all): maths, statistics, text, dates, lookup
+  (OFFSET and INDIRECT return ranges), finance, information, engineering. List and counts in
+  `docs/FUNCTIONS.md` (regenerate with `python3 scripts/list_functions.py > docs/FUNCTIONS.md`).
+  Function names that look like cell references (LOG10, ATAN2) are now read as functions.
+- App: `scripts/make-app.sh` builds `build/Blood Sheet.app` (an AppleScript droplet holding the
+  Blood binary, our own icon from `scripts/make_icon.py`, `.xlsx` document type) and
+  `dist/Blood-Sheet-macOS.zip`. 3.0 MB on disk, 1.5 MB zipped.
+
+Checked: `blood test` 65 pass; `blood lint` 0 findings; build and make-app; harness all phases on
+public (8 files) and private (5): 100% wherever comparable, nothing lost; openpyxl style check
+public 301/301 and private 1,558/1,558, edits 8/8 and 5/5. `docs/stage5.png`: `sheets.xlsx` with
+three coloured tabs, conditional formats, the list button and the find bar.
+
+Open:
+- Double-clicking an `.xlsx` in Finder was not run (sandbox). If it does not open the file, the
+  fallback is Open With, or `"build/Blood Sheet.app/Contents/MacOS/blood-sheet" file.xlsx`.
+  The real fix is an "open documents" handler in the Blood UI shell (a Blood feature request).
+- Dynamic arrays (FILTER, SORT, UNIQUE, SEQUENCE) need a spill model; not built.
+- Filter menu shows at most 14 values; no search box. Sort is by one column.
+- RAND is a simple xorshift seeded from the clock, recalculated on every change.
+
 
 ## Status (stage 4)
 

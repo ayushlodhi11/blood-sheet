@@ -26,7 +26,7 @@ pub enum Msg {
     /// Save the window's current frame as a PNG at `path`, then quit (demo mode).
     Shot { path: str }
     /// A press on the sheet tab bar at x.
-    TabClick { x: f32 }
+    TabClick { x: f32, clicks: u32 }
     /// The pointer moved over the grid (dragging when a button is held).
     Drag { x: f32, y: f32 }
     /// The pointer button was released.
@@ -71,12 +71,27 @@ pub struct State {
     pub title_shown: str = ""
     /// When set, the app types a short demo and saves a screenshot here (see main.blood).
     pub demo_shot: str = ""
+    /// Demo mode: text to find after opening (BLOOD_SHEET_FIND).
+    pub demo_find: str = ""
     /// The open toolbar menu: "", "format", "fill", "color" or "border".
     pub menu: str = ""
     /// A column being resized by dragging its header edge: (column, press x, start width).
     pub resizing: Option<(u64, f32, f32)> = .None
     /// The pointer button is down on the grid (drag selects).
     pub mouse_down: bool = false
+    /// Where the open filter or list menu sits (grid coordinates) and its column.
+    pub menu_x: f32 = 0.0
+    pub menu_y: f32 = 0.0
+    pub menu_col: u64 = 0
+    /// The find bar: open, its two fields, which has the keys, options, last result.
+    pub find: bool = false
+    pub find_buf: str = ""
+    pub repl_buf: str = ""
+    pub find_field: u64 = 0
+    pub find_opts: sheet.model.FindOpts = sheet.model.FindOpts {}
+    /// A sheet tab being renamed, and the name typed so far.
+    pub renaming: Option<u64> = .None
+    pub rename_buf: str = ""
 }
 
 /// Number formats in the toolbar menu: (label, code).
@@ -238,11 +253,13 @@ pub fn full_cols(w: f32) -> u64 {
 pub fn handles_key(key: ui.KeyIn, mods: ui.Mods) -> bool {
     if mods.cmd {
         match key {
-            .Char { ch } => ch == 'c' || ch == 'v' || ch == 'x' || ch == 'o' || ch == 's' || ch == 'S' || ch == 'b' || ch == 'i' || ch == 'u'
+            .Char { ch } => ch == 'c' || ch == 'v' || ch == 'x' || ch == 'o' || ch == 's' || ch == 'S' || ch == 'b' || ch == 'i' || ch == 'u' || ch == 'z' || ch == 'Z' || ch == 'y' || ch == 'f' || ch == 'F' || ch == 'h' || ch == 'H' || ch == 'g' || ch == 'G'
             .Up | .Down | .Left | .Right | .Home | .End => true
             _ => false
         }
     } else if mods.ctrl {
+        false
+    } else if mods.opt {
         false
     } else {
         match key {
@@ -277,6 +294,17 @@ pub fn hit(s: sheet.input.State, x: f32, y: f32) -> Option<sheet.model.Addr> {
 }
 
 pub fn update(mut s: sheet.input.State, move msg: sheet.input.Msg) {
+    // Each key, paste or toolbar command is one undoable action (undo and
+    // redo themselves, and drags that record their own action, are not).
+    let is_undo = if msg is .Key { key, mods, .. } { mods.cmd && key is .Char { ch } && (ch == 'z' || ch == 'Z' || ch == 'y') } else { false }
+    let tool_undo = if msg is .Tool { op, .. } { op == "undo" || op == "redo" } else { false }
+    let wrap = (msg is .Key { .. } || msg is .Paste { .. } || msg is .Tool { .. } || msg is .Text { .. }) && !is_undo && !tool_undo && s.resizing is .None
+    if wrap { s.sheet.begin("Edit") }
+    step(mut s, move msg)
+    if wrap { s.sheet.end() }
+}
+
+priv fn step(mut s: sheet.input.State, move msg: sheet.input.Msg) {
     match move msg {
         .Init => {}
         .Press { x, y, w, h, shift, clicks } => {
@@ -286,9 +314,26 @@ pub fn update(mut s: sheet.input.State, move msg: sheet.input.Msg) {
                 s.menu = ""
                 return
             }
+            if s.renaming is .Some(_) { finish_rename(mut s, true) }
+            // A filter arrow in the filter's header row opens its value menu.
+            if filter_arrow(s, x, y) is .Some(fc) {
+                s.menu = "filter"
+                s.menu_col = fc.0
+                s.menu_x = fc.1
+                s.menu_y = fc.2
+                return
+            }
+            // The list button beside a cell with a list validation.
+            if list_button(s, x, y) is .Some(p) {
+                s.menu = "list"
+                s.menu_x = p.0
+                s.menu_y = p.1
+                return
+            }
             // A press on a column header's right edge starts a resize.
             if y < HDR_H && x >= HDR_W {
                 if edge_col(s, x) is .Some(c) {
+                    s.sheet.begin("Column width")
                     s.resizing = .Some((c, x, col_w(s, c)))
                     return
                 }
@@ -320,6 +365,7 @@ pub fn update(mut s: sheet.input.State, move msg: sheet.input.Msg) {
             if s.resizing is .Some(rz) {
                 s.status = "Column ${sheet.model.col_name(rz.0)} width ${sheet.formula.num_raw(s.sheet.tabs[s.sheet.active].widths.lookup(rz.0) ?? 0.0)}"
                 s.sheet.fit_rows(.None)
+                s.sheet.end()
             }
             s.resizing = .None
             s.mouse_down = false
@@ -342,14 +388,29 @@ pub fn update(mut s: sheet.input.State, move msg: sheet.input.Msg) {
         }
         .Paste { text } => paste(mut s, text)
         .Shot { .. } => {}
-        .TabClick { x } => {
+        .TabClick { x, clicks } => {
             let k = (x / TAB_W).to_u64()
-            if k < s.sheet.tabs.len() { select_tab(mut s, k) }
+            if k < s.sheet.tabs.len() {
+                if s.renaming is .Some(_) { finish_rename(mut s, true) }
+                select_tab(mut s, k)
+                if clicks >= 2 {
+                    s.renaming = .Some(k)
+                    s.rename_buf = s.sheet.tabs[k].name.clone()
+                }
+            }
         }
     }
 }
 
 priv fn type_text(mut s: sheet.input.State, text: str) {
+    if s.renaming is .Some(_) {
+        s.rename_buf.push(text)
+        return
+    }
+    if s.find {
+        if s.find_field == 0 { s.find_buf.push(text) } else { s.repl_buf.push(text) }
+        return
+    }
     if s.editing {
         s.buf.push(text)
     } else {
@@ -366,6 +427,15 @@ priv fn begin_edit(mut s: sheet.input.State, start: str) {
 
 priv fn commit(mut s: sheet.input.State) {
     if s.editing {
+        // A list validation only takes values from its list.
+        if s.sheet.list_at(s.cur.row, s.cur.col) is .Some(vals) {
+            if !s.buf.is_empty() && !vals.contains(s.buf) {
+                s.status = "\"${s.buf}\" is not in this cell's list"
+                s.editing = false
+                s.buf = ""
+                return
+            }
+        }
         s.sheet.set(s.cur.row, s.cur.col, s.buf)
         s.editing = false
         s.buf = ""
@@ -409,6 +479,7 @@ pub fn tool(mut s: sheet.input.State, op: str, arg: str) {
         return
     }
     s.menu = ""
+    if sheet_tool(mut s, op, arg) { return }
     let e: Option<sheet.xlsx.Edit> = if op == "bold" {
         .Some(.Bold { on: on_off(s, op) })
     } else if op == "italic" {
@@ -488,7 +559,53 @@ priv fn cancel(mut s: sheet.input.State) {
 }
 
 priv fn on_key(mut s: sheet.input.State, key: ui.KeyIn, mods: ui.Mods) {
+    if s.renaming is .Some(_) && !mods.cmd {
+        match key {
+            .Enter => finish_rename(mut s, true)
+            .Escape => finish_rename(mut s, false)
+            .Backspace => s.rename_buf = sheet.model.drop_last_char(s.rename_buf)
+            .Space => s.rename_buf.push(" ")
+            _ => {}
+        }
+        return
+    }
+    if s.find && !mods.cmd {
+        match key {
+            .Enter => find_step(mut s, !mods.shift)
+            .Escape => s.find = false
+            .Tab => s.find_field = 1 - s.find_field
+            .Space => type_text(mut s, " ")
+            .Backspace => {
+                if s.find_field == 0 { s.find_buf = sheet.model.drop_last_char(s.find_buf) } else { s.repl_buf = sheet.model.drop_last_char(s.repl_buf) }
+            }
+            _ => {}
+        }
+        return
+    }
     if mods.cmd {
+        match key {
+            .Char { ch } if ch == 'z' && !mods.shift => {
+                tool(mut s, "undo", "")
+                return
+            }
+            .Char { ch } if ch == 'Z' || ch == 'y' || (ch == 'z' && mods.shift) => {
+                tool(mut s, "redo", "")
+                return
+            }
+            .Char { ch } if ch == 'f' || ch == 'F' => {
+                tool(mut s, if mods.opt { "replace_bar" } else { "find_bar" }, "")
+                return
+            }
+            .Char { ch } if ch == 'h' || ch == 'H' => {
+                tool(mut s, "replace_bar", "")
+                return
+            }
+            .Char { ch } if ch == 'g' || ch == 'G' => {
+                find_step(mut s, !(mods.shift || ch == 'G'))
+                return
+            }
+            _ => {}
+        }
         match key {
             .Char { ch } if ch == 'c' => copy(mut s, false)
             .Char { ch } if ch == 'b' => tool(mut s, "bold", "")
@@ -677,4 +794,227 @@ pub fn State.formula(s: sheet.input.State) -> str {
 /// A fresh, empty sheet with A1 selected.
 pub fn State.new() -> sheet.input.State {
     sheet.input.State {}
+}
+
+// ---------- stage 5: sheets, undo, find, sort, filter, lists ----------
+
+/// Sheet, history, find, sort and filter commands. Returns whether `op` was one.
+priv fn sheet_tool(mut s: sheet.input.State, op: str, arg: str) -> bool {
+    if op == "undo" || op == "redo" {
+        let label = if op == "undo" { s.sheet.undo() } else { s.sheet.redo() }
+        s.status = if label.is_empty() { "Nothing to ${op}" } else if op == "undo" { "Undid ${std.text.lower(label)}" } else { "Redid ${std.text.lower(label)}" }
+        if s.sheet.active >= s.sheet.tabs.len() { s.sheet.active = 0 }
+        clamp_cursor(mut s)
+        return true
+    }
+    if op == "sheet_add" {
+        s.sheet.begin_whole("Add sheet")
+        let k = s.sheet.add_sheet()
+        select_tab(mut s, k)
+        s.status = "Added ${s.sheet.tabs[k].name}"
+        return true
+    }
+    if op == "sheet_delete" {
+        let name = s.sheet.tabs[s.sheet.active].name.clone()
+        s.sheet.begin_whole("Delete sheet")
+        if s.sheet.delete_sheet(s.sheet.active) {
+            select_tab(mut s, s.sheet.active)
+            s.status = "Deleted $name (Cmd+Z brings it back)"
+        } else {
+            s.status = "A workbook keeps at least one sheet"
+        }
+        return true
+    }
+    if op == "sheet_left" || op == "sheet_right" {
+        let k = s.sheet.active
+        let to = if op == "sheet_left" { if k == 0 { return true } else { k - 1 } } else { k + 1 }
+        s.sheet.begin_whole("Move sheet")
+        if s.sheet.move_sheet(k, to) { s.status = "Moved ${s.sheet.tabs[to].name}" }
+        return true
+    }
+    if op == "sheet_rename" {
+        s.renaming = .Some(s.sheet.active)
+        s.rename_buf = s.sheet.tabs[s.sheet.active].name.clone()
+        return true
+    }
+    if op == "tabcolor" {
+        s.sheet.begin_whole("Tab colour")
+        s.sheet.tabs[s.sheet.active].tab_color = arg.clone()
+        s.sheet.tabs[s.sheet.active].panes_dirty = true
+        s.sheet.dirty = true
+        return true
+    }
+    if op == "find_bar" || op == "replace_bar" {
+        s.find = !(s.find && op == "find_bar")
+        s.find_field = if op == "replace_bar" && !s.find_buf.is_empty() { 1 } else { 0 }
+        return true
+    }
+    if op == "find_next" || op == "find_prev" {
+        find_step(mut s, op == "find_next")
+        return true
+    }
+    if op == "find_case" { s.find_opts.case = !s.find_opts.case; return true }
+    if op == "find_whole" { s.find_opts.whole = !s.find_opts.whole; return true }
+    if op == "find_in" { s.find_opts.formulas = !s.find_opts.formulas; return true }
+    if op == "find_field" {
+        s.find_field = if arg == "1" { 1 } else { 0 }
+        return true
+    }
+    if op == "replace" {
+        let a = sheet.model.Addr { row: s.sheet.base() + s.cur.row, col: s.cur.col }
+        let o = sheet.model.FindOpts { case: s.find_opts.case, whole: s.find_opts.whole, formulas: true }
+        if s.sheet.replace_at(a, s.find_buf, s.repl_buf, o) { s.status = "Replaced in ${sheet.model.addr_name(s.cur.row, s.cur.col)}" }
+        find_step(mut s, true)
+        return true
+    }
+    if op == "replace_all" {
+        let n = s.sheet.replace_all(s.find_buf, s.repl_buf, s.find_opts)
+        s.status = "Replaced $n ${if n == 1 { "cell" } else { "cells" }}"
+        return true
+    }
+    if op == "sort_asc" || op == "sort_desc" {
+        let r = sort_region(s)
+        s.sheet.sort_range(r, s.cur.col, op == "sort_desc")
+        s.status = "Sorted ${r.name()} by column ${sheet.model.col_name(s.cur.col)}"
+        return true
+    }
+    if op == "filter_toggle" {
+        let t = s.sheet.tabs[s.sheet.active]
+        if t.filter is .Some(_) {
+            s.sheet.filter_by(0, "", true)
+            s.sheet.tabs[s.sheet.active].filter = .None
+            s.status = "Filter off"
+        } else {
+            let r = sort_region(s)
+            let top = if r.top > 0 && s.sel_is_cell() { r.top - 1 } else { r.top }
+            s.sheet.tabs[s.sheet.active].filter = .Some(sheet.model.Range { top, left: r.left, bottom: r.bottom, right: r.right })
+            s.status = "Filter on ${sheet.model.Range { top, left: r.left, bottom: r.bottom, right: r.right }.name()}"
+        }
+        s.sheet.tabs[s.sheet.active].panes_dirty = true
+        s.sheet.dirty = true
+        return true
+    }
+    if op == "filter" {
+        let all = arg == FILTER_ALL
+        s.sheet.filter_by(s.menu_col, arg, all)
+        s.status = if all { "Showing all rows" } else { "Showing rows where ${sheet.model.col_name(s.menu_col)} is \"$arg\"" }
+        return true
+    }
+    if op == "pick" {
+        s.sheet.set(s.cur.row, s.cur.col, arg)
+        return true
+    }
+    false
+}
+
+/// The "(Show all)" item of a filter menu.
+pub const FILTER_ALL: str = "\u{1}all"
+
+/// Whether one cell is selected.
+pub fn State.sel_is_cell(s: sheet.input.State) -> bool { s.cur == s.ext }
+
+/// The rows to sort or filter: the selection, or (for one cell) the block of
+/// filled rows around it below a header row.
+pub fn sort_region(s: sheet.input.State) -> sheet.model.Range {
+    let r = s.selection()
+    if !s.sel_is_cell() { return r }
+    // Grow down and up over non-empty rows in the active column, and across filled columns.
+    let top = s.cur.row
+    while top > 0 && !s.sheet.get(top - 1, s.cur.col).is_empty() { top -= 1 }
+    let bottom = s.cur.row
+    while bottom + 1 < sheet.model.ROWS && !s.sheet.get(bottom + 1, s.cur.col).is_empty() { bottom += 1 }
+    let left = s.cur.col
+    while left > 0 && !s.sheet.get(top, left - 1).is_empty() { left -= 1 }
+    let right = s.cur.col
+    while right + 1 < sheet.model.COLS && !s.sheet.get(top, right + 1).is_empty() { right += 1 }
+    // The first row is a header when it is text over a column that holds numbers.
+    let header = top < bottom && !s.sheet.is_number(top, s.cur.col) && s.sheet.is_number(top + 1, s.cur.col)
+    sheet.model.Range { top: if header { top + 1 } else { top }, left, bottom, right }
+}
+
+priv fn finish_rename(mut s: sheet.input.State, keep: bool) {
+    let .Some(k) = s.renaming else { return }
+    s.renaming = .None
+    let name = std.text.trim(s.rename_buf)
+    if !keep || name == s.sheet.tabs[k].name { return }
+    s.sheet.begin_whole("Rename sheet")
+    if s.sheet.rename_sheet(k, name) {
+        s.status = "Renamed to $name; formulas follow"
+    } else {
+        s.status = "\"$name\" cannot be a sheet name (used, empty, too long, or has : \\ / ? * [ ])"
+    }
+    s.sheet.end()
+}
+
+/// Moves to the next (or previous) cell that matches the find bar, across sheets.
+priv fn find_step(mut s: sheet.input.State, forward: bool) {
+    if s.find_buf.is_empty() { return }
+    let hits = s.sheet.find_all(s.find_buf, s.find_opts)
+    if hits.is_empty() {
+        s.status = "No match for \"${s.find_buf}\""
+        return
+    }
+    let here = sheet.model.Addr { row: s.sheet.base() + s.cur.row, col: s.cur.col }
+    let pick = if forward { hits[0] } else { hits[hits.len() - 1] }
+    let n = hits.len()
+    for i in 0..n {
+        let a = if forward { hits[i] } else { hits[n - 1 - i] }
+        let after = a.row > here.row || (a.row == here.row && a.col > here.col)
+        let before = a.row < here.row || (a.row == here.row && a.col < here.col)
+        if (forward && after) || (!forward && before) {
+            pick = a
+            break
+        }
+    }
+    let k = pick.row / sheet.formula.STRIDE
+    if k != s.sheet.active { select_tab(mut s, k) }
+    s.cur = sheet.model.Addr { row: pick.row % sheet.formula.STRIDE, col: pick.col }
+    s.ext = s.cur
+    reveal(mut s, s.cur)
+    let pos: u64 = 0
+    for i in 0..n {
+        if hits[i] == pick { pos = i + 1 }
+    }
+    s.status = "Match $pos of $n: ${s.sheet.tabs[k].name}!${sheet.model.addr_name(s.cur.row, s.cur.col)}"
+}
+
+priv fn clamp_cursor(mut s: sheet.input.State) {
+    s.editing = false
+    s.ext = s.cur
+    reveal(mut s, s.cur)
+}
+
+/// A press on a filter arrow: (column, menu x, menu y).
+pub fn filter_arrow(s: sheet.input.State, x: f32, y: f32) -> Option<(u64, f32, f32)> {
+    let .Some(f) = s.sheet.tabs[s.sheet.active].filter else { return .None }
+    let .Some(a) = hit(s, x, y) else { return .None }
+    if a.row != f.top || a.col < f.left || a.col > f.right { return .None }
+    let (cx, cy) = cell_origin(s, a)
+    if x < cx + col_w(s, a.col) - 20.0 { return .None }
+    .Some((a.col, cx + col_w(s, a.col) - 20.0, cy + row_h(s, a.row)))
+}
+
+/// A press on the list button beside the active cell: where its menu goes.
+pub fn list_button(s: sheet.input.State, x: f32, y: f32) -> Option<(f32, f32)> {
+    if s.sheet.list_at(s.cur.row, s.cur.col) is .None { return .None }
+    let (cx, cy) = cell_origin(s, s.cur)
+    let bx = cx + col_w(s, s.cur.col)
+    if x >= bx && x < bx + 20.0 && y >= cy && y < cy + row_h(s, s.cur.row) { return .Some((cx, cy + row_h(s, s.cur.row))) }
+    .None
+}
+
+/// The top-left corner of a visible cell in grid coordinates (or far away).
+pub fn cell_origin(s: sheet.input.State, a: sheet.model.Addr) -> (f32, f32) {
+    let x = HDR_W
+    let found_x = for c in vis_cols(s, s.grid_w) {
+        if c == a.col { break true }
+        x += col_w(s, c)
+    } else { false }
+    let y = HDR_H
+    let found_y = for r in vis_rows(s, s.grid_h) {
+        if r == a.row { break true }
+        y += row_h(s, r)
+    } else { false }
+    if !found_x || !found_y { return (-1000.0, -1000.0) }
+    (x, y)
 }

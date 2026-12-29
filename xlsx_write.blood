@@ -125,6 +125,19 @@ priv fn sheet_data(s: sheet.model.Sheet, k: u64, mut ss: sheet.xlsx.Strings, use
     }
     let fresh = !(s.doc.loaded && k < s.doc.sheets.len())
     let part_rows: Map<u64, str> = if !fresh { s.doc.sheets[k].rows.clone() } else { Map.new() }
+    if !fresh && s.tabs[k].rows_dirty {
+        // Rows shown or hidden by a filter.
+        let t = s.tabs[k]
+        let ids: Vec<u64> = []
+        for r in part_rows.keys_view() { ids.push(r) }
+        for r in ids {
+            let a = strip_attr(part_rows.lookup(r) ?? "", "hidden")
+            part_rows.insert(r, if t.hidden_rows.contains(r) { "$a hidden=\"1\"" } else { a })
+        }
+        for r in t.hidden_rows.keys_view() {
+            if !part_rows.contains(r) { part_rows.insert(r, new_row_attrs(t, r)) }
+        }
+    }
     if fresh {
         let t = s.tabs[k]
         for r in t.heights.keys_view() { part_rows.insert(r, new_row_attrs(t, r)) }

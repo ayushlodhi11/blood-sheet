@@ -223,7 +223,8 @@ pub fn lex(text: str, from: u64) -> Vec<sheet.formula.Tok> {
                 let ok = parse_ref(r) is .Some(_)
                 toks.push(sheet.formula.Tok { kind: if ok { .Ref } else { .Bad }, start, end: i, text: r, has_sheet: true, sheet_name: s, ref_start: rs })
             } else {
-                let k: sheet.formula.Tk = if parse_ref(s) is .Some(_) { .Ref } else { .Ident }
+                // LOG10( and ATAN2( look like references but are function names.
+                let k: sheet.formula.Tk = if parse_ref(s) is .Some(_) && !(i < n && text.byte(i) == '(') { .Ref } else { .Ident }
                 toks.push(sheet.formula.Tok { kind: k, start, end: i, text: s, ref_start: start })
             }
         } else if c == '(' {
@@ -437,7 +438,7 @@ priv fn parse_primary(mut p: sheet.formula.Parser) -> u64 {
                     }
                 }
                 let bare = if name.starts_with("_XLFN.") { name[6..].clone() } else { name.clone() }
-                if bare == "TODAY" || bare == "NOW" { p.volatile = true }
+                if bare == "TODAY" || bare == "NOW" || bare == "RAND" || bare == "RANDBETWEEN" || bare == "OFFSET" || bare == "INDIRECT" { p.volatile = true }
                 return add(mut p, Node.Call { name: bare, args })
             }
             if name == "TRUE" { return add(mut p, Node.Bool(true)) }

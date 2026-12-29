@@ -41,6 +41,10 @@ pub struct Tab {
     pub cols_dirty: bool = false
     pub merges_dirty: bool = false
     pub panes_dirty: bool = false
+    pub rows_dirty: bool = false
+    /// Conditional formats and list validations read from the sheet (drawn; the XML is kept).
+    pub cf: Vec<sheet.model.CfRule> = []
+    pub lists: Vec<sheet.model.ListRule> = []
 }
 
 /// UI points of a column `chars` characters wide (the .xlsx width unit is
@@ -76,6 +80,8 @@ pub struct Sheet {
     pub dirty: bool = false
     /// Cell styles (fonts, fills, borders, alignment, number formats).
     pub styles: sheet.xlsx.Styles = sheet.xlsx.Styles.new()
+    /// Undo and redo.
+    pub history: sheet.model.History = History {}
 }
 
 pub fn Sheet.new() -> sheet.model.Sheet {
@@ -102,9 +108,7 @@ pub fn Sheet.get(s: sheet.model.Sheet, row: u64, col: u64) -> str {
 
 /// Sets a cell's raw text. Empty text removes the cell.
 pub fn Sheet.set(mut s: sheet.model.Sheet, row: u64, col: u64, text: str) {
-    let b = s.base()
-    if s.engine.raw(b + row, col) != text { s.dirty = true }
-    s.engine.set(b + row, col, text)
+    s.set_at(Addr { row: s.base() + row, col }, text)
 }
 
 /// The text a cell shows: the result for "=..." cells, in the cell's number format.
@@ -137,8 +141,12 @@ pub fn Sheet.set_xf(mut s: sheet.model.Sheet, row: u64, col: u64, id: u64) {
     let a = Addr { row: s.base() + row, col }
     let x = s.doc.extra.remove(a) ?? sheet.xlsx.CellExtra {}
     let old = x.style.clone()
+    let old_id = std.f64.trunc(sheet.formula.parse_number(old) ?? 0.0).to_u64()
     x.style = if id == 0 && !s.tabs[s.active].row_styles.contains(row) && !s.tabs[s.active].col_styles.contains(col) { "" } else { "$id" }
-    if x.style != old { s.dirty = true }
+    if x.style != old {
+        s.dirty = true
+        s.note_xf(a, old_id, id)
+    }
     if !x.style.is_empty() || !x.t.is_empty() || !x.f_xml.is_empty() { s.doc.extra.insert(a, move x) }
 }
 
@@ -425,4 +433,21 @@ pub fn drop_last_char(s: str) -> str {
     if s.is_empty() { return "" }
     let cut = s.floor_char_boundary(s.len() - 1)
     s[0..cut].clone()
+}
+
+/// A conditional format rule of type cellIs, as far as it is drawn.
+pub struct CfRule {
+    pub ranges: Vec<sheet.model.Range> = []
+    /// greaterThan, lessThan, equal, notEqual, greaterThanOrEqual, lessThanOrEqual, between, notBetween.
+    pub op: str = ""
+    pub f1: str = ""
+    pub f2: str = ""
+    pub dxf: u64 = 0
+}
+
+/// A data validation of type list: the allowed values come from a list
+/// ("a,b,c") or a range on a sheet.
+pub struct ListRule {
+    pub ranges: Vec<sheet.model.Range> = []
+    pub source: str = ""
 }

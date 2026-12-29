@@ -147,6 +147,14 @@ priv fn file_demo(mut s: sheet.input.State) {
     s.cur = sheet.model.Addr { row: 2, col: 3 }
     s.ext = s.cur
     sheet.input.reveal(mut s, s.cur)
+    // BLOOD_SHEET_FIND="text": open the find bar and jump to the first match.
+    if !s.demo_find.is_empty() {
+        s.cur = sheet.model.Addr { row: 0, col: 0 }
+        s.ext = s.cur
+        sheet.input.update(mut s, sheet.input.Msg.Tool { op: "find_bar", arg: "" })
+        sheet.input.update(mut s, sheet.input.Msg.Text { text: s.demo_find.clone(), w: 1180.0, h: 600.0 })
+        sheet.input.update(mut s, sheet.input.Msg.Tool { op: "find_next", arg: "" })
+    }
 }
 
 /// Demo mode: types a few rows through the same messages real keys send.
@@ -202,6 +210,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Proc
         }
     }
     let shot = std.sys.Env.var("BLOOD_SHEET_SHOT") ?? ""
+    let find = std.sys.Env.var("BLOOD_SHEET_FIND") ?? ""
     let now = now_serial()
     // `sheet some.xlsx` opens the file.
     let file = ""
@@ -209,7 +218,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Proc
         let a = std.sys.Env.arg(i) ?? ""
         if std.text.lower(a).ends_with(".xlsx") { file = a }
     }
-    provide { ui.WindowHost } { run(shot, now, file) }
+    provide { ui.WindowHost } { run(shot, now, file, find) }
 }
 
 /// The local date and time as a date serial, for TODAY() and NOW().
@@ -221,11 +230,12 @@ priv fn now_serial() -> f64 needs { std.sys.Clock } {
     day.to_f64() + secs.to_f64() / 86400.0
 }
 
-priv fn run(shot: str, now: f64, file: str) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Process } {
+priv fn run(shot: str, now: f64, file: str, find: str) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Process } {
     let r = ui.app.Runner.open<ui.app.Main, sheet.input.Msg>()
     defer r.close()
     let s = sheet.input.State.new()
     s.demo_shot = shot.clone()
+    s.demo_find = find.clone()
     s.sheet.engine.set_now(now)
     if !file.is_empty() { open_file(mut s, file) }
     let started = false

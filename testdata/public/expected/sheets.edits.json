@@ -1,0 +1,47 @@
+[
+ {
+  "sheet": 0,
+  "input": "D2",
+  "old": 1250.0,
+  "new": 1251.0,
+  "dependents": [
+   {
+    "cell": "D11",
+    "formula": "SUM(D2:D9)",
+    "before": 8265.75,
+    "expected_after": 8266.75,
+    "needs_engine": false
+   }
+  ]
+ },
+ {
+  "sheet": 0,
+  "input": "D3",
+  "old": 420.5,
+  "new": 421.5,
+  "dependents": [
+   {
+    "cell": "D11",
+    "formula": "SUM(D2:D9)",
+    "before": 8265.75,
+    "expected_after": 8266.75,
+    "needs_engine": false
+   }
+  ]
+ },
+ {
+  "sheet": 0,
+  "input": "D4",
+  "old": 980.0,
+  "new": 981.0,
+  "dependents": [
+   {
+    "cell": "D11",
+    "formula": "SUM(D2:D9)",
+    "before": 8265.75,
+    "expected_after": 8266.75,
+    "needs_engine": false
+   }
+  ]
+ }
+]

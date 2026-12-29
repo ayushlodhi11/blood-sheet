@@ -1,0 +1,676 @@
+/// Workbook-level edits: undo and redo, sheet add/rename/delete/reorder,
+/// sort, filter by value, and find/replace.
+namespace sheet.model
+
+/// Undo depth kept (the spec asks for at least 100).
+pub const UNDO_MAX: u64 = 200
+
+/// Everything a sheet operation can touch, for undoing it.
+pub struct Snap {
+    pub engine: sheet.formula.Engine
+    pub tabs: Vec<sheet.model.Tab>
+    pub doc: sheet.xlsx.Doc
+    pub active: u64
+}
+
+/// One undoable action: the cells and cell styles it changed (engine
+/// addresses), the sheet layouts before it, or a whole snapshot.
+pub struct Step {
+    pub label: str = ""
+    pub cells: Vec<(sheet.model.Addr, str, str)> = []
+    pub xfs: Vec<(sheet.model.Addr, u64, u64)> = []
+    pub tabs: Option<(Vec<sheet.model.Tab>, u64)> = Option.None
+    pub whole: Option<sheet.model.Snap> = Option.None
+}
+
+/// Undo and redo stacks; `open` collects changes while an action runs.
+pub struct History {
+    pub undo: Vec<sheet.model.Step> = []
+    pub redo: Vec<sheet.model.Step> = []
+    pub open: Option<sheet.model.Step> = Option.None
+}
+
+/// Starts recording an action. Layout (widths, merges, panes, filters) is saved too.
+pub fn Sheet.begin(mut s: sheet.model.Sheet, label: str) {
+    s.end()
+    s.history.open = .Some(Step { label: label.clone(), tabs: .Some((s.tabs.clone(), s.active)) })
+}
+
+/// Starts recording an action that changes sheets themselves (add, delete, ...).
+pub fn Sheet.begin_whole(mut s: sheet.model.Sheet, label: str) {
+    s.end()
+    let snap = Snap { engine: s.engine.clone(), tabs: s.tabs.clone(), doc: s.doc.clone(), active: s.active }
+    s.history.open = .Some(Step { label: label.clone(), whole: .Some(move snap) })
+}
+
+/// Finishes the open action; an action that changed nothing is dropped.
+pub fn Sheet.end(mut s: sheet.model.Sheet) {
+    let open = std.mem.replace(mut s.history.open, Option<sheet.model.Step>.None)
+    let .Some(st) = open else { return }
+    let layout_changed = if st.tabs is .Some(t) { !same_tabs(t.0, s.tabs) } else { false }
+    if st.cells.is_empty() && st.xfs.is_empty() && !layout_changed && st.whole is .None { return }
+    s.history.undo.push(move st)
+    if s.history.undo.len() > UNDO_MAX {
+        // Drop the oldest step: move it to the end, then cut it off.
+        for k in 1..s.history.undo.len() { s.history.undo.swap(k - 1, k) }
+        s.history.undo.truncate(s.history.undo.len() - 1)
+    }
+    s.history.redo = []
+}
+
+priv fn same_tabs(a: Vec<sheet.model.Tab>, b: Vec<sheet.model.Tab>) -> bool {
+    if a.len() != b.len() { return false }
+    for k in 0..a.len() {
+        let x = a[k]
+        let y = b[k]
+        if x.name != y.name || x.freeze_rows != y.freeze_rows || x.freeze_cols != y.freeze_cols || x.merges != y.merges || x.tab_color != y.tab_color || x.filter != y.filter { return false }
+        if x.widths.len() != y.widths.len() || x.hidden_rows.len() != y.hidden_rows.len() || x.hidden.len() != y.hidden.len() || x.heights.len() != y.heights.len() { return false }
+        for c in x.widths.keys_view() {
+            if (x.widths.lookup(c) ?? 0.0) != (y.widths.lookup(c) ?? -1.0) { return false }
+        }
+        for r in x.hidden_rows.keys_view() {
+            if !y.hidden_rows.contains(r) { return false }
+        }
+        for c in x.hidden.keys_view() {
+            if !y.hidden.contains(c) { return false }
+        }
+    }
+    true
+}
+
+/// Records a cell change into the open action.
+pub fn Sheet.note_cell(mut s: sheet.model.Sheet, a: sheet.model.Addr, old: str, new: str) {
+    if s.history.open is .Some(_) {
+        let st = std.mem.replace(mut s.history.open, Option<sheet.model.Step>.None)
+        if st is .Some(x) {
+            x.cells.push((a, old.clone(), new.clone()))
+            s.history.open = .Some(move x)
+        }
+    }
+}
+
+pub fn Sheet.note_xf(mut s: sheet.model.Sheet, a: sheet.model.Addr, old: u64, new: u64) {
+    if s.history.open is .Some(_) {
+        let st = std.mem.replace(mut s.history.open, Option<sheet.model.Step>.None)
+        if st is .Some(x) {
+            x.xfs.push((a, old, new))
+            s.history.open = .Some(move x)
+        }
+    }
+}
+
+/// The style id stored on a cell at an engine address ("" style = 0).
+pub fn Sheet.xf_at(s: sheet.model.Sheet, a: sheet.model.Addr) -> u64 {
+    if s.doc.extra.get_view(a) is .Some(x) {
+        if !x.style.is_empty() { return std.f64.trunc(sheet.formula.parse_number(x.style) ?? 0.0).to_u64() }
+    }
+    0
+}
+
+priv fn put_xf_at(mut s: sheet.model.Sheet, a: sheet.model.Addr, id: u64) {
+    let x = s.doc.extra.remove(a) ?? sheet.xlsx.CellExtra {}
+    x.style = if id == 0 { "" } else { "$id" }
+    if !x.style.is_empty() || !x.t.is_empty() || !x.f_xml.is_empty() { s.doc.extra.insert(a, move x) }
+}
+
+/// Undoes the last action; returns its label, or "" when there is nothing to undo.
+pub fn Sheet.undo(mut s: sheet.model.Sheet) -> str {
+    s.end()
+    let .Ok(st) = try s.history.undo.pop() else { return "" }
+    let back = apply_step(mut s, move st, true)
+    let label = back.label.clone()
+    s.history.redo.push(move back)
+    label
+}
+
+/// Redoes the last undone action.
+pub fn Sheet.redo(mut s: sheet.model.Sheet) -> str {
+    s.end()
+    let .Ok(st) = try s.history.redo.pop() else { return "" }
+    let fwd = apply_step(mut s, move st, false)
+    let label = fwd.label.clone()
+    s.history.undo.push(move fwd)
+    label
+}
+
+/// Applies a step backwards (undo) or forwards (redo) and returns the step
+/// that reverses what was just done.
+priv fn apply_step(mut s: sheet.model.Sheet, move st: sheet.model.Step, backwards: bool) -> sheet.model.Step {
+    let out = Step { label: st.label.clone(), cells: st.cells.clone(), xfs: st.xfs.clone() }
+    if st.whole is .Some(snap) {
+        let now = Snap { engine: std.mem.replace(mut s.engine, snap.engine.clone()), tabs: std.mem.replace(mut s.tabs, snap.tabs.clone()), doc: std.mem.replace(mut s.doc, snap.doc.clone()), active: s.active }
+        s.active = std.num.min<u64>(snap.active, s.tabs.len() - 1)
+        s.sync_names()
+        out.whole = .Some(move now)
+        s.dirty = true
+        return out
+    }
+    if st.tabs is .Some(t) {
+        let now = (std.mem.replace(mut s.tabs, t.0.clone()), s.active)
+        s.active = std.num.min<u64>(t.1, s.tabs.len() - 1)
+        for k in 0..s.tabs.len() {
+            s.tabs[k].cols_dirty = true
+            s.tabs[k].merges_dirty = true
+            s.tabs[k].panes_dirty = true
+        }
+        out.tabs = .Some(now)
+    }
+    let n = st.cells.len()
+    for i in 0..n {
+        let k = if backwards { n - 1 - i } else { i }
+        let (a, old, new) = st.cells[k].clone()
+        s.engine.set(a.row, a.col, if backwards { old } else { new })
+    }
+    let m = st.xfs.len()
+    for i in 0..m {
+        let k = if backwards { m - 1 - i } else { i }
+        let (a, old, new) = st.xfs[k]
+        put_xf_at(mut s, a, if backwards { old } else { new })
+    }
+    s.dirty = true
+    out
+}
+
+// ---------- sheets ----------
+
+/// A sheet name not yet used: "Sheet2", "Sheet3", ...
+pub fn Sheet.fresh_name(s: sheet.model.Sheet) -> str {
+    let k = s.tabs.len() + 1
+    loop {
+        let name = "Sheet$k"
+        if s.sheet_index(name) is .None { return name }
+        k += 1
+    }
+}
+
+/// The index of the sheet with this name (case-insensitive, as formulas match).
+pub fn Sheet.sheet_index(s: sheet.model.Sheet, name: str) -> Option<u64> {
+    let want = std.text.lower(name)
+    for k in 0..s.tabs.len() {
+        if std.text.lower(s.tabs[k].name) == want { return .Some(k) }
+    }
+    .None
+}
+
+/// Whether a name can be a sheet name: 1 to 31 characters, none of : \ / ? * [ ].
+pub fn valid_sheet_name(name: str) -> bool {
+    if name.is_empty() || char_count(name) > 31 { return false }
+    if name.starts_with("'") || name.ends_with("'") { return false }
+    for ch in [":", "\\", "/", "?", "*", "[", "]"] {
+        if name.contains(ch) { return false }
+    }
+    true
+}
+
+/// Adds an empty sheet after the last one and makes it active.
+pub fn Sheet.add_sheet(mut s: sheet.model.Sheet) -> u64 {
+    let order: Vec<u64> = []
+    let names: Vec<str> = []
+    for k in 0..s.tabs.len() {
+        order.push(k)
+        names.push(s.tabs[k].name.clone())
+    }
+    let fresh = s.fresh_name()
+    names.push(fresh)
+    order.push(NEW_SHEET)
+    s.permute(order, names)
+    s.active = s.tabs.len() - 1
+    s.active
+}
+
+/// Marks a new sheet in `permute`'s order.
+pub const NEW_SHEET: u64 = 999999
+
+/// Renames sheet k; formulas and defined names that refer to it follow.
+pub fn Sheet.rename_sheet(mut s: sheet.model.Sheet, k: u64, name: str) -> bool {
+    if k >= s.tabs.len() || !valid_sheet_name(name) { return false }
+    if s.sheet_index(name) is .Some(j) {
+        if j != k { return false }
+    }
+    let order: Vec<u64> = []
+    let names: Vec<str> = []
+    for i in 0..s.tabs.len() {
+        order.push(i)
+        names.push(if i == k { name.clone() } else { s.tabs[i].name.clone() })
+    }
+    s.permute(order, names)
+    true
+}
+
+/// Deletes sheet k (not the last one); references to it become #REF!.
+pub fn Sheet.delete_sheet(mut s: sheet.model.Sheet, k: u64) -> bool {
+    if k >= s.tabs.len() || s.tabs.len() < 2 { return false }
+    let order: Vec<u64> = []
+    let names: Vec<str> = []
+    for i in 0..s.tabs.len() {
+        if i != k {
+            order.push(i)
+            names.push(s.tabs[i].name.clone())
+        }
+    }
+    let was = s.active
+    s.permute(order, names)
+    s.active = if was > k { was - 1 } else if was == k { if k > 0 { k - 1 } else { 0 } } else { was }
+    true
+}
+
+/// Moves sheet k to position `to`.
+pub fn Sheet.move_sheet(mut s: sheet.model.Sheet, k: u64, to: u64) -> bool {
+    let n = s.tabs.len()
+    if k >= n || to >= n || k == to { return false }
+    let order: Vec<u64> = []
+    for i in 0..n {
+        if i != k { order.push(i) }
+    }
+    insert_at(mut order, to, k)
+    let names: Vec<str> = []
+    for i in order { names.push(s.tabs[i].name.clone()) }
+    let act = s.active
+    s.permute(order, names)
+    for i in 0..order.len() {
+        if order[i] == act { s.active = i }
+    }
+    true
+}
+
+/// Rebuilds the workbook with sheets in a new order: `order[new] = old index`
+/// (or NEW_SHEET for an added sheet), `names[new]` its name. Sheets not in
+/// `order` are deleted. Cell text, styles and layouts move with their sheet;
+/// formulas are rewritten for renamed and deleted sheets.
+pub fn Sheet.permute(mut s: sheet.model.Sheet, order: Vec<u64>, names: Vec<str>) {
+    // Old sheet name (lower case) -> its new name, or None when deleted.
+    let map: Map<str, Option<str>> = Map.new()
+    let new_of: Map<u64, u64> = Map.new()
+    for i in 0..order.len() {
+        if order[i] != NEW_SHEET { new_of.insert(order[i], i) }
+    }
+    for k in 0..s.tabs.len() {
+        let target: Option<str> = match new_of.lookup(k) {
+            .Some(i) => .Some(names[i].clone())
+            .None => .None
+        }
+        map.insert(std.text.lower(s.tabs[k].name), target)
+    }
+    // Cells: text and cached values, moved and rewritten.
+    let moved: Vec<(sheet.model.Addr, str, Option<sheet.formula.Value>)> = []
+    for a in s.engine.book.cells.keys_view() {
+        let old_k = a.row / sheet.formula.STRIDE
+        let .Some(nk) = new_of.lookup(old_k) else { continue }
+        let raw = s.engine.book.cells.lookup(a) ?? ""
+        let text = if raw.starts_with("=") { rewrite_sheet_refs(raw, map) } else { raw.clone() }
+        let cached: Option<sheet.formula.Value> = if text == raw && s.engine.book.formulas.contains(a) { s.engine.cache.values.lookup(a) } else { .None }
+        let na = Addr { row: nk * sheet.formula.STRIDE + a.row % sheet.formula.STRIDE, col: a.col }
+        moved.push((na, text, cached))
+    }
+    let extra: Map<sheet.model.Addr, sheet.xlsx.CellExtra> = Map.new()
+    for a in s.doc.extra.keys_view() {
+        let old_k = a.row / sheet.formula.STRIDE
+        let .Some(nk) = new_of.lookup(old_k) else { continue }
+        let na = Addr { row: nk * sheet.formula.STRIDE + a.row % sheet.formula.STRIDE, col: a.col }
+        if s.doc.extra.get_view(a) is .Some(x) { extra.insert(na, x.to_owned()) }
+    }
+    let tabs: Vec<sheet.model.Tab> = []
+    for i in 0..order.len() {
+        let t = if order[i] == NEW_SHEET { Tab { name: names[i].clone() } } else { s.tabs[order[i]].clone() }
+        t.name = names[i].clone()
+        tabs.push(move t)
+    }
+    let defined: Vec<(str, str)> = []
+    for nm in s.engine.ctx.names {
+        defined.push((nm.0.clone(), rewrite_sheet_refs("=${nm.1}", map)[1..].clone()))
+    }
+    sheet.xlsx.doc_permute(mut s.doc, order, names, map)
+    s.doc.extra = extra
+    s.tabs = tabs
+    s.engine.clear()
+    s.engine.ctx.names = defined
+    s.sync_names()
+    for m in moved { s.engine.load(m.0.row, m.0.col, m.1, m.2) }
+    s.engine.finish_load()
+    if s.active >= s.tabs.len() { s.active = s.tabs.len() - 1 }
+    s.dirty = true
+}
+
+/// A sheet name as formulas write it: quoted when it is not a plain word.
+pub fn quote_sheet(name: str) -> str {
+    let plain = !name.is_empty() && !(name.byte(0) >= '0' && name.byte(0) <= '9')
+    let ok = plain
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '.') { ok = false }
+    }
+    if ok { name.clone() } else { "'${name.replace("'", "''")}'" }
+}
+
+/// Rewrites `Sheet!` prefixes in a formula: renamed sheets get their new
+/// name, references into deleted sheets (with any `:B2` tail) become #REF!.
+pub fn rewrite_sheet_refs(text: str, map: Map<str, Option<str>>) -> str {
+    let toks = sheet.formula.lex(text, 1)
+    let out = "="
+    let last: u64 = 1
+    let i: u64 = 0
+    while i < toks.len() {
+        let t = toks[i]
+        if t.has_sheet {
+            match map.lookup(std.text.lower(t.sheet_name)) {
+                .Some(target) => {
+                    out.push(text[last..t.start].clone())
+                    match target {
+                        .Some(nn) => {
+                            out.push("${quote_sheet(nn)}!")
+                            last = t.ref_start
+                        }
+                        .None => {
+                            out.push("#REF!")
+                            last = t.end
+                            // Swallow ":B2" after a deleted sheet's reference.
+                            if i + 2 < toks.len() && toks[i + 1].kind == sheet.formula.Tk.Colon && toks[i + 2].kind == sheet.formula.Tk.Ref {
+                                last = toks[i + 2].end
+                                i += 2
+                            }
+                        }
+                    }
+                }
+                .None => {}
+            }
+        }
+        i += 1
+    }
+    out.push(text[last..].clone())
+    out
+}
+
+// ---------- sort and filter ----------
+
+/// Sorts the rows of range r (on the active sheet) by column `col`: stable,
+/// numbers before text before booleans, blanks last. Values, formulas (with
+/// relative references moved) and cell styles move with their row.
+pub fn Sheet.sort_range(mut s: sheet.model.Sheet, r: sheet.model.Range, col: u64, descending: bool) {
+    let n = r.bottom - r.top + 1
+    let keys: Vec<(u64, sheet.formula.Value)> = []
+    for i in 0..n { keys.push((i, s.engine.peek(s.base() + r.top + i, col))) }
+    // Insertion sort keeps equal rows in order (ranges are user selections).
+    let idx: Vec<u64> = []
+    for i in 0..n {
+        let j = idx.len()
+        while j > 0 && sort_before(keys[i].1, keys[idx[j - 1]].1, descending) { j -= 1 }
+        insert_at(mut idx, j, i)
+    }
+    let raws: Vec<Vec<str>> = []
+    let styles: Vec<Vec<u64>> = []
+    for i in 0..n {
+        let rr: Vec<str> = []
+        let ss: Vec<u64> = []
+        for c in r.left..r.right + 1 {
+            rr.push(s.get(r.top + i, c))
+            ss.push(s.xf(r.top + i, c))
+        }
+        raws.push(move rr)
+        styles.push(move ss)
+    }
+    for i in 0..n {
+        let from = idx[i]
+        let dr = i.to_i64() - from.to_i64()
+        for j in 0..r.right - r.left + 1 {
+            s.set(r.top + i, r.left + j, sheet.formula.shift_formula(raws[from][j], dr, 0))
+            if s.xf(r.top + i, r.left + j) != styles[from][j] { s.set_xf(r.top + i, r.left + j, styles[from][j]) }
+        }
+    }
+}
+
+priv fn sort_rank(v: sheet.formula.Value) -> u64 {
+    match v {
+        .Num(_) => 0
+        .Str(t) => if t.is_empty() { 4 } else { 1 }
+        .Bool(_) => 2
+        .Err(_) => 3
+        .Empty => 4
+    }
+}
+
+/// Whether a sorts strictly before b. Blanks stay last in both directions.
+priv fn sort_before(a: sheet.formula.Value, b: sheet.formula.Value, descending: bool) -> bool {
+    let ra = sort_rank(a)
+    let rb = sort_rank(b)
+    if ra == 4 || rb == 4 { return ra < rb }
+    if ra != rb { return if descending { ra > rb } else { ra < rb } }
+    let c = sheet.formula.compare(a, b)
+    if descending { c > 0 } else { c < 0 }
+}
+
+/// The distinct shown values of column `col` below the filter header, sorted.
+pub fn Sheet.filter_values(s: sheet.model.Sheet, col: u64) -> Vec<str> {
+    let .Some(f) = s.tabs[s.active].filter else { return [] }
+    let out: Vec<str> = []
+    for row in f.top + 1..f.bottom + 1 {
+        let t = s.shown(row, col)
+        if !out.contains(t) { out.push(t) }
+    }
+    let sorted: Vec<str> = []
+    for t in out {
+        let j = sorted.len()
+        while j > 0 && std.text.lower(sorted[j - 1]) > std.text.lower(t) { j -= 1 }
+        insert_at(mut sorted, j, t.clone())
+    }
+    sorted
+}
+
+/// Shows only the rows of the filter range whose column `col` shows `value`
+/// ("" value = show all rows again).
+pub fn Sheet.filter_by(mut s: sheet.model.Sheet, col: u64, value: str, all: bool) {
+    let .Some(f) = s.tabs[s.active].filter else { return }
+    for row in f.top + 1..f.bottom + 1 {
+        let show = all || s.shown(row, col) == value
+        if show {
+            let _ = s.tabs[s.active].hidden_rows.remove(row)
+        } else {
+            s.tabs[s.active].hidden_rows.insert(row, true)
+        }
+    }
+    s.tabs[s.active].rows_dirty = true
+    s.dirty = true
+}
+
+// ---------- find and replace ----------
+
+/// Options for find and replace.
+@derive(Copy)
+pub struct FindOpts {
+    pub case: bool = false
+    pub whole: bool = false
+    /// Look in formula text (true) or shown values (false).
+    pub formulas: bool = true
+}
+
+/// What a cell is searched as.
+priv fn find_text(s: sheet.model.Sheet, a: sheet.model.Addr, o: sheet.model.FindOpts) -> str {
+    if o.formulas { s.engine.raw(a.row, a.col) } else {
+        let k = a.row / sheet.formula.STRIDE
+        let saved = s.active
+        // shown() reads the active sheet; compute through the engine directly.
+        let _ = saved
+        let v = s.engine.peek(a.row, a.col)
+        if v is .Empty { "" } else {
+            let id = s.xf_at(a)
+            let _ = k
+            if id == 0 { sheet.formula.display(v) } else { sheet.formula.format_value(v, s.styles.fmt_code(s.styles.xfs[std.num.min<u64>(id, s.styles.xfs.len() - 1)].num)).text }
+        }
+    }
+}
+
+pub fn matches(hay: str, needle: str, o: sheet.model.FindOpts) -> bool {
+    if needle.is_empty() { return false }
+    let h = if o.case { hay.clone() } else { std.text.lower(hay) }
+    let n = if o.case { needle.clone() } else { std.text.lower(needle) }
+    if o.whole { h == n } else { h.contains(n) }
+}
+
+/// Every matching cell on all sheets, in sheet, row, column order.
+pub fn Sheet.find_all(s: sheet.model.Sheet, needle: str, o: sheet.model.FindOpts) -> Vec<sheet.model.Addr> {
+    let hits: Vec<sheet.model.Addr> = []
+    for a in s.engine.book.cells.keys_view() {
+        if matches(find_text(s, a, o), needle, o) { hits.push(a) }
+    }
+    // Sort by sheet, then row, then column.
+    let sorted: Vec<sheet.model.Addr> = []
+    for a in hits {
+        let j = sorted.len()
+        while j > 0 && (sorted[j - 1].row > a.row || (sorted[j - 1].row == a.row && sorted[j - 1].col > a.col)) { j -= 1 }
+        insert_at(mut sorted, j, a)
+    }
+    sorted
+}
+
+/// Replaces `needle` with `with` in one cell's text; returns whether it changed.
+pub fn Sheet.replace_at(mut s: sheet.model.Sheet, a: sheet.model.Addr, needle: str, with: str, o: sheet.model.FindOpts) -> bool {
+    let raw = s.engine.raw(a.row, a.col)
+    let next = if o.whole {
+        if matches(raw, needle, o) { with.clone() } else { return false }
+    } else if o.case {
+        raw.replace(needle, with)
+    } else {
+        replace_nocase(raw, needle, with)
+    }
+    if next == raw { return false }
+    s.set_at(a, next)
+    true
+}
+
+/// Replaces every match on all sheets; returns how many cells changed.
+pub fn Sheet.replace_all(mut s: sheet.model.Sheet, needle: str, with: str, o: sheet.model.FindOpts) -> u64 {
+    let n: u64 = 0
+    // Replace works on what the user typed, so look in formula text.
+    let oo = FindOpts { case: o.case, whole: o.whole, formulas: true }
+    for a in s.find_all(needle, oo) {
+        if s.replace_at(a, needle, with, oo) { n += 1 }
+    }
+    n
+}
+
+priv fn replace_nocase(text: str, needle: str, with: str) -> str {
+    let low = std.text.lower(text)
+    let n = std.text.lower(needle)
+    // Lower-casing ASCII keeps byte offsets; other text falls back to exact case.
+    if low.len() != text.len() { return text.replace(needle, with) }
+    let out = ""
+    let at: u64 = 0
+    loop {
+        let .Ok(p) = try std.text.find_from(low, n, at) else { break }
+        out.push(text[at..p].clone())
+        out.push(with)
+        at = p + n.len()
+    }
+    out.push(text[at..].clone())
+    out
+}
+
+/// Sets a cell by engine address (any sheet), recording it for undo.
+pub fn Sheet.set_at(mut s: sheet.model.Sheet, a: sheet.model.Addr, text: str) {
+    let old = s.engine.raw(a.row, a.col)
+    if old == text { return }
+    s.note_cell(a, old, text)
+    s.dirty = true
+    s.engine.set(a.row, a.col, text)
+}
+
+priv fn char_count(t: str) -> u64 {
+    let n: u64 = 0
+    for i in 0..t.len() {
+        if t.is_char_boundary(i) { n += 1 }
+    }
+    n
+}
+
+// ---------- conditional formats and list validation ----------
+
+/// The differential format of the first cellIs rule that matches a cell on the active sheet.
+pub fn Sheet.cf_at(s: sheet.model.Sheet, row: u64, col: u64) -> Option<sheet.xlsx.Dxf> {
+    let rules = s.tabs[s.active].cf
+    if rules.is_empty() { return .None }
+    let v = s.engine.peek(s.base() + row, col)
+    if v is .Empty { return .None }
+    for r in rules {
+        let inside = false
+        for g in r.ranges {
+            if g.contains(row, col) { inside = true }
+        }
+        if !inside { continue }
+        if cf_holds(v, r.op, cf_operand(r.f1), cf_operand(r.f2)) {
+            if r.dxf < s.styles.dxfs.len() { return .Some(s.styles.dxfs[r.dxf].clone()) }
+        }
+    }
+    .None
+}
+
+/// A rule's operand: a number, or text in quotes.
+priv fn cf_operand(f: str) -> sheet.formula.Value {
+    let t = std.text.trim(f)
+    if t.is_empty() { return .Empty }
+    if sheet.formula.parse_number(t) is .Some(n) { return .Num(n) }
+    if t.starts_with("\"") && t.ends_with("\"") && t.len() >= 2 { return .Str(t[1..t.len() - 1].clone().replace("\"\"", "\"")) }
+    .Str(t)
+}
+
+pub fn cf_holds(v: sheet.formula.Value, op: str, a: sheet.formula.Value, b: sheet.formula.Value) -> bool {
+    let c = sheet.formula.compare(v, a)
+    if op == "greaterThan" { return c > 0 }
+    if op == "lessThan" { return c < 0 }
+    if op == "equal" { return c == 0 }
+    if op == "notEqual" { return c != 0 }
+    if op == "greaterThanOrEqual" { return c >= 0 }
+    if op == "lessThanOrEqual" { return c <= 0 }
+    let lo = if sheet.formula.compare(a, b) <= 0 { a.clone_val() } else { b.clone_val() }
+    let hi = if sheet.formula.compare(a, b) <= 0 { b.clone_val() } else { a.clone_val() }
+    let inside = sheet.formula.compare(v, lo) >= 0 && sheet.formula.compare(v, hi) <= 0
+    if op == "between" { return inside }
+    if op == "notBetween" { return !inside }
+    false
+}
+
+/// The allowed values of a list validation on a cell of the active sheet.
+pub fn Sheet.list_at(s: sheet.model.Sheet, row: u64, col: u64) -> Option<Vec<str>> {
+    for l in s.tabs[s.active].lists {
+        for g in l.ranges {
+            if g.contains(row, col) { return .Some(s.list_values(l.source)) }
+        }
+    }
+    .None
+}
+
+pub fn Sheet.list_values(s: sheet.model.Sheet, source: str) -> Vec<str> {
+    let t = std.text.trim(source)
+    let out: Vec<str> = []
+    if t.starts_with("\"") {
+        let inner = t[1..if t.ends_with("\"") && t.len() > 1 { t.len() - 1 } else { t.len() }].clone()
+        for p in inner.split(",") { out.push(std.text.trim(p)) }
+        return out
+    }
+    // A range, maybe on another sheet: Sheet!$A$1:$A$5
+    let body = if t.starts_with("=") { t[1..].clone() } else { t.clone() }
+    let k = s.active
+    let refpart = body.clone()
+    let bang = (try std.text.rfind(body, "!")).ok()
+    if bang is .Some(p) {
+        let name = body[0..p].clone().replace("'", "")
+        k = s.sheet_index(name) ?? s.active
+        refpart = body[p + 1..].clone()
+    }
+    let .Some(r) = sheet.xlsx.range_pos(refpart.replace("$$", "")) else { return out }
+    for row in r.top..r.bottom + 1 {
+        for col in r.left..r.right + 1 {
+            let v = s.engine.peek(k * sheet.formula.STRIDE + row, col)
+            if !(v is .Empty) { out.push(sheet.formula.display(v)) }
+        }
+    }
+    out
+}
+
+/// Inserts at `i` (0 ..= len) without a failure path: push, then swap into place.
+priv fn insert_at<T>(mut v: Vec<T>, i: u64, move x: T) {
+    v.push(move x)
+    let k = v.len() - 1
+    while k > i {
+        v.swap(k, k - 1)
+        k -= 1
+    }
+}

@@ -125,12 +125,12 @@ test "tabs switch sheets, widths and frozen rows shape the grid" {
     s.sheet.tabs.push(sheet.model.Tab { name: "Two" })
     s.sheet.sync_names()
     s.sheet.set(0, 0, "on one")
-    update(mut s, Msg.TabClick { x: TAB_W + 5.0 })
+    update(mut s, Msg.TabClick { x: TAB_W + 5.0, clicks: 1 })
     assert s.sheet.active == 1
     assert s.sheet.get(0, 0) == ""
     s.sheet.set(0, 0, "=Sheet1!A1")
     assert s.sheet.shown(0, 0) == "on one"
-    update(mut s, Msg.TabClick { x: 5.0 })
+    update(mut s, Msg.TabClick { x: 5.0, clicks: 1 })
     assert s.sheet.active == 0
     // Column A twice as wide: a click 150pt into the cells still lands in A.
     s.sheet.tabs[0].widths.insert(0, 17.0)

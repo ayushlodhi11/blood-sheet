@@ -34,6 +34,16 @@ pub struct XFont {
 }
 
 /// One `<fill>`: a pattern fill, or any other fill kept as written in `raw`.
+/// A differential format (used by conditional formats): only what it sets.
+pub struct Dxf {
+    pub bold: bool = false
+    pub italic: bool = false
+    pub strike: bool = false
+    /// ARGB font colour and fill colour, or "".
+    pub color: str = ""
+    pub fill: str = ""
+}
+
 pub struct XFill {
     pub pattern: str = "none"
     pub fg: str = ""
@@ -114,6 +124,8 @@ pub struct Styles {
     pub xfs: Vec<sheet.xlsx.Xf> = []
     /// Custom number formats by id.
     pub fmts: Map<u64, str> = Map.new()
+    /// Differential formats for conditional formatting.
+    pub dxfs: Vec<sheet.xlsx.Dxf> = []
     /// Theme colours in clrScheme order (dk1 lt1 dk2 lt2 accent1-6 hlink folHlink), RRGGBB.
     pub theme: Vec<str> = []
     /// `looks[i]` is how cellXfs entry i draws.
@@ -139,6 +151,28 @@ pub fn Styles.new() -> sheet.xlsx.Styles {
     st.theme = default_theme()
     st.relook()
     st
+}
+
+/// The font colour, fill colour and font flags a `<dxf>` sets.
+pub fn Styles.parse_dxf(st: sheet.xlsx.Styles, raw: str) -> sheet.xlsx.Dxf {
+    let d = Dxf {}
+    let fo = (try std.text.find_from(raw, "<font", 0)).ok()
+    if fo is .Some(a) {
+        let end = (try std.text.find_from(raw, "</font>", a)).ok() ?? raw.len()
+        let f = parse_font("${raw[a..std.num.min<u64>(end + 7, raw.len())]}")
+        d.bold = f.b
+        d.italic = f.i
+        d.strike = f.strike
+        d.color = st.resolve(f.color)
+    }
+    let fi = (try std.text.find_from(raw, "<fill", 0)).ok()
+    if fi is .Some(a) {
+        let end = (try std.text.find_from(raw, "</fill>", a)).ok() ?? raw.len()
+        let f = parse_fill("${raw[a..std.num.min<u64>(end + 7, raw.len())]}")
+        // In a dxf the solid colour is usually the bgColor.
+        d.fill = if !f.bg.is_empty() { st.resolve(f.bg) } else { st.resolve(f.fg) }
+    }
+    d
 }
 
 priv fn default_theme() -> Vec<str> {
@@ -344,6 +378,7 @@ pub fn parse_styles(xml: str, theme_xml: str) -> sheet.xlsx.Styles {
     if st.borders.is_empty() { st.borders.push(XBorder {}) }
     if st.xfs.is_empty() { st.xfs.push(Xf {}) }
     st.relook()
+    for raw in children_of(xml, "dxfs") { st.dxfs.push(st.parse_dxf(raw)) }
     st
 }
 

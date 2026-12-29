@@ -1,0 +1,172 @@
+/// Keeps the open file's package in step with sheet add, rename, delete and
+/// reorder: the workbook's `<sheets>` list, defined names scoped to a sheet,
+/// relationships, content types and the worksheet parts themselves.
+namespace sheet.xlsx
+
+/// An empty worksheet part for a sheet added to an open file.
+pub const EMPTY_SHEET_XML: str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><dimension ref=\"A1\"/><sheetViews><sheetView workbookViewId=\"0\"/></sheetViews><sheetFormatPr defaultRowHeight=\"15\"/><sheetData/><pageMargins left=\"0.7\" right=\"0.7\" top=\"0.75\" bottom=\"0.75\" header=\"0.3\" footer=\"0.3\"/></worksheet>"
+
+/// Applies a sheet permutation (see `Sheet.permute`) to the package.
+/// `map` maps old sheet names (lower case) to new names, None when deleted.
+pub fn doc_permute(mut doc: sheet.xlsx.Doc, order: Vec<u64>, names: Vec<str>, map: Map<str, Option<str>>) {
+    if !doc.loaded {
+        // A new workbook writes a fresh package; only keep the list in step.
+        let fresh: Vec<sheet.xlsx.SheetPart> = []
+        for _ in order { fresh.push(SheetPart { path: "", xml: "" }) }
+        doc.sheets = fresh
+        return
+    }
+    let wb_dir = dir_of(doc.workbook_path)
+    let rels_path = if wb_dir.is_empty() { "_rels/${doc.workbook_path}.rels" } else { "$wb_dir/_rels/${doc.workbook_path[wb_dir.len() + 1..]}.rels" }
+    // Largest sheetId and a free part number, for new sheets.
+    let max_id: u64 = 0
+    for p in doc.sheets {
+        let v = std.f64.trunc(sheet.formula.parse_number(p.sheet_id) ?? 0.0).to_u64()
+        if v > max_id { max_id = v }
+    }
+    let parts: Vec<sheet.xlsx.SheetPart> = []
+    let added: Vec<(str, str)> = []
+    let next_file: u64 = 1
+    for i in 0..order.len() {
+        if order[i] != sheet.model.NEW_SHEET && order[i] < doc.sheets.len() {
+            parts.push(doc.sheets[order[i]].clone())
+            continue
+        }
+        // A new part: a free worksheets/sheetN.xml path and relationship id.
+        loop {
+            let cand = resolve(wb_dir, "worksheets/sheet$next_file.xml")
+            let used = false
+            for p in doc.parts {
+                if p.name == cand { used = true }
+            }
+            for a in added {
+                if a.0 == cand { used = true }
+            }
+            if !used { break }
+            next_file += 1
+        }
+        let path = resolve(wb_dir, "worksheets/sheet$next_file.xml")
+        max_id += 1
+        let rid = "rIdBS$max_id"
+        parts.push(SheetPart { path: path.clone(), xml: EMPTY_SHEET_XML, sheet_id: "$max_id", rid: rid.clone() })
+        added.push((path, rid))
+    }
+    // Parts of deleted sheets go, with their own relationships part.
+    let gone: Vec<(str, str)> = []
+    for k in 0..doc.sheets.len() {
+        if !order.contains(k) { gone.push((doc.sheets[k].path.clone(), doc.sheets[k].rid.clone())) }
+    }
+    let kept: Vec<sheet.xlsx.ZipEntry> = []
+    for p in doc.parts {
+        let drop = false
+        for g in gone {
+            if p.name == g.0 || p.name == sheet_rels_path(g.0) { drop = true }
+        }
+        if !drop { kept.push(p.clone()) }
+    }
+    for k in 0..kept.len() {
+        let name = kept[k].name.clone()
+        let text = std.text.from_utf8_lossy(kept[k].data.view_of())
+        if name == doc.workbook_path {
+            kept[k].data = std.bytes.of_str(rewrite_workbook(text, parts, names, order, map))
+        } else if name == rels_path {
+            let t = text
+            for g in gone { t = drop_rel(t, g.1) }
+            for a in added {
+                let target = if wb_dir.is_empty() { a.0.clone() } else { a.0[wb_dir.len() + 1..].clone() }
+                t = t.replace("</Relationships>", "<Relationship Id=\"${a.1}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" Target=\"$target\"/></Relationships>")
+            }
+            kept[k].data = std.bytes.of_str(t)
+        } else if name == "[Content_Types].xml" {
+            let t = text
+            for g in gone { t = drop_override(t, "/${g.0}") }
+            for a in added {
+                t = t.replace("</Types>", "<Override PartName=\"/${a.0}\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/></Types>")
+            }
+            kept[k].data = std.bytes.of_str(t)
+        }
+    }
+    for a in added { kept.push(ZipEntry { name: a.0.clone(), data: std.bytes.of_str(EMPTY_SHEET_XML) }) }
+    doc.parts = kept
+    doc.sheets = parts
+}
+
+/// xl/worksheets/sheet1.xml -> xl/worksheets/_rels/sheet1.xml.rels
+priv fn sheet_rels_path(path: str) -> str {
+    let d = dir_of(path)
+    if d.is_empty() { "_rels/$path.rels" } else { "$d/_rels/${path[d.len() + 1..]}.rels" }
+}
+
+/// Removes the `<Relationship>` with this Id.
+priv fn drop_rel(xml: str, rid: str) -> str {
+    drop_tag_with(xml, "<Relationship ", "Id=\"$rid\"")
+}
+
+priv fn drop_override(xml: str, part: str) -> str {
+    drop_tag_with(xml, "<Override ", "PartName=\"$part\"")
+}
+
+/// Removes every empty element starting with `open` whose text contains `needle`.
+priv fn drop_tag_with(xml: str, open: str, needle: str) -> str {
+    let out = ""
+    let at: u64 = 0
+    loop {
+        let .Ok(p) = try std.text.find_from(xml, open, at) else { break }
+        let .Ok(e) = try std.text.find_from(xml, ">", p) else { break }
+        out.push(xml[at..p].clone())
+        let el = xml[p..e + 1].clone()
+        if !el.contains(needle) { out.push(el) }
+        at = e + 1
+    }
+    out.push(xml[at..].clone())
+    out
+}
+
+/// The workbook part with a new `<sheets>` list and remapped defined names.
+priv fn rewrite_workbook(xml: str, parts: Vec<sheet.xlsx.SheetPart>, names: Vec<str>, order: Vec<u64>, map: Map<str, Option<str>>) -> str {
+    let list = "<sheets>"
+    for i in 0..parts.len() {
+        let p = parts[i]
+        let state = if p.state.is_empty() { "" } else { " state=\"${p.state}\"" }
+        list.push("<sheet name=\"${escape(names[i])}\" sheetId=\"${p.sheet_id}\"$state r:id=\"${p.rid}\"/>")
+    }
+    list.push("</sheets>")
+    let out = xml.clone()
+    let sa = (try std.text.find_from(out, "<sheets>", 0)).ok()
+    if sa is .Some(a) {
+        let sb = (try std.text.find_from(out, "</sheets>", a)).ok()
+        if sb is .Some(b) { out = "${out[0..a]}$list${out[b + 9..]}" }
+    }
+    // Defined names: drop those scoped to a deleted sheet, renumber the rest,
+    // and rewrite sheet names inside their formulas.
+    let res = ""
+    let at: u64 = 0
+    loop {
+        let .Ok(p) = try std.text.find_from(out, "<definedName ", at) else { break }
+        let .Ok(gt) = try std.text.find_from(out, ">", p) else { break }
+        let .Ok(close) = try std.text.find_from(out, "</definedName>", gt) else { break }
+        res.push(out[at..p].clone())
+        let head = out[p..gt + 1].clone()
+        let body = out[gt + 1..close].clone()
+        at = close + 14
+        let keep = true
+        let new_head = head.clone()
+        if attr(head, "localSheetId") is .Some(v) {
+            let old = std.f64.trunc(sheet.formula.parse_number(v) ?? 0.0).to_u64()
+            let found: Option<u64> = .None
+            for i in 0..order.len() {
+                if order[i] == old { found = .Some(i) }
+            }
+            match found {
+                .Some(i) => new_head = head.replace("localSheetId=\"$v\"", "localSheetId=\"$i\"")
+                .None => keep = false
+            }
+        }
+        if keep {
+            let fixed = sheet.model.rewrite_sheet_refs("=${unescape(body)}", map)
+            res.push("$new_head${escape_text(fixed[1..])}</definedName>")
+        }
+    }
+    res.push(out[at..].clone())
+    res
+}

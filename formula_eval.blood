@@ -17,6 +17,12 @@ pub struct Cache {
     pub now: f64 = 46000.5
     /// Formula evaluations so far (tests use it to check that only dirty cells run).
     pub evals: u64 = 0
+    /// The cell being computed (ROW() and COLUMN() with no argument, INDIRECT).
+    pub here: sheet.model.Addr = sheet.model.Addr { row: 0, col: 0 }
+    /// Sheet names, for INDIRECT("Data!A1").
+    pub sheets: Vec<str> = []
+    /// RAND state.
+    pub seed: u64 = 0
 }
 
 /// A result before it is used: a single value, or a range for functions.
@@ -44,11 +50,14 @@ pub fn cell_value(b: sheet.formula.Book, mut c: sheet.formula.Cache, row: u64, c
     if st == 1 { return .Err(.Circ) }
     c.state.insert(a, 1)
     c.evals += 1
+    let outer = c.here
+    c.here = a
     let v: sheet.formula.Value = if f.ok {
         let r = scalar(b, mut c, f, f.root)
         // A formula pointing at a blank cell shows 0.
         if r is .Empty { .Num(0.0) } else { r }
     } else { .Err(.Syntax) }
+    c.here = outer
     // A cell inside a cycle shows #CIRC!, like the cell that closed it.
     let out = if (c.state.lookup(a) ?? 0) == 3 { Value.Err(.Circ) } else { v }
     c.values.insert(a, out.clone_val())
@@ -172,6 +181,7 @@ pub fn eval(b: sheet.formula.Book, mut c: sheet.formula.Cache, f: sheet.formula.
         }
         .Call { name, args } => {
             if name.is_empty() { return .V(.Empty) }
+            if name == "OFFSET" || name == "INDIRECT" { return ref_call(b, mut c, f, name, args) }
             .V(match call(b, mut c, f, name, args) {
                 .Ok(v) => v
                 .Err(e) => .Err(e)
@@ -226,31 +236,31 @@ pub fn binary(op: sheet.formula.Op, l: sheet.formula.Value, r: sheet.formula.Val
 
 // ---------- argument helpers ----------
 
-priv fn need(args: Vec<u64>, lo: u64, hi: u64) -> Result<(), sheet.formula.ErrKind> {
+pub fn need(args: Vec<u64>, lo: u64, hi: u64) -> Result<(), sheet.formula.ErrKind> {
     if args.len() < lo || args.len() > hi { return .Err(.Value) }
     .Ok(())
 }
 
-priv fn val_arg(b: sheet.formula.Book, mut c: sheet.formula.Cache, f: sheet.formula.Formula, i: u64) -> Result<sheet.formula.Value, sheet.formula.ErrKind> {
+pub fn val_arg(b: sheet.formula.Book, mut c: sheet.formula.Cache, f: sheet.formula.Formula, i: u64) -> Result<sheet.formula.Value, sheet.formula.ErrKind> {
     let v = scalar(b, mut c, f, i)
     if v is .Err(e) { return .Err(e) }
     .Ok(v)
 }
 
-priv fn num_arg(b: sheet.formula.Book, mut c: sheet.formula.Cache, f: sheet.formula.Formula, i: u64) -> Result<f64, sheet.formula.ErrKind> {
+pub fn num_arg(b: sheet.formula.Book, mut c: sheet.formula.Cache, f: sheet.formula.Formula, i: u64) -> Result<f64, sheet.formula.ErrKind> {
     to_num(scalar(b, mut c, f, i))
 }
 
-priv fn text_arg(b: sheet.formula.Book, mut c: sheet.formula.Cache, f: sheet.formula.Formula, i: u64) -> Result<str, sheet.formula.ErrKind> {
+pub fn text_arg(b: sheet.formula.Book, mut c: sheet.formula.Cache, f: sheet.formula.Formula, i: u64) -> Result<str, sheet.formula.ErrKind> {
     to_text(scalar(b, mut c, f, i))
 }
 
-priv fn bool_arg(b: sheet.formula.Book, mut c: sheet.formula.Cache, f: sheet.formula.Formula, i: u64) -> Result<bool, sheet.formula.ErrKind> {
+pub fn bool_arg(b: sheet.formula.Book, mut c: sheet.formula.Cache, f: sheet.formula.Formula, i: u64) -> Result<bool, sheet.formula.ErrKind> {
     to_bool(scalar(b, mut c, f, i))
 }
 
 /// Optional numeric argument `k`, or `dflt` when missing or left empty.
-priv fn opt_num(b: sheet.formula.Book, mut c: sheet.formula.Cache, f: sheet.formula.Formula, args: Vec<u64>, k: u64, dflt: f64) -> Result<f64, sheet.formula.ErrKind> {
+pub fn opt_num(b: sheet.formula.Book, mut c: sheet.formula.Cache, f: sheet.formula.Formula, args: Vec<u64>, k: u64, dflt: f64) -> Result<f64, sheet.formula.ErrKind> {
     if k >= args.len() { return .Ok(dflt) }
     let v = scalar(b, mut c, f, args[k])
     if v is .Empty { return .Ok(dflt) }
@@ -258,7 +268,7 @@ priv fn opt_num(b: sheet.formula.Book, mut c: sheet.formula.Cache, f: sheet.form
 }
 
 /// The range an argument names; a single reference counts as a 1x1 range.
-priv fn area_arg(b: sheet.formula.Book, mut c: sheet.formula.Cache, f: sheet.formula.Formula, i: u64) -> Result<sheet.model.Range, sheet.formula.ErrKind> {
+pub fn area_arg(b: sheet.formula.Book, mut c: sheet.formula.Cache, f: sheet.formula.Formula, i: u64) -> Result<sheet.model.Range, sheet.formula.ErrKind> {
     match f.nodes[i] {
         .Ref(r) => return .Ok(sheet.model.Range { top: grow(r), left: r.col, bottom: grow(r), right: r.col })
         _ => {}
@@ -272,7 +282,7 @@ priv fn area_arg(b: sheet.formula.Book, mut c: sheet.formula.Cache, f: sheet.for
 /// Every value an argument stands for: all cells of a range (row by row), or one value.
 /// `from_range` tells whether the values came from cells, which changes how
 /// SUM and friends treat text and booleans.
-priv fn values_of(b: sheet.formula.Book, mut c: sheet.formula.Cache, f: sheet.formula.Formula, i: u64, mut out: Vec<sheet.formula.Value>) -> bool {
+pub fn values_of(b: sheet.formula.Book, mut c: sheet.formula.Cache, f: sheet.formula.Formula, i: u64, mut out: Vec<sheet.formula.Value>) -> bool {
     let is_ref = f.nodes[i] is .Ref(_)
     match eval(b, mut c, f, i) {
         .A(r) => {
@@ -290,7 +300,7 @@ priv fn values_of(b: sheet.formula.Book, mut c: sheet.formula.Cache, f: sheet.fo
 
 /// Numbers for SUM-style functions. In ranges, text, booleans and blanks are
 /// skipped; typed directly, number text and booleans count and other text is #VALUE!.
-priv fn numbers(b: sheet.formula.Book, mut c: sheet.formula.Cache, f: sheet.formula.Formula, args: Vec<u64>) -> Result<Vec<f64>, sheet.formula.ErrKind> {
+pub fn numbers(b: sheet.formula.Book, mut c: sheet.formula.Cache, f: sheet.formula.Formula, args: Vec<u64>) -> Result<Vec<f64>, sheet.formula.ErrKind> {
     let out: Vec<f64> = []
     for i in args {
         let vs: Vec<sheet.formula.Value> = []
@@ -813,7 +823,7 @@ pub fn call(b: sheet.formula.Book, mut c: sheet.formula.Cache, f: sheet.formula.
         return .Ok(.Bool(r))
     }
     if name == "NA" { return .Err(.NA) }
-    .Err(.Name)
+    call_more(b, mut c, f, name, args)
 }
 
 /// A function's result argument: a one-cell range gives its value.
@@ -839,7 +849,7 @@ priv fn keys_equal(key: sheet.formula.Value, v: sheet.formula.Value, wild: bool)
     compare(key, v) == 0
 }
 
-priv fn rank_of(v: sheet.formula.Value) -> u8 {
+pub fn rank_of(v: sheet.formula.Value) -> u8 {
     match v {
         .Num(_) => 0
         .Str(_) => 1

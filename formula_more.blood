@@ -1,0 +1,1802 @@
+/// Stage 5 functions: maths, statistics, text, dates, lookup, finance,
+/// information and engineering. `call` falls back to `call_more`.
+namespace sheet.formula
+
+priv fn is_in(name: str, list: Vec<str>) -> bool {
+    for n in list {
+        if n == name { return true }
+    }
+    false
+}
+
+priv fn ok_num(x: f64) -> Result<sheet.formula.Value, sheet.formula.ErrKind> {
+    if x.is_nan() || x.is_infinite() { return .Err(.Num) }
+    .Ok(.Num(x))
+}
+
+priv fn nums_in(b: sheet.formula.Book, mut c: sheet.formula.Cache, f: sheet.formula.Formula, i: u64) -> Result<Vec<f64>, sheet.formula.ErrKind> {
+    numbers(b, mut c, f, [i])
+}
+
+/// Values of one argument, in order (cells of a range row by row).
+priv fn flat(b: sheet.formula.Book, mut c: sheet.formula.Cache, f: sheet.formula.Formula, i: u64) -> Vec<sheet.formula.Value> {
+    let vs: Vec<sheet.formula.Value> = []
+    let _ = values_of(b, mut c, f, i, mut vs)
+    vs
+}
+
+/// Numbers for the *A functions: text in cells counts 0, TRUE 1, FALSE 0.
+priv fn nums_a(b: sheet.formula.Book, mut c: sheet.formula.Cache, f: sheet.formula.Formula, args: Vec<u64>) -> Result<Vec<f64>, sheet.formula.ErrKind> {
+    let out: Vec<f64> = []
+    for i in args {
+        let vs: Vec<sheet.formula.Value> = []
+        let from_cells = values_of(b, mut c, f, i, mut vs)
+        for v in vs {
+            match v {
+                .Num(n) => out.push(n)
+                .Bool(x) => out.push(if x { 1.0 } else { 0.0 })
+                .Err(e) => return .Err(e)
+                .Empty => {}
+                .Str(_) => {
+                    if from_cells { out.push(0.0) } else { out.push(to_num(v)?) }
+                }
+            }
+        }
+    }
+    .Ok(out)
+}
+
+/// Pairs of numbers from two same-sized ranges; a pair is kept only when both are numbers.
+priv fn pairs(b: sheet.formula.Book, mut c: sheet.formula.Cache, f: sheet.formula.Formula, i: u64, j: u64) -> Result<(Vec<f64>, Vec<f64>), sheet.formula.ErrKind> {
+    let a = flat(b, mut c, f, i)
+    let z = flat(b, mut c, f, j)
+    if a.len() != z.len() { return .Err(.NA) }
+    let xs: Vec<f64> = []
+    let ys: Vec<f64> = []
+    for k in 0..a.len() {
+        if a[k] is .Err(e) { return .Err(e) }
+        if z[k] is .Err(e) { return .Err(e) }
+        if a[k] is .Num(x) && z[k] is .Num(y) {
+            xs.push(x)
+            ys.push(y)
+        }
+    }
+    .Ok((xs, ys))
+}
+
+priv fn mean(xs: Vec<f64>) -> f64 {
+    let t = 0.0
+    for x in xs { t += x }
+    t / xs.len().to_f64()
+}
+
+/// Sum of squared deviations from the mean.
+priv fn devsq(xs: Vec<f64>) -> f64 {
+    let m = mean(xs)
+    let t = 0.0
+    for x in xs { t += (x - m) * (x - m) }
+    t
+}
+
+priv fn prank(exc: bool, n: f64, i: f64) -> f64 { if exc { (i + 1.0) / (n + 1.0) } else { i / (n - 1.0) } }
+
+priv fn sorted(xs: Vec<f64>) -> Vec<f64> {
+    let v = xs.clone()
+    std.slice.sort_f64(mut v)
+    v
+}
+
+/// Value at fractional position `pos` (0-based) of sorted data, interpolating.
+priv fn at_pos(v: Vec<f64>, pos: f64) -> f64 {
+    let lo = std.f64.floor(pos)
+    let k = lo.to_u64()
+    if k + 1 >= v.len() { return v[v.len() - 1] }
+    v[k] + (pos - lo) * (v[k + 1] - v[k])
+}
+
+priv fn fact(n: f64) -> f64 {
+    let t = 1.0
+    let k = 2.0
+    while k <= n {
+        t *= k
+        k += 1.0
+    }
+    t
+}
+
+priv fn combin(n: f64, k: f64) -> f64 {
+    let kk = if k > n - k { n - k } else { k }
+    let t = 1.0
+    let i = 1.0
+    while i <= kk {
+        t = t * (n - kk + i) / i
+        i += 1.0
+    }
+    std.f64.round(t)
+}
+
+/// Lanczos approximation of the gamma function.
+priv fn gamma(x: f64) -> f64 {
+    if x < 0.5 { return std.f64.PI / (std.f64.sin(std.f64.PI * x) * gamma(1.0 - x)) }
+    let g = [0.99999999999980993f64, 676.5203681218851, -1259.1392167224028, 771.32342877765313, -176.61502916214059, 12.507343278686905, -0.13857109526572012, 9.9843695780195716e-6, 1.5056327351493116e-7]
+    let z = x - 1.0
+    let a = g[0]
+    let t = z + 7.5
+    for i in 1..9u64 { a += g[i] / (z + i.to_f64()) }
+    std.f64.sqrt(2.0 * std.f64.PI) * std.f64.pow(t, z + 0.5) * std.f64.exp(0.0 - t) * a
+}
+
+priv fn norm_cdf(z: f64) -> f64 { 0.5 * std.f64.erfc(0.0 - z / std.f64.sqrt(2.0)) }
+
+priv fn norm_pdf(z: f64) -> f64 { std.f64.exp(-0.5 * z * z) / std.f64.sqrt(2.0 * std.f64.PI) }
+
+/// Inverse of the standard normal distribution (Acklam), refined by one Newton step.
+priv fn norm_inv(p: f64) -> f64 {
+    let a = [-3.969683028665376e+01f64, 2.209460984245205e+02, -2.759285104469687e+02, 1.383577518672690e+02, -3.066479806614716e+01, 2.506628277459239e+00]
+    let bb = [-5.447609879822406e+01f64, 1.615858368580409e+02, -1.556989798598866e+02, 6.680131188771972e+01, -1.328068155288572e+01]
+    let cc = [-7.784894002430293e-03f64, -3.223964580411365e-01, -2.400758277161838e+00, -2.549732539343734e+00, 4.374664141464968e+00, 2.938163982698783e+00]
+    let d = [7.784695709041462e-03f64, 3.224671290700398e-01, 2.445134137142996e+00, 3.754408661907416e+00]
+    let lo = 0.02425
+    let x = if p < lo {
+        let q = std.f64.sqrt(-2.0 * std.f64.ln(p))
+        (((((cc[0] * q + cc[1]) * q + cc[2]) * q + cc[3]) * q + cc[4]) * q + cc[5]) / ((((d[0] * q + d[1]) * q + d[2]) * q + d[3]) * q + 1.0)
+    } else if p <= 1.0 - lo {
+        let q = p - 0.5
+        let r = q * q
+        (((((a[0] * r + a[1]) * r + a[2]) * r + a[3]) * r + a[4]) * r + a[5]) * q / (((((bb[0] * r + bb[1]) * r + bb[2]) * r + bb[3]) * r + bb[4]) * r + 1.0)
+    } else {
+        let q = std.f64.sqrt(-2.0 * std.f64.ln(1.0 - p))
+        0.0 - (((((cc[0] * q + cc[1]) * q + cc[2]) * q + cc[3]) * q + cc[4]) * q + cc[5]) / ((((d[0] * q + d[1]) * q + d[2]) * q + d[3]) * q + 1.0)
+    }
+    let e = norm_cdf(x) - p
+    x - e / norm_pdf(x)
+}
+
+priv fn math1_names() -> Vec<str> {
+    ["SIGN", "EXP", "LN", "LOG10", "SIN", "COS", "TAN", "ASIN", "ACOS", "ATAN", "SINH", "COSH", "TANH", "ASINH", "ACOSH", "ATANH",
+     "DEGREES", "RADIANS", "EVEN", "ODD", "FACT", "FACTDOUBLE", "SQRTPI", "COT", "CSC", "SEC", "COTH", "CSCH", "SECH", "ACOT", "ACOTH",
+     "GAMMA", "GAMMALN", "GAMMALN.PRECISE", "FISHER", "FISHERINV", "NORMSDIST", "NORMSINV", "NORM.S.INV", "PHI", "GAUSS", "ISEVEN", "ISODD"]
+}
+
+priv fn math1(name: str, x: f64) -> Result<f64, sheet.formula.ErrKind> {
+    if name == "SIGN" { return .Ok(if x > 0.0 { 1.0 } else if x < 0.0 { -1.0 } else { 0.0 }) }
+    if name == "EXP" { return .Ok(std.f64.exp(x)) }
+    if name == "LN" || name == "LOG10" {
+        if x <= 0.0 { return .Err(.Num) }
+        return .Ok(if name == "LN" { std.f64.ln(x) } else { std.f64.log10(x) })
+    }
+    if name == "SIN" { return .Ok(std.f64.sin(x)) }
+    if name == "COS" { return .Ok(std.f64.cos(x)) }
+    if name == "TAN" { return .Ok(std.f64.tan(x)) }
+    if name == "ASIN" || name == "ACOS" {
+        if x < -1.0 || x > 1.0 { return .Err(.Num) }
+        return .Ok(if name == "ASIN" { std.f64.asin(x) } else { std.f64.acos(x) })
+    }
+    if name == "ATAN" { return .Ok(std.f64.atan(x)) }
+    if name == "SINH" { return .Ok(std.f64.sinh(x)) }
+    if name == "COSH" { return .Ok(std.f64.cosh(x)) }
+    if name == "TANH" { return .Ok(std.f64.tanh(x)) }
+    if name == "ASINH" { return .Ok(std.f64.ln(x + std.f64.sqrt(x * x + 1.0))) }
+    if name == "ACOSH" {
+        if x < 1.0 { return .Err(.Num) }
+        return .Ok(std.f64.ln(x + std.f64.sqrt(x * x - 1.0)))
+    }
+    if name == "ATANH" {
+        if x <= -1.0 || x >= 1.0 { return .Err(.Num) }
+        return .Ok(0.5 * std.f64.ln((1.0 + x) / (1.0 - x)))
+    }
+    if name == "DEGREES" { return .Ok(x * 180.0 / std.f64.PI) }
+    if name == "RADIANS" { return .Ok(x * std.f64.PI / 180.0) }
+    if name == "EVEN" {
+        let v = std.f64.ceil(std.f64.abs(x) / 2.0 - 1e-12) * 2.0
+        return .Ok(if x < 0.0 { 0.0 - v } else { v })
+    }
+    if name == "ODD" {
+        let v = std.f64.ceil(std.f64.abs(x) - 1e-12)
+        let o = if std.f64.rem_euclid(v, 2.0) == 0.0 { v + 1.0 } else { v }
+        return .Ok(if x < 0.0 { 0.0 - o } else { o })
+    }
+    if name == "FACT" {
+        if x < 0.0 { return .Err(.Num) }
+        return .Ok(fact(std.f64.floor(x)))
+    }
+    if name == "FACTDOUBLE" {
+        if x < -1.0 { return .Err(.Num) }
+        let t = 1.0
+        let k = std.f64.floor(x)
+        while k > 1.0 {
+            t *= k
+            k -= 2.0
+        }
+        return .Ok(t)
+    }
+    if name == "SQRTPI" {
+        if x < 0.0 { return .Err(.Num) }
+        return .Ok(std.f64.sqrt(x * std.f64.PI))
+    }
+    if name == "COT" || name == "CSC" || name == "COTH" || name == "CSCH" {
+        if x == 0.0 { return .Err(.Div0) }
+        if name == "COT" { return .Ok(1.0 / std.f64.tan(x)) }
+        if name == "CSC" { return .Ok(1.0 / std.f64.sin(x)) }
+        if name == "COTH" { return .Ok(1.0 / std.f64.tanh(x)) }
+        return .Ok(1.0 / std.f64.sinh(x))
+    }
+    if name == "SEC" { return .Ok(1.0 / std.f64.cos(x)) }
+    if name == "SECH" { return .Ok(1.0 / std.f64.cosh(x)) }
+    if name == "ACOT" { return .Ok(std.f64.HALF_PI - std.f64.atan(x)) }
+    if name == "ACOTH" {
+        if std.f64.abs(x) <= 1.0 { return .Err(.Num) }
+        return .Ok(0.5 * std.f64.ln((x + 1.0) / (x - 1.0)))
+    }
+    if name == "GAMMA" {
+        if x <= 0.0 && x == std.f64.floor(x) { return .Err(.Num) }
+        return .Ok(gamma(x))
+    }
+    if name == "GAMMALN" || name == "GAMMALN.PRECISE" {
+        if x <= 0.0 { return .Err(.Num) }
+        return .Ok(std.f64.ln(gamma(x)))
+    }
+    if name == "FISHER" {
+        if x <= -1.0 || x >= 1.0 { return .Err(.Num) }
+        return .Ok(0.5 * std.f64.ln((1.0 + x) / (1.0 - x)))
+    }
+    if name == "FISHERINV" { return .Ok(std.f64.tanh(x)) }
+    if name == "NORMSDIST" { return .Ok(norm_cdf(x)) }
+    if name == "NORMSINV" || name == "NORM.S.INV" {
+        if x <= 0.0 || x >= 1.0 { return .Err(.Num) }
+        return .Ok(norm_inv(x))
+    }
+    if name == "PHI" { return .Ok(norm_pdf(x)) }
+    if name == "GAUSS" { return .Ok(norm_cdf(x) - 0.5) }
+    .Err(.Name)
+}
+
+/// IRR-style root finding by Newton's method with a numeric derivative.
+priv fn newton(guess: f64, which: u8, vals: Vec<f64>, extra: Vec<f64>) -> Result<f64, sheet.formula.ErrKind> {
+    let r = guess
+    for _ in 0..100u64 {
+        let y = root_fn(which, r, vals, extra)
+        if std.f64.abs(y) < 1e-10 { return .Ok(r) }
+        let h = 1e-7 * std.f64.max(1.0, std.f64.abs(r))
+        let d = (root_fn(which, r + h, vals, extra) - y) / h
+        if d == 0.0 || d.is_nan() { return .Err(.Num) }
+        let nr = r - y / d
+        if nr.is_nan() || nr.is_infinite() || nr <= -1.0 { return .Err(.Num) }
+        if std.f64.abs(nr - r) < 1e-12 { return .Ok(nr) }
+        r = nr
+    }
+    .Err(.Num)
+}
+
+/// 0: NPV of `vals` at periods 0.. ; 1: XNPV with day offsets in `extra`;
+/// 2: RATE with extra = [nper, pmt, pv, fv, type].
+priv fn root_fn(which: u8, r: f64, vals: Vec<f64>, extra: Vec<f64>) -> f64 {
+    if which == 0 {
+        let t = 0.0
+        for i in 0..vals.len() { t += vals[i] / std.f64.pow(1.0 + r, i.to_f64()) }
+        return t
+    }
+    if which == 1 {
+        let t = 0.0
+        for i in 0..vals.len() { t += vals[i] / std.f64.pow(1.0 + r, (extra[i] - extra[0]) / 365.0) }
+        return t
+    }
+    let n = extra[0]
+    let pmt = extra[1]
+    let pv = extra[2]
+    let fv = extra[3]
+    let ty = extra[4]
+    if std.f64.abs(r) < 1e-12 { return pv + pmt * n + fv }
+    let g = std.f64.pow(1.0 + r, n)
+    pv * g + pmt * (1.0 + r * ty) * (g - 1.0) / r + fv
+}
+
+priv fn pmt_of(r: f64, n: f64, pv: f64, fv: f64, ty: f64) -> f64 {
+    if r == 0.0 { return 0.0 - (pv + fv) / n }
+    let g = std.f64.pow(1.0 + r, n)
+    0.0 - r * (fv + pv * g) / ((1.0 + r * ty) * (g - 1.0))
+}
+
+priv fn fv_of(r: f64, n: f64, pmt: f64, pv: f64, ty: f64) -> f64 {
+    if r == 0.0 { return 0.0 - (pv + pmt * n) }
+    let g = std.f64.pow(1.0 + r, n)
+    0.0 - (pv * g + pmt * (1.0 + r * ty) * (g - 1.0) / r)
+}
+
+priv fn ipmt_of(r: f64, per: f64, n: f64, pv: f64, fv: f64, ty: f64) -> f64 {
+    let p = pmt_of(r, n, pv, fv, ty)
+    if per == 1.0 && ty == 1.0 { return 0.0 }
+    let i = fv_of(r, per - 1.0, p, pv, ty) * r
+    if ty == 1.0 { i / (1.0 + r) } else { i }
+}
+
+// ---------- dates ----------
+
+priv fn last_day(y: i64, m: i64) -> i64 {
+    let a = date_serial(y, m + 1, 1) - date_serial(y, m, 1)
+    a
+}
+
+priv fn add_months(serial: f64, months: f64, end_of_month: bool) -> Result<f64, sheet.formula.ErrKind> {
+    if serial < 0.0 { return .Err(.Num) }
+    let (y, m, d) = civil(std.f64.floor(serial).to_i64())
+    let mm = m + std.f64.trunc(months).to_i64()
+    let first = date_serial(y, mm, 1)
+    let (ny, nm, _) = civil(first)
+    let ld = last_day(ny, nm)
+    let day = if end_of_month { ld } else if d > ld { ld } else { d }
+    let s = date_serial(ny, nm, day)
+    if s < 0 { return .Err(.Num) }
+    .Ok(s.to_f64())
+}
+
+/// 1 = Sunday ... 7 = Saturday.
+priv fn weekday_sun(serial: i64) -> i64 {
+    let r = (serial - 1) % 7
+    (if r < 0 { r + 7 } else { r }) + 1
+}
+
+/// Weekend mask (index 0 = Monday) from a NETWORKDAYS.INTL weekend argument.
+priv fn weekend_mask(v: sheet.formula.Value) -> Result<Vec<bool>, sheet.formula.ErrKind> {
+    let out: Vec<bool> = [false, false, false, false, false, true, true]
+    match v {
+        .Empty => return .Ok(out)
+        .Str(s) => {
+            if s.len() != 7 { return .Err(.Value) }
+            let m: Vec<bool> = []
+            for i in 0..7u64 {
+                let ch = s.byte(i)
+                if ch != '0' && ch != '1' { return .Err(.Value) }
+                m.push(ch == '1')
+            }
+            if m == [true, true, true, true, true, true, true] { return .Err(.Value) }
+            return .Ok(m)
+        }
+        _ => {}
+    }
+    let k = std.f64.trunc(to_num(v)?).to_i64()
+    if k >= 1 && k <= 7 {
+        // 1: Sat+Sun, 2: Sun+Mon, ... 7: Fri+Sat.
+        let m: Vec<bool> = [false, false, false, false, false, false, false]
+        let a = (k + 4) % 7
+        let z = (k + 5) % 7
+        for i in 0..7u64 {
+            m[i] = i.to_i64() == a || i.to_i64() == z
+        }
+        return .Ok(m)
+    }
+    if k >= 11 && k <= 17 {
+        let m: Vec<bool> = [false, false, false, false, false, false, false]
+        let only = ((k - 11) + 6) % 7
+        for i in 0..7u64 { m[i] = i.to_i64() == only }
+        return .Ok(m)
+    }
+    .Err(.Num)
+}
+
+priv fn is_workday(serial: i64, mask: Vec<bool>, holidays: Vec<f64>) -> bool {
+    let mon0 = (weekday_sun(serial) + 5) % 7
+    if mask[mon0.to_u64()] { return false }
+    for h in holidays {
+        if std.f64.floor(h).to_i64() == serial { return false }
+    }
+    true
+}
+
+priv fn holidays_of(b: sheet.formula.Book, mut c: sheet.formula.Cache, f: sheet.formula.Formula, args: Vec<u64>, k: u64) -> Result<Vec<f64>, sheet.formula.ErrKind> {
+    if k >= args.len() { return .Ok([]) }
+    nums_in(b, mut c, f, args[k])
+}
+
+priv fn networkdays(a: i64, z: i64, mask: Vec<bool>, hol: Vec<f64>) -> f64 {
+    let lo = if a <= z { a } else { z }
+    let hi = if a <= z { z } else { a }
+    let n: i64 = 0
+    let d = lo
+    while d <= hi {
+        if is_workday(d, mask, hol) { n += 1 }
+        d += 1
+    }
+    (if a <= z { n } else { 0 - n }).to_f64()
+}
+
+priv fn workday(start: i64, days: i64, mask: Vec<bool>, hol: Vec<f64>) -> i64 {
+    let d = start
+    let left = if days < 0 { 0 - days } else { days }
+    let step: i64 = if days < 0 { -1 } else { 1 }
+    while left > 0 {
+        d += step
+        if is_workday(d, mask, hol) { left -= 1 }
+    }
+    d
+}
+
+priv fn days360(a: i64, z: i64, euro: bool) -> f64 {
+    let (y1, m1, d1x) = civil(a)
+    let (y2, m2, d2x) = civil(z)
+    let d1 = d1x
+    let d2 = d2x
+    if euro {
+        if d1 == 31 { d1 = 30 }
+        if d2 == 31 { d2 = 30 }
+    } else {
+        let feb_end1 = m1 == 2 && d1 == last_day(y1, 2)
+        if feb_end1 { d1 = 30 }
+        if d1 == 31 { d1 = 30 }
+        if d2 == 31 && d1 >= 30 { d2 = 30 }
+    }
+    ((y2 - y1) * 360 + (m2 - m1) * 30 + (d2 - d1)).to_f64()
+}
+
+priv fn is_leap(y: i64) -> bool { (y % 4 == 0 && y % 100 != 0) || y % 400 == 0 }
+
+priv fn yearfrac(a0: i64, z0: i64, basis: i64) -> Result<f64, sheet.formula.ErrKind> {
+    let a = if a0 <= z0 { a0 } else { z0 }
+    let z = if a0 <= z0 { z0 } else { a0 }
+    let days = (z - a).to_f64()
+    if basis == 0 {
+        let (y1, m1, d1x) = civil(a)
+        let (y2, m2, d2x) = civil(z)
+        let d1 = d1x
+        let d2 = d2x
+        let end1 = m1 == 2 && d1 == last_day(y1, 2)
+        let end2 = m2 == 2 && d2 == last_day(y2, 2)
+        if end1 && end2 { d2 = 30 }
+        if end1 { d1 = 30 }
+        if d2 == 31 && d1 >= 30 { d2 = 30 }
+        if d1 == 31 { d1 = 30 }
+        return .Ok(((y2 - y1) * 360 + (m2 - m1) * 30 + (d2 - d1)).to_f64() / 360.0)
+    }
+    if basis == 1 {
+        let (y1, m1, d1) = civil(a)
+        let (y2, m2, d2) = civil(z)
+        let one_year = y1 == y2 || (y2 == y1 + 1 && (m1 > m2 || (m1 == m2 && d1 >= d2)))
+        if one_year {
+            let feb29 = if y1 == y2 { is_leap(y1) } else {
+                (is_leap(y1) && (m1 < 2 || (m1 == 2 && d1 <= 29))) || (is_leap(y2) && (m2 > 2 || (m2 == 2 && d2 == 29)))
+            }
+            return .Ok(days / (if feb29 { 366.0 } else { 365.0 }))
+        }
+        let total = (date_serial(y2 + 1, 1, 1) - date_serial(y1, 1, 1)).to_f64()
+        let avg = total / (y2 - y1 + 1).to_f64()
+        return .Ok(days / avg)
+    }
+    if basis == 2 { return .Ok(days / 360.0) }
+    if basis == 3 { return .Ok(days / 365.0) }
+    if basis == 4 { return .Ok(days360(a, z, true) / 360.0) }
+    .Err(.Num)
+}
+
+priv fn month_of(t: str) -> i64 {
+    let names = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
+    let l = std.text.lower(t)
+    for i in 0..12u64 {
+        if l.starts_with(names[i]) { return (i + 1).to_i64() }
+    }
+    0
+}
+
+/// Date text: 2024-03-15, 3/15/2024, 15-Mar-2024, 15 Mar 2024, Mar 15, 2024.
+priv fn parse_date(t0: str) -> Option<i64> {
+    let t = std.text.trim(t0)
+    let norm = std.text.replace(std.text.replace(std.text.replace(std.text.replace(t, ",", " "), "/", " "), "-", " "), ".", " ")
+    let parts: Vec<str> = []
+    for p in norm.split(" ") {
+        if !p.is_empty() { parts.push(p.clone()) }
+    }
+    if parts.len() != 3 { return .None }
+    let n0 = (try std.text.parse_i64(parts[0])).ok()
+    let n1 = (try std.text.parse_i64(parts[1])).ok()
+    let n2 = (try std.text.parse_i64(parts[2])).ok()
+    if n0 is .Some(a) && n1 is .Some(m) && n2 is .Some(d) {
+        if a > 31 { return .Some(date_serial(a, m, d)) }
+        let y = if d < 100 { d + 2000 } else { d }
+        return .Some(date_serial(y, a, m))
+    }
+    let m1 = month_of(parts[1])
+    if n0 is .Some(d) && m1 > 0 && n2 is .Some(y0) {
+        let y = if y0 < 100 { y0 + 2000 } else { y0 }
+        return .Some(date_serial(y, m1, d))
+    }
+    let m0 = month_of(parts[0])
+    if m0 > 0 && n1 is .Some(d) && n2 is .Some(y0) {
+        let y = if y0 < 100 { y0 + 2000 } else { y0 }
+        return .Some(date_serial(y, m0, d))
+    }
+    .None
+}
+
+/// Time text: 14:30, 2:30:15 PM, 9 AM.
+priv fn parse_time(t0: str) -> Option<f64> {
+    let t = std.text.upper(std.text.trim(t0))
+    let pm = t.ends_with("PM")
+    let am = t.ends_with("AM")
+    let core = if pm || am { std.text.trim(t[0..t.len() - 2].clone()) } else { t.clone() }
+    let hms: Vec<f64> = []
+    for p in core.split(":") {
+        let n = parse_number(std.text.trim(p))
+        if n is .Some(x) { hms.push(x) } else { return .None }
+    }
+    if hms.is_empty() || hms.len() > 3 { return .None }
+    if hms.len() == 1 && !(am || pm) { return .None }
+    let h = hms[0]
+    if pm && h < 12.0 { h += 12.0 }
+    if am && h == 12.0 { h = 0.0 }
+    let m = if hms.len() > 1 { hms[1] } else { 0.0 }
+    let s = if hms.len() > 2 { hms[2] } else { 0.0 }
+    .Some(std.f64.rem_euclid((h * 3600.0 + m * 60.0 + s) / 86400.0, 1.0))
+}
+
+// ---------- text ----------
+
+priv fn proper(s: str) -> str {
+    let out = ""
+    let prev_letter = false
+    for ch in s.chars() {
+        let is_letter = std.text.lower_char(ch) != std.text.upper_char(ch)
+        let c2 = if is_letter { if prev_letter { std.text.lower_char(ch) } else { std.text.upper_char(ch) } } else { ch }
+        std.text.push_char(mut out, c2)
+        prev_letter = is_letter
+    }
+    out
+}
+
+/// Byte position of the `n`th (1-based; negative counts from the end) match of `d` in `s`.
+priv fn nth_match(s: str, d: str, n: i64, nocase: bool) -> Option<(u64, u64)> {
+    let hay = if nocase { std.text.lower(s) } else { s.clone() }
+    let nd = if nocase { std.text.lower(d) } else { d.clone() }
+    let hits: Vec<u64> = []
+    if nd.is_empty() {
+        return if n > 0 { .Some((0, 0)) } else { .Some((s.len(), s.len())) }
+    }
+    let from: u64 = 0
+    while from <= hay.len() {
+        let at = (try std.text.find_from(hay, nd, from)).ok()
+        if at is .Some(k) {
+            hits.push(k)
+            from = k + nd.len()
+        } else { break }
+    }
+    let idx: i64 = if n > 0 { n - 1 } else { hits.len().to_i64() + n }
+    if idx < 0 || idx >= hits.len().to_i64() { return .None }
+    let k = hits[idx.to_u64()]
+    .Some((k, k + nd.len()))
+}
+
+priv fn to_base(n: f64, radix: u64, places: u64, neg_ok: bool) -> Result<str, sheet.formula.ErrKind> {
+    let v = std.f64.trunc(n)
+    let full = std.f64.pow(radix.to_f64(), 10.0)
+    if v < 0.0 {
+        if !neg_ok || v < 0.0 - full / 2.0 { return .Err(.Num) }
+        return .Ok(digits(full + v, radix))
+    }
+    if neg_ok && v >= full / 2.0 { return .Err(.Num) }
+    let s = digits(v, radix)
+    if places > 0 {
+        if s.len() > places { return .Err(.Num) }
+        return .Ok("${std.text.repeat("0", places - s.len())}$s")
+    }
+    .Ok(s)
+}
+
+priv fn digits(v0: f64, radix: u64) -> str {
+    let v = v0
+    if v < 1.0 { return "0" }
+    let ds = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    let out: Vec<u8> = []
+    while v >= 1.0 {
+        let d = std.f64.rem_euclid(v, radix.to_f64())
+        out.push(ds.byte(d.to_u64()))
+        v = std.f64.floor(v / radix.to_f64())
+    }
+    let s = ""
+    let k = out.len()
+    while k > 0 {
+        k -= 1
+        std.text.push_byte(mut s, out[k] & 127)
+    }
+    s
+}
+
+priv fn from_base(t: str, radix: u64, twos: bool) -> Result<f64, sheet.formula.ErrKind> {
+    let s = std.text.upper(std.text.trim(t))
+    if s.len() > 10 { return .Err(.Num) }
+    let v = 0.0
+    for i in 0..s.len() {
+        let ch = s.byte(i)
+        let d: u64 = if ch >= '0' && ch <= '9' { (ch - '0').to_u64() } else if ch >= 'A' && ch <= 'Z' { (ch - 'A').to_u64() + 10 } else { 99 }
+        if d >= radix { return .Err(.Num) }
+        v = v * radix.to_f64() + d.to_f64()
+    }
+    let full = std.f64.pow(radix.to_f64(), 10.0)
+    if twos && s.len() == 10 && v >= full / 2.0 { return .Ok(v - full) }
+    .Ok(v)
+}
+
+priv fn conv_names() -> Vec<str> {
+    ["DEC2BIN", "DEC2OCT", "DEC2HEX", "BIN2DEC", "OCT2DEC", "HEX2DEC", "BIN2OCT", "BIN2HEX", "OCT2BIN", "OCT2HEX", "HEX2BIN", "HEX2OCT"]
+}
+
+priv fn radix_of(code: str) -> u64 {
+    if code == "BIN" { 2 } else if code == "OCT" { 8 } else if code == "HEX" { 16 } else { 10 }
+}
+
+// ---------- dispatch ----------
+
+pub fn call_more(b: sheet.formula.Book, mut c: sheet.formula.Cache, f: sheet.formula.Formula, name: str, args: Vec<u64>) -> Result<sheet.formula.Value, sheet.formula.ErrKind> {
+    if is_in(name, math1_names()) {
+        need(args, 1, 1)?
+        let x = num_arg(b, mut c, f, args[0])?
+        if name == "ISEVEN" || name == "ISODD" {
+            let even = std.f64.rem_euclid(std.f64.trunc(x), 2.0) == 0.0
+            return .Ok(.Bool(if name == "ISEVEN" { even } else { !even }))
+        }
+        return ok_num(math1(name, x)?)
+    }
+    if name == "LOG" {
+        need(args, 1, 2)?
+        let x = num_arg(b, mut c, f, args[0])?
+        let base = opt_num(b, mut c, f, args, 1, 10.0)?
+        if x <= 0.0 || base <= 0.0 { return .Err(.Num) }
+        if base == 1.0 { return .Err(.Div0) }
+        return ok_num(std.f64.ln(x) / std.f64.ln(base))
+    }
+    if name == "ATAN2" {
+        need(args, 2, 2)?
+        let x = num_arg(b, mut c, f, args[0])?
+        let y = num_arg(b, mut c, f, args[1])?
+        if x == 0.0 && y == 0.0 { return .Err(.Div0) }
+        return ok_num(std.f64.atan2(y, x))
+    }
+    if name == "CEILING" || name == "FLOOR" {
+        need(args, 1, 2)?
+        let x = num_arg(b, mut c, f, args[0])?
+        let s = opt_num(b, mut c, f, args, 1, 1.0)?
+        if s == 0.0 { return if name == "CEILING" { .Ok(.Num(0.0)) } else { .Err(.Div0) } }
+        if x > 0.0 && s < 0.0 { return .Err(.Num) }
+        let q = x / s
+        let r = if name == "CEILING" { std.f64.ceil(q - 1e-12) } else { std.f64.floor(q + 1e-12) }
+        return ok_num(r * s)
+    }
+    if name == "CEILING.MATH" || name == "FLOOR.MATH" || name == "CEILING.PRECISE" || name == "FLOOR.PRECISE" || name == "ISO.CEILING" {
+        need(args, 1, 3)?
+        let x = num_arg(b, mut c, f, args[0])?
+        let s = std.f64.abs(opt_num(b, mut c, f, args, 1, 1.0)?)
+        let mode = if name.ends_with(".MATH") { opt_num(b, mut c, f, args, 2, 0.0)? } else { 0.0 }
+        if s == 0.0 { return .Ok(.Num(0.0)) }
+        let up = name.starts_with("CEILING") || name == "ISO.CEILING"
+        let ax = std.f64.abs(x) / s
+        let r = if x < 0.0 && mode != 0.0 {
+            0.0 - (if up { std.f64.ceil(ax - 1e-12) } else { std.f64.floor(ax + 1e-12) }) * s
+        } else if up { std.f64.ceil(x / s - 1e-12) * s } else { std.f64.floor(x / s + 1e-12) * s }
+        return ok_num(r)
+    }
+    if name == "MROUND" {
+        need(args, 2, 2)?
+        let x = num_arg(b, mut c, f, args[0])?
+        let m = num_arg(b, mut c, f, args[1])?
+        if m == 0.0 { return .Ok(.Num(0.0)) }
+        if (x > 0.0 && m < 0.0) || (x < 0.0 && m > 0.0) { return .Err(.Num) }
+        return ok_num(round_to(x / m, 0.0, "ROUND") * m)
+    }
+    if name == "TRUNC" {
+        need(args, 1, 2)?
+        let x = num_arg(b, mut c, f, args[0])?
+        let d = std.f64.trunc(opt_num(b, mut c, f, args, 1, 0.0)?)
+        let m = std.f64.pow(10.0, d)
+        return ok_num(std.f64.trunc(x * m) / m)
+    }
+    if name == "COMBIN" || name == "COMBINA" || name == "PERMUT" || name == "PERMUTATIONA" {
+        need(args, 2, 2)?
+        let n = std.f64.trunc(num_arg(b, mut c, f, args[0])?)
+        let k = std.f64.trunc(num_arg(b, mut c, f, args[1])?)
+        if n < 0.0 || k < 0.0 { return .Err(.Num) }
+        if name == "COMBINA" { return ok_num(if n == 0.0 && k == 0.0 { 1.0 } else { combin(n + k - 1.0, k) }) }
+        if name == "PERMUTATIONA" { return ok_num(std.f64.pow(n, k)) }
+        if k > n { return .Err(.Num) }
+        if name == "COMBIN" { return ok_num(combin(n, k)) }
+        let t = 1.0
+        let i = 0.0
+        while i < k {
+            t *= n - i
+            i += 1.0
+        }
+        return ok_num(t)
+    }
+    if name == "GCD" || name == "LCM" {
+        let ns = numbers(b, mut c, f, args)?
+        let acc = if name == "GCD" { 0.0 } else { 1.0 }
+        for x0 in ns {
+            let x = std.f64.trunc(x0)
+            if x < 0.0 { return .Err(.Num) }
+            if name == "GCD" {
+                let a = acc
+                let z = x
+                while z > 0.0 {
+                    let t = std.f64.rem_euclid(a, z)
+                    a = z
+                    z = t
+                }
+                acc = a
+            } else {
+                if x == 0.0 { return .Ok(.Num(0.0)) }
+                let a = acc
+                let z = x
+                while z > 0.0 {
+                    let t = std.f64.rem_euclid(a, z)
+                    a = z
+                    z = t
+                }
+                acc = acc / a * x
+            }
+        }
+        return ok_num(acc)
+    }
+    if name == "QUOTIENT" {
+        need(args, 2, 2)?
+        let a = num_arg(b, mut c, f, args[0])?
+        let z = num_arg(b, mut c, f, args[1])?
+        if z == 0.0 { return .Err(.Div0) }
+        return ok_num(std.f64.trunc(a / z))
+    }
+    if name == "RAND" || name == "RANDBETWEEN" {
+        // xorshift64, seeded from the clock and advanced on every call.
+        let x = c.seed
+        if x == 0 { x = (c.now * 86400000.0).to_u64() | 1 }
+        x = x ^ (x >> 12)
+        x = x ^ (x << 25)
+        x = x ^ (x >> 27)
+        c.seed = x
+        let u = (x >> 11).to_f64() / 9007199254740992.0
+        if name == "RAND" {
+            need(args, 0, 0)?
+            return .Ok(.Num(u))
+        }
+        need(args, 2, 2)?
+        let lo = std.f64.ceil(num_arg(b, mut c, f, args[0])?)
+        let hi = std.f64.floor(num_arg(b, mut c, f, args[1])?)
+        if lo > hi { return .Err(.Num) }
+        return .Ok(.Num(lo + std.f64.floor(u * (hi - lo + 1.0))))
+    }
+    if name == "SUMSQ" {
+        let t = 0.0
+        for x in numbers(b, mut c, f, args)? { t += x * x }
+        return ok_num(t)
+    }
+    if name == "SUMX2MY2" || name == "SUMX2PY2" || name == "SUMXMY2" {
+        need(args, 2, 2)?
+        let (xs, ys) = pairs(b, mut c, f, args[0], args[1])?
+        let t = 0.0
+        for k in 0..xs.len() {
+            let x = xs[k]
+            let y = ys[k]
+            t += if name == "SUMX2MY2" { x * x - y * y } else if name == "SUMX2PY2" { x * x + y * y } else { (x - y) * (x - y) }
+        }
+        return ok_num(t)
+    }
+    if name == "MULTINOMIAL" {
+        let ns = numbers(b, mut c, f, args)?
+        let s = 0.0
+        let d = 1.0
+        for x0 in ns {
+            let x = std.f64.trunc(x0)
+            if x < 0.0 { return .Err(.Num) }
+            s += x
+            d *= fact(x)
+        }
+        return ok_num(fact(s) / d)
+    }
+    if name == "SERIESSUM" {
+        need(args, 4, 4)?
+        let x = num_arg(b, mut c, f, args[0])?
+        let n = num_arg(b, mut c, f, args[1])?
+        let m = num_arg(b, mut c, f, args[2])?
+        let cs = nums_in(b, mut c, f, args[3])?
+        let t = 0.0
+        for i in 0..cs.len() { t += cs[i] * std.f64.pow(x, n + i.to_f64() * m) }
+        return ok_num(t)
+    }
+    if name == "BASE" {
+        need(args, 2, 3)?
+        let n = num_arg(b, mut c, f, args[0])?
+        let radix = std.f64.trunc(num_arg(b, mut c, f, args[1])?)
+        let len = std.f64.trunc(opt_num(b, mut c, f, args, 2, 0.0)?)
+        if n < 0.0 || radix < 2.0 || radix > 36.0 || len < 0.0 { return .Err(.Num) }
+        let s = digits(std.f64.trunc(n), radix.to_u64())
+        let pad = len.to_u64()
+        return .Ok(.Str(if s.len() < pad { "${std.text.repeat("0", pad - s.len())}$s" } else { s }))
+    }
+    if name == "DECIMAL" {
+        need(args, 2, 2)?
+        let t = text_arg(b, mut c, f, args[0])?
+        let radix = std.f64.trunc(num_arg(b, mut c, f, args[1])?)
+        if radix < 2.0 || radix > 36.0 { return .Err(.Num) }
+        let s = std.text.upper(std.text.trim(t))
+        let v = 0.0
+        for i in 0..s.len() {
+            let ch = s.byte(i)
+            let d: u64 = if ch >= '0' && ch <= '9' { (ch - '0').to_u64() } else if ch >= 'A' && ch <= 'Z' { (ch - 'A').to_u64() + 10 } else { 99 }
+            if d >= radix.to_u64() { return .Err(.Num) }
+            v = v * radix + d.to_f64()
+        }
+        return ok_num(v)
+    }
+    if is_in(name, conv_names()) {
+        need(args, 1, 2)?
+        let from = radix_of(name[0..3].clone())
+        let to = radix_of(name[4..7].clone())
+        let places = std.f64.trunc(opt_num(b, mut c, f, args, 1, 0.0)?)
+        if places < 0.0 || places > 10.0 { return .Err(.Num) }
+        let v = if from == 10 { num_arg(b, mut c, f, args[0])? } else {
+            let raw = val_arg(b, mut c, f, args[0])?
+            let t = match raw { .Num(n) => general(n), _ => to_text(raw)? }
+            from_base(t, from, true)?
+        }
+        if to == 10 { return ok_num(v) }
+        return .Ok(.Str(to_base(v, to, places.to_u64(), true)?))
+    }
+    if name == "BITAND" || name == "BITOR" || name == "BITXOR" || name == "BITLSHIFT" || name == "BITRSHIFT" {
+        need(args, 2, 2)?
+        let a = num_arg(b, mut c, f, args[0])?
+        let z = num_arg(b, mut c, f, args[1])?
+        if a < 0.0 || a != std.f64.trunc(a) || a >= 281474976710656.0 { return .Err(.Num) }
+        let x = a.to_u64()
+        if name == "BITLSHIFT" || name == "BITRSHIFT" {
+            let sh = std.f64.trunc(z)
+            if std.f64.abs(sh) > 53.0 { return .Err(.Num) }
+            let left = (name == "BITLSHIFT") == (sh >= 0.0)
+            let k = std.f64.abs(sh).to_u64()
+            let r = if left { x << k } else { x >> k }
+            if r >= 281474976710656 { return .Err(.Num) }
+            return .Ok(.Num(r.to_f64()))
+        }
+        if z < 0.0 || z != std.f64.trunc(z) || z >= 281474976710656.0 { return .Err(.Num) }
+        let y = z.to_u64()
+        return .Ok(.Num((if name == "BITAND" { x & y } else if name == "BITOR" { x | y } else { x ^ y }).to_f64()))
+    }
+    if name == "DELTA" || name == "GESTEP" {
+        need(args, 1, 2)?
+        let a = num_arg(b, mut c, f, args[0])?
+        let z = opt_num(b, mut c, f, args, 1, 0.0)?
+        return .Ok(.Num(if (name == "DELTA" && a == z) || (name == "GESTEP" && a >= z) { 1.0 } else { 0.0 }))
+    }
+    // ---------- statistics ----------
+    if name == "MEDIAN" {
+        let ns = numbers(b, mut c, f, args)?
+        if ns.is_empty() { return .Err(.Num) }
+        let v = sorted(ns)
+        return ok_num(at_pos(v, (v.len() - 1).to_f64() / 2.0))
+    }
+    if name == "MODE" || name == "MODE.SNGL" {
+        let ns = numbers(b, mut c, f, args)?
+        let best = 0.0
+        let best_n: u64 = 1
+        for i in 0..ns.len() {
+            let k: u64 = 0
+            for j in 0..ns.len() {
+                if ns[j] == ns[i] { k += 1 }
+            }
+            if k > best_n {
+                best_n = k
+                best = ns[i]
+            }
+        }
+        if best_n < 2 { return .Err(.NA) }
+        return .Ok(.Num(best))
+    }
+    if is_in(name, ["STDEV", "STDEV.S", "STDEVP", "STDEV.P", "VAR", "VAR.S", "VARP", "VAR.P", "STDEVA", "STDEVPA", "VARA", "VARPA"]) {
+        let ns = if name.ends_with("A") && name != "VARA" && name != "VARPA" && name != "STDEVA" && name != "STDEVPA" { numbers(b, mut c, f, args)? } else if name == "VARA" || name == "VARPA" || name == "STDEVA" || name == "STDEVPA" { nums_a(b, mut c, f, args)? } else { numbers(b, mut c, f, args)? }
+        let pop = name.contains("P")
+        let n = ns.len().to_f64()
+        if (pop && n < 1.0) || (!pop && n < 2.0) { return .Err(.Div0) }
+        let v = devsq(ns) / (if pop { n } else { n - 1.0 })
+        return ok_num(if name.starts_with("STDEV") { std.f64.sqrt(v) } else { v })
+    }
+    if name == "AVERAGEA" || name == "MAXA" || name == "MINA" {
+        let ns = nums_a(b, mut c, f, args)?
+        if ns.is_empty() { return if name == "AVERAGEA" { .Err(.Div0) } else { .Ok(.Num(0.0)) } }
+        if name == "AVERAGEA" { return ok_num(mean(ns)) }
+        let m = ns[0]
+        for x in ns { if (name == "MAXA" && x > m) || (name == "MINA" && x < m) { m = x } }
+        return .Ok(.Num(m))
+    }
+    if name == "LARGE" || name == "SMALL" {
+        need(args, 2, 2)?
+        let ns = nums_in(b, mut c, f, args[0])?
+        let k = std.f64.ceil(num_arg(b, mut c, f, args[1])? - 1e-12)
+        if k < 1.0 || k > ns.len().to_f64() { return .Err(.Num) }
+        let v = sorted(ns)
+        let i = k.to_u64() - 1
+        return .Ok(.Num(if name == "SMALL" { v[i] } else { v[v.len() - 1 - i] }))
+    }
+    if name == "RANK" || name == "RANK.EQ" || name == "RANK.AVG" {
+        need(args, 2, 3)?
+        let x = num_arg(b, mut c, f, args[0])?
+        let ns = nums_in(b, mut c, f, args[1])?
+        let asc = opt_num(b, mut c, f, args, 2, 0.0)? != 0.0
+        let better: u64 = 0
+        let same: u64 = 0
+        for y in ns {
+            if y == x { same += 1 } else if (asc && y < x) || (!asc && y > x) { better += 1 }
+        }
+        if same == 0 { return .Err(.NA) }
+        if name == "RANK.AVG" { return .Ok(.Num(better.to_f64() + (same.to_f64() + 1.0) / 2.0)) }
+        return .Ok(.Num((better + 1).to_f64()))
+    }
+    if is_in(name, ["PERCENTILE", "PERCENTILE.INC", "PERCENTILE.EXC", "QUARTILE", "QUARTILE.INC", "QUARTILE.EXC"]) {
+        need(args, 2, 2)?
+        let ns = nums_in(b, mut c, f, args[0])?
+        if ns.is_empty() { return .Err(.Num) }
+        let k0 = num_arg(b, mut c, f, args[1])?
+        let k = if name.starts_with("QUARTILE") { std.f64.trunc(k0) / 4.0 } else { k0 }
+        let v = sorted(ns)
+        let n = v.len().to_f64()
+        if name.ends_with(".EXC") {
+            let pos = k * (n + 1.0)
+            if k <= 0.0 || k >= 1.0 || pos < 1.0 || pos > n { return .Err(.Num) }
+            return ok_num(at_pos(v, pos - 1.0))
+        }
+        if k < 0.0 || k > 1.0 { return .Err(.Num) }
+        return ok_num(at_pos(v, k * (n - 1.0)))
+    }
+    if name == "PERCENTRANK" || name == "PERCENTRANK.INC" || name == "PERCENTRANK.EXC" {
+        need(args, 2, 3)?
+        let v = sorted(nums_in(b, mut c, f, args[0])?)
+        let x = num_arg(b, mut c, f, args[1])?
+        let sig = std.f64.trunc(opt_num(b, mut c, f, args, 2, 3.0)?)
+        if v.is_empty() || sig < 1.0 { return .Err(.Num) }
+        if x < v[0] || x > v[v.len() - 1] { return .Err(.NA) }
+        let n = v.len().to_f64()
+        let exc = name.ends_with(".EXC")
+        let r = 0.0
+        let k: u64 = 0
+        while k < v.len() && v[k] < x { k += 1 }
+        if k < v.len() && v[k] == x {
+            r = if !exc && v.len() == 1 { 1.0 } else { prank(exc, n, k.to_f64()) }
+        } else {
+            let lo = prank(exc, n, (k - 1).to_f64())
+            let hi = prank(exc, n, k.to_f64())
+            r = lo + (hi - lo) * (x - v[k - 1]) / (v[k] - v[k - 1])
+        }
+        let m = std.f64.pow(10.0, sig)
+        return ok_num(std.f64.floor(r * m + 1e-9) / m)
+    }
+    if name == "AVERAGEIFS" || name == "MAXIFS" || name == "MINIFS" {
+        if args.len() < 3 || args.len() % 2 != 1 { return .Err(.Value) }
+        let target = area_arg(b, mut c, f, args[0])?
+        let h = target.bottom - target.top
+        let w = target.right - target.left
+        let ranges: Vec<sheet.model.Range> = []
+        let crits: Vec<sheet.formula.Value> = []
+        let k: u64 = 1
+        while k < args.len() {
+            let r = area_arg(b, mut c, f, args[k])?
+            if r.bottom - r.top != h || r.right - r.left != w { return .Err(.Value) }
+            ranges.push(r)
+            crits.push(scalar(b, mut c, f, args[k + 1]))
+            k += 2
+        }
+        let hits: Vec<f64> = []
+        for dr in 0..h + 1 {
+            for dc in 0..w + 1 {
+                let all = for j in 0..ranges.len() {
+                    if !crit_match(cell_value(b, mut c, ranges[j].top + dr, ranges[j].left + dc), crits[j]) { break false }
+                } else { true }
+                if all {
+                    let v = cell_value(b, mut c, target.top + dr, target.left + dc)
+                    if v is .Err(e) { return .Err(e) }
+                    if v is .Num(n) { hits.push(n) }
+                }
+            }
+        }
+        if hits.is_empty() { return if name == "AVERAGEIFS" { .Err(.Div0) } else { .Ok(.Num(0.0)) } }
+        if name == "AVERAGEIFS" { return ok_num(mean(hits)) }
+        let m = hits[0]
+        for x in hits { if (name == "MAXIFS" && x > m) || (name == "MINIFS" && x < m) { m = x } }
+        return .Ok(.Num(m))
+    }
+    if is_in(name, ["AVEDEV", "DEVSQ", "GEOMEAN", "HARMEAN", "KURT", "SKEW", "SKEW.P"]) {
+        let ns = numbers(b, mut c, f, args)?
+        let n = ns.len().to_f64()
+        if ns.is_empty() { return .Err(.Num) }
+        if name == "DEVSQ" { return ok_num(devsq(ns)) }
+        let m = mean(ns)
+        if name == "AVEDEV" {
+            let t = 0.0
+            for x in ns { t += std.f64.abs(x - m) }
+            return ok_num(t / n)
+        }
+        if name == "GEOMEAN" || name == "HARMEAN" {
+            let t = 0.0
+            for x in ns {
+                if x <= 0.0 { return .Err(.Num) }
+                t += if name == "GEOMEAN" { std.f64.ln(x) } else { 1.0 / x }
+            }
+            return ok_num(if name == "GEOMEAN" { std.f64.exp(t / n) } else { n / t })
+        }
+        let s2 = devsq(ns) / (if name == "SKEW.P" { n } else { n - 1.0 })
+        let s = std.f64.sqrt(s2)
+        if s == 0.0 { return .Err(.Div0) }
+        let t3 = 0.0
+        let t4 = 0.0
+        for x in ns {
+            let z = (x - m) / s
+            t3 += z * z * z
+            t4 += z * z * z * z
+        }
+        if name == "SKEW.P" { return ok_num(t3 / n) }
+        if name == "SKEW" {
+            if n < 3.0 { return .Err(.Div0) }
+            return ok_num(n / ((n - 1.0) * (n - 2.0)) * t3)
+        }
+        if n < 4.0 { return .Err(.Div0) }
+        return ok_num(n * (n + 1.0) / ((n - 1.0) * (n - 2.0) * (n - 3.0)) * t4 - 3.0 * (n - 1.0) * (n - 1.0) / ((n - 2.0) * (n - 3.0)))
+    }
+    if is_in(name, ["CORREL", "PEARSON", "COVAR", "COVARIANCE.P", "COVARIANCE.S", "SLOPE", "INTERCEPT", "RSQ", "STEYX"]) {
+        need(args, 2, 2)?
+        // SLOPE, INTERCEPT, RSQ and STEYX take (known_y, known_x).
+        let (ys, xs) = pairs(b, mut c, f, args[0], args[1])?
+        let n = xs.len().to_f64()
+        if n < 1.0 { return .Err(.Div0) }
+        let mx = mean(xs)
+        let my = mean(ys)
+        let sxy = 0.0
+        let sxx = 0.0
+        let syy = 0.0
+        for k in 0..xs.len() {
+            sxy += (xs[k] - mx) * (ys[k] - my)
+            sxx += (xs[k] - mx) * (xs[k] - mx)
+            syy += (ys[k] - my) * (ys[k] - my)
+        }
+        if name == "COVAR" || name == "COVARIANCE.P" { return ok_num(sxy / n) }
+        if name == "COVARIANCE.S" {
+            if n < 2.0 { return .Err(.Div0) }
+            return ok_num(sxy / (n - 1.0))
+        }
+        if sxx == 0.0 { return .Err(.Div0) }
+        if name == "SLOPE" { return ok_num(sxy / sxx) }
+        if name == "INTERCEPT" { return ok_num(my - sxy / sxx * mx) }
+        if name == "STEYX" {
+            if n < 3.0 { return .Err(.Div0) }
+            return ok_num(std.f64.sqrt((syy - sxy * sxy / sxx) / (n - 2.0)))
+        }
+        if syy == 0.0 { return .Err(.Div0) }
+        let r = sxy / std.f64.sqrt(sxx * syy)
+        return ok_num(if name == "RSQ" { r * r } else { r })
+    }
+    if name == "FORECAST" || name == "FORECAST.LINEAR" {
+        need(args, 3, 3)?
+        let x = num_arg(b, mut c, f, args[0])?
+        let (ys, xs) = pairs(b, mut c, f, args[1], args[2])?
+        if xs.is_empty() { return .Err(.Div0) }
+        let mx = mean(xs)
+        let my = mean(ys)
+        let sxy = 0.0
+        let sxx = 0.0
+        for k in 0..xs.len() {
+            sxy += (xs[k] - mx) * (ys[k] - my)
+            sxx += (xs[k] - mx) * (xs[k] - mx)
+        }
+        if sxx == 0.0 { return .Err(.Div0) }
+        return ok_num(my + sxy / sxx * (x - mx))
+    }
+    if name == "STANDARDIZE" {
+        need(args, 3, 3)?
+        let x = num_arg(b, mut c, f, args[0])?
+        let m = num_arg(b, mut c, f, args[1])?
+        let s = num_arg(b, mut c, f, args[2])?
+        if s <= 0.0 { return .Err(.Num) }
+        return ok_num((x - m) / s)
+    }
+    if name == "TRIMMEAN" {
+        need(args, 2, 2)?
+        let v = sorted(nums_in(b, mut c, f, args[0])?)
+        let p = num_arg(b, mut c, f, args[1])?
+        if p < 0.0 || p >= 1.0 || v.is_empty() { return .Err(.Num) }
+        let cut = (std.f64.floor(v.len().to_f64() * p / 2.0)).to_u64()
+        let t = 0.0
+        for k in cut..v.len() - cut { t += v[k] }
+        return ok_num(t / (v.len() - 2 * cut).to_f64())
+    }
+    if name == "NORM.DIST" || name == "NORMDIST" {
+        need(args, 4, 4)?
+        let x = num_arg(b, mut c, f, args[0])?
+        let m = num_arg(b, mut c, f, args[1])?
+        let s = num_arg(b, mut c, f, args[2])?
+        let cum = bool_arg(b, mut c, f, args[3])?
+        if s <= 0.0 { return .Err(.Num) }
+        let z = (x - m) / s
+        return ok_num(if cum { norm_cdf(z) } else { norm_pdf(z) / s })
+    }
+    if name == "NORM.S.DIST" {
+        need(args, 2, 2)?
+        let z = num_arg(b, mut c, f, args[0])?
+        return ok_num(if bool_arg(b, mut c, f, args[1])? { norm_cdf(z) } else { norm_pdf(z) })
+    }
+    if name == "NORM.INV" || name == "NORMINV" {
+        need(args, 3, 3)?
+        let p = num_arg(b, mut c, f, args[0])?
+        let m = num_arg(b, mut c, f, args[1])?
+        let s = num_arg(b, mut c, f, args[2])?
+        if p <= 0.0 || p >= 1.0 || s <= 0.0 { return .Err(.Num) }
+        return ok_num(m + s * norm_inv(p))
+    }
+    if name == "EXPON.DIST" || name == "EXPONDIST" {
+        need(args, 3, 3)?
+        let x = num_arg(b, mut c, f, args[0])?
+        let l = num_arg(b, mut c, f, args[1])?
+        if x < 0.0 || l <= 0.0 { return .Err(.Num) }
+        return ok_num(if bool_arg(b, mut c, f, args[2])? { 1.0 - std.f64.exp(0.0 - l * x) } else { l * std.f64.exp(0.0 - l * x) })
+    }
+    if name == "POISSON.DIST" || name == "POISSON" {
+        need(args, 3, 3)?
+        let x = std.f64.trunc(num_arg(b, mut c, f, args[0])?)
+        let m = num_arg(b, mut c, f, args[1])?
+        if x < 0.0 || m < 0.0 { return .Err(.Num) }
+        let cum = bool_arg(b, mut c, f, args[2])?
+        let t = 0.0
+        let k = if cum { 0.0 } else { x }
+        while k <= x {
+            t += std.f64.exp(0.0 - m) * std.f64.pow(m, k) / fact(k)
+            k += 1.0
+        }
+        return ok_num(t)
+    }
+    if name == "BINOM.DIST" || name == "BINOMDIST" {
+        need(args, 4, 4)?
+        let x = std.f64.trunc(num_arg(b, mut c, f, args[0])?)
+        let n = std.f64.trunc(num_arg(b, mut c, f, args[1])?)
+        let p = num_arg(b, mut c, f, args[2])?
+        if x < 0.0 || x > n || p < 0.0 || p > 1.0 { return .Err(.Num) }
+        let cum = bool_arg(b, mut c, f, args[3])?
+        let t = 0.0
+        let k = if cum { 0.0 } else { x }
+        while k <= x {
+            t += combin(n, k) * std.f64.pow(p, k) * std.f64.pow(1.0 - p, n - k)
+            k += 1.0
+        }
+        return ok_num(t)
+    }
+    if name == "SUBTOTAL" {
+        if args.len() < 2 { return .Err(.Value) }
+        let code = std.f64.trunc(num_arg(b, mut c, f, args[0])?)
+        let k = if code > 100.0 { code - 100.0 } else { code }
+        let names = ["AVERAGE", "COUNT", "COUNTA", "MAX", "MIN", "PRODUCT", "STDEV", "STDEVP", "SUM", "VAR", "VARP"]
+        if k < 1.0 || k > 11.0 { return .Err(.Value) }
+        let rest: Vec<u64> = []
+        for i in 1..args.len() { rest.push(args[i]) }
+        return call(b, mut c, f, names[k.to_u64() - 1], rest)
+    }
+    // ---------- text ----------
+    if name == "PROPER" {
+        need(args, 1, 1)?
+        return .Ok(.Str(proper(text_arg(b, mut c, f, args[0])?)))
+    }
+    if name == "REPT" {
+        need(args, 2, 2)?
+        let t = text_arg(b, mut c, f, args[0])?
+        let n = std.f64.trunc(num_arg(b, mut c, f, args[1])?)
+        if n < 0.0 || n * t.len().to_f64() > 32767.0 { return .Err(.Value) }
+        return .Ok(.Str(std.text.repeat(t, n.to_u64())))
+    }
+    if name == "EXACT" {
+        need(args, 2, 2)?
+        return .Ok(.Bool(text_arg(b, mut c, f, args[0])? == text_arg(b, mut c, f, args[1])?))
+    }
+    if name == "CHAR" || name == "UNICHAR" {
+        need(args, 1, 1)?
+        let n = std.f64.trunc(num_arg(b, mut c, f, args[0])?)
+        if name == "CHAR" {
+            if n < 1.0 || n > 255.0 { return .Err(.Value) }
+            let s = ""
+            std.text.push_char(mut s, std.text.windows_1252_char(n.to_u8()))
+            return .Ok(.Str(s))
+        }
+        if n < 1.0 || n > 1114111.0 || (n >= 55296.0 && n <= 57343.0) { return .Err(.Value) }
+        return .Ok(.Str(std.text.from_scalar(n.to_u32())))
+    }
+    if name == "CODE" || name == "UNICODE" {
+        need(args, 1, 1)?
+        let t = text_arg(b, mut c, f, args[0])?
+        for ch in t.chars() {
+            let u: u32 = ch
+            if name == "CODE" && u > 255 {
+                for k in 128..256u64 {
+                    if std.text.windows_1252_char(k.to_u8()) == ch { return .Ok(.Num(k.to_f64())) }
+                }
+                return .Ok(.Num(63.0))
+            }
+            return .Ok(.Num(u.to_f64()))
+        }
+        return .Err(.Value)
+    }
+    if name == "CLEAN" {
+        need(args, 1, 1)?
+        let t = text_arg(b, mut c, f, args[0])?
+        let out = ""
+        for ch in t.chars() {
+            let u: u32 = ch
+            if u >= 32 { std.text.push_char(mut out, ch) }
+        }
+        return .Ok(.Str(out))
+    }
+    if name == "REPLACE" {
+        need(args, 4, 4)?
+        let t = text_arg(b, mut c, f, args[0])?
+        let start = std.f64.trunc(num_arg(b, mut c, f, args[1])?)
+        let n = std.f64.trunc(num_arg(b, mut c, f, args[2])?)
+        let new = text_arg(b, mut c, f, args[3])?
+        if start < 1.0 || n < 0.0 { return .Err(.Value) }
+        let total = std.text.char_count(t)
+        let s0 = start.to_u64() - 1
+        let out = char_slice(t, 0, s0)
+        out.push(new)
+        out.push(char_slice(t, s0 + n.to_u64(), total))
+        return .Ok(.Str(out))
+    }
+    if name == "TEXTBEFORE" || name == "TEXTAFTER" {
+        need(args, 2, 6)?
+        let t = text_arg(b, mut c, f, args[0])?
+        let d = text_arg(b, mut c, f, args[1])?
+        let n = std.f64.trunc(opt_num(b, mut c, f, args, 2, 1.0)?)
+        let nocase = opt_num(b, mut c, f, args, 3, 0.0)? != 0.0
+        let match_end = opt_num(b, mut c, f, args, 4, 0.0)? != 0.0
+        if n == 0.0 || std.f64.abs(n) > t.len().to_f64() + 1.0 { return .Err(.Value) }
+        let hit = nth_match(t, d, n.to_i64(), nocase)
+        let span = if hit is .Some(h) { Option<(u64, u64)>.Some(h) } else if match_end { if n > 0.0 { Option<(u64, u64)>.Some((t.len(), t.len())) } else { Option<(u64, u64)>.Some((0, 0)) } } else { Option<(u64, u64)>.None }
+        let .Some(sp) = span else {
+            if args.len() > 5 { return .Ok(scalar(b, mut c, f, args[5])) }
+            return .Err(.NA)
+        }
+        return .Ok(.Str(if name == "TEXTBEFORE" { t[0..sp.0].clone() } else { t[sp.1..t.len()].clone() }))
+    }
+    if name == "FIXED" || name == "DOLLAR" {
+        need(args, 1, 3)?
+        let x = num_arg(b, mut c, f, args[0])?
+        let d = std.f64.trunc(opt_num(b, mut c, f, args, 1, 2.0)?)
+        let no_commas = name == "FIXED" && args.len() > 2 && bool_arg(b, mut c, f, args[2])?
+        let dd = if d < 0.0 { 0.0 } else { std.f64.min(d, 15.0) }
+        let r = if d < 0.0 { round_to(x, d, "ROUND") } else { x }
+        let code = if no_commas { "0" } else { "#,##0" }
+        let fmt = if dd > 0.0 { "$code.${std.text.repeat("0", dd.to_u64())}" } else { code.clone() }
+        if name == "DOLLAR" { return .Ok(.Str(format_text(r, "$$${fmt}_);($$${fmt})"))) }
+        return .Ok(.Str(format_text(r, fmt)))
+    }
+    if name == "T" {
+        need(args, 1, 1)?
+        let v = scalar(b, mut c, f, args[0])
+        return match v { .Str(s) => .Ok(.Str(s)), .Err(e) => .Err(e), _ => .Ok(.Str("")) }
+    }
+    if name == "N" {
+        need(args, 1, 1)?
+        let v = scalar(b, mut c, f, args[0])
+        return match v { .Num(n) => .Ok(.Num(n)), .Bool(x) => .Ok(.Num(if x { 1.0 } else { 0.0 })), .Err(e) => .Err(e), _ => .Ok(.Num(0.0)) }
+    }
+    if name == "NUMBERVALUE" {
+        need(args, 1, 3)?
+        let t = text_arg(b, mut c, f, args[0])?
+        let dec = if args.len() > 1 { text_arg(b, mut c, f, args[1])? } else { "." }
+        let grp = if args.len() > 2 { text_arg(b, mut c, f, args[2])? } else { "," }
+        let s = std.text.replace(std.text.replace(t, " ", ""), grp, "")
+        let s2 = if dec != "." { std.text.replace(s, dec, ".") } else { s }
+        if s2.is_empty() { return .Ok(.Num(0.0)) }
+        return match parse_number(s2) { .Some(n) => .Ok(.Num(n)), .None => .Err(.Value) }
+    }
+    if name == "VALUETOTEXT" {
+        need(args, 1, 2)?
+        let v = scalar(b, mut c, f, args[0])
+        return .Ok(.Str(display(v)))
+    }
+    if name == "HYPERLINK" {
+        need(args, 1, 2)?
+        return .Ok(scalar(b, mut c, f, args[if args.len() > 1 { 1 } else { 0 }]))
+    }
+    // ---------- dates ----------
+    if name == "EDATE" || name == "EOMONTH" {
+        need(args, 2, 2)?
+        let s = num_arg(b, mut c, f, args[0])?
+        let m = num_arg(b, mut c, f, args[1])?
+        return ok_num(add_months(s, m, name == "EOMONTH")?)
+    }
+    if name == "WEEKDAY" {
+        need(args, 1, 2)?
+        let s = num_arg(b, mut c, f, args[0])?
+        let ty = std.f64.trunc(opt_num(b, mut c, f, args, 1, 1.0)?).to_i64()
+        if s < 0.0 { return .Err(.Num) }
+        let w = weekday_sun(std.f64.floor(s).to_i64())
+        let mon1 = (w + 5) % 7 + 1
+        let r = if ty == 1 { w } else if ty == 2 { mon1 } else if ty == 3 { mon1 - 1 } else if ty >= 11 && ty <= 17 { (mon1 - 1 - (ty - 11) + 7) % 7 + 1 } else { return .Err(.Num) }
+        return .Ok(.Num(r.to_f64()))
+    }
+    if name == "WEEKNUM" || name == "ISOWEEKNUM" {
+        need(args, 1, 2)?
+        let s = std.f64.floor(num_arg(b, mut c, f, args[0])?).to_i64()
+        let ty = if name == "ISOWEEKNUM" { 21 } else { std.f64.trunc(opt_num(b, mut c, f, args, 1, 1.0)?).to_i64() }
+        if ty == 21 {
+            let mon1 = (weekday_sun(s) + 5) % 7 + 1
+            let thu = s - mon1 + 4
+            let (y, _, _) = civil(thu)
+            return .Ok(.Num(((thu - date_serial(y, 1, 1)) / 7 + 1).to_f64()))
+        }
+        // Start day as 1 = Sunday ... 7 = Saturday.
+        let start = if ty == 1 || ty == 17 { 1 } else if ty == 2 || ty == 11 { 2 } else if ty >= 12 && ty <= 16 { ty - 9 } else { return .Err(.Num) }
+        let (y, _, _) = civil(s)
+        let jan1 = date_serial(y, 1, 1)
+        let off = (weekday_sun(jan1) - start + 7) % 7
+        return .Ok(.Num(((s - jan1 + off) / 7 + 1).to_f64()))
+    }
+    if name == "NETWORKDAYS" || name == "NETWORKDAYS.INTL" {
+        need(args, 2, 4)?
+        let a = std.f64.floor(num_arg(b, mut c, f, args[0])?).to_i64()
+        let z = std.f64.floor(num_arg(b, mut c, f, args[1])?).to_i64()
+        let intl = name.ends_with(".INTL")
+        let mask: Vec<bool> = if intl && args.len() > 2 { weekend_mask(scalar(b, mut c, f, args[2]))? } else { [false, false, false, false, false, true, true] }
+        let hol = holidays_of(b, mut c, f, args, if intl { 3 } else { 2 })?
+        return .Ok(.Num(networkdays(a, z, mask, hol)))
+    }
+    if name == "WORKDAY" || name == "WORKDAY.INTL" {
+        need(args, 2, 4)?
+        let a = std.f64.floor(num_arg(b, mut c, f, args[0])?).to_i64()
+        let n = std.f64.trunc(num_arg(b, mut c, f, args[1])?).to_i64()
+        let intl = name.ends_with(".INTL")
+        let mask: Vec<bool> = if intl && args.len() > 2 { weekend_mask(scalar(b, mut c, f, args[2]))? } else { [false, false, false, false, false, true, true] }
+        let hol = holidays_of(b, mut c, f, args, if intl { 3 } else { 2 })?
+        return .Ok(.Num(workday(a, n, mask, hol).to_f64()))
+    }
+    if name == "DATEDIF" {
+        need(args, 3, 3)?
+        let a = std.f64.floor(num_arg(b, mut c, f, args[0])?).to_i64()
+        let z = std.f64.floor(num_arg(b, mut c, f, args[1])?).to_i64()
+        let unit = std.text.upper(text_arg(b, mut c, f, args[2])?)
+        if a > z { return .Err(.Num) }
+        let (y1, m1, d1) = civil(a)
+        let (y2, m2, d2) = civil(z)
+        let months = (y2 - y1) * 12 + m2 - m1 - (if d2 < d1 { 1 } else { 0 })
+        let r = if unit == "Y" { months / 12 } else if unit == "M" { months } else if unit == "D" { z - a } else if unit == "YM" { months % 12 } else if unit == "MD" {
+            if d2 >= d1 { d2 - d1 } else { last_day(if m2 == 1 { y2 - 1 } else { y2 }, if m2 == 1 { 12 } else { m2 - 1 }) - d1 + d2 }
+        } else if unit == "YD" {
+            let yy = if m2 > m1 || (m2 == m1 && d2 >= d1) { y2 } else { y2 - 1 }
+            z - date_serial(yy, m1, d1)
+        } else { return .Err(.Num) }
+        return .Ok(.Num(r.to_f64()))
+    }
+    if name == "DAYS" {
+        need(args, 2, 2)?
+        let z = num_arg(b, mut c, f, args[0])?
+        let a = num_arg(b, mut c, f, args[1])?
+        return ok_num(std.f64.floor(z) - std.f64.floor(a))
+    }
+    if name == "DAYS360" {
+        need(args, 2, 3)?
+        let a = std.f64.floor(num_arg(b, mut c, f, args[0])?).to_i64()
+        let z = std.f64.floor(num_arg(b, mut c, f, args[1])?).to_i64()
+        let euro = args.len() > 2 && bool_arg(b, mut c, f, args[2])?
+        return .Ok(.Num(days360(a, z, euro)))
+    }
+    if name == "YEARFRAC" {
+        need(args, 2, 3)?
+        let a = std.f64.floor(num_arg(b, mut c, f, args[0])?).to_i64()
+        let z = std.f64.floor(num_arg(b, mut c, f, args[1])?).to_i64()
+        let basis = std.f64.trunc(opt_num(b, mut c, f, args, 2, 0.0)?).to_i64()
+        return ok_num(yearfrac(a, z, basis)?)
+    }
+    if name == "HOUR" || name == "MINUTE" || name == "SECOND" {
+        need(args, 1, 1)?
+        let v = val_arg(b, mut c, f, args[0])?
+        let x = match v { .Str(s) => { if parse_time(s) is .Some(t) { t } else { to_num(.Str(s.clone()))? } }, _ => to_num(v)? }
+        if x < 0.0 { return .Err(.Num) }
+        let secs = std.f64.round(std.f64.rem_euclid(x, 1.0) * 86400.0)
+        let r = if name == "HOUR" { std.f64.floor(secs / 3600.0) } else if name == "MINUTE" { std.f64.floor(std.f64.rem_euclid(secs, 3600.0) / 60.0) } else { std.f64.rem_euclid(secs, 60.0) }
+        return .Ok(.Num(std.f64.rem_euclid(r, 24.0 * 3600.0)))
+    }
+    if name == "TIME" {
+        need(args, 3, 3)?
+        let h = std.f64.trunc(num_arg(b, mut c, f, args[0])?)
+        let m = std.f64.trunc(num_arg(b, mut c, f, args[1])?)
+        let s = std.f64.trunc(num_arg(b, mut c, f, args[2])?)
+        let t = h * 3600.0 + m * 60.0 + s
+        if t < 0.0 { return .Err(.Num) }
+        return ok_num(std.f64.rem_euclid(t, 86400.0) / 86400.0)
+    }
+    if name == "DATEVALUE" {
+        need(args, 1, 1)?
+        let t = text_arg(b, mut c, f, args[0])?
+        return match parse_date(t) { .Some(d) => .Ok(.Num(d.to_f64())), .None => .Err(.Value) }
+    }
+    if name == "TIMEVALUE" {
+        need(args, 1, 1)?
+        let t = text_arg(b, mut c, f, args[0])?
+        return match parse_time(t) { .Some(d) => .Ok(.Num(d)), .None => .Err(.Value) }
+    }
+    // ---------- lookup ----------
+    if name == "CHOOSE" {
+        if args.len() < 2 { return .Err(.Value) }
+        let i = std.f64.trunc(num_arg(b, mut c, f, args[0])?)
+        if i < 1.0 || i >= args.len().to_f64() { return .Err(.Value) }
+        return .Ok(scalar(b, mut c, f, args[i.to_u64()]))
+    }
+    if name == "ROW" || name == "COLUMN" {
+        need(args, 0, 1)?
+        if args.is_empty() { return .Ok(.Num((if name == "ROW" { c.here.row % STRIDE } else { c.here.col } + 1).to_f64())) }
+        let r = area_arg(b, mut c, f, args[0])?
+        return .Ok(.Num((if name == "ROW" { r.top % STRIDE } else { r.left } + 1).to_f64()))
+    }
+    if name == "ROWS" || name == "COLUMNS" {
+        need(args, 1, 1)?
+        let r = area_arg(b, mut c, f, args[0])?
+        return .Ok(.Num((if name == "ROWS" { r.bottom - r.top } else { r.right - r.left } + 1).to_f64()))
+    }
+    if name == "AREAS" {
+        need(args, 1, 1)?
+        let _ = area_arg(b, mut c, f, args[0])?
+        return .Ok(.Num(1.0))
+    }
+    if name == "ADDRESS" {
+        need(args, 2, 5)?
+        let r = std.f64.trunc(num_arg(b, mut c, f, args[0])?)
+        let cl = std.f64.trunc(num_arg(b, mut c, f, args[1])?)
+        let abs = std.f64.trunc(opt_num(b, mut c, f, args, 2, 1.0)?)
+        let a1 = args.len() < 4 || scalar(b, mut c, f, args[3]) is .Empty || bool_arg(b, mut c, f, args[3])?
+        if r < 1.0 || cl < 1.0 || abs < 1.0 || abs > 4.0 { return .Err(.Value) }
+        let out = ""
+        if args.len() > 4 {
+            let sh = text_arg(b, mut c, f, args[4])?
+            out.push(sheet.model.quote_sheet(sh))
+            out.push("!")
+        }
+        let ar = abs == 1.0 || abs == 2.0
+        let ac = abs == 1.0 || abs == 3.0
+        if a1 {
+            out.push(ref_text(CellRef { row: r.to_u64() - 1, col: cl.to_u64() - 1, abs_row: ar, abs_col: ac }))
+        } else {
+            out.push(if ar { "R${r.to_u64()}" } else { "R[${r.to_u64()}]" })
+            out.push(if ac { "C${cl.to_u64()}" } else { "C[${cl.to_u64()}]" })
+        }
+        return .Ok(.Str(out))
+    }
+    if name == "LOOKUP" {
+        need(args, 2, 3)?
+        let key = val_arg(b, mut c, f, args[0])?
+        let r = area_arg(b, mut c, f, args[1])?
+        let tall = r.bottom - r.top >= r.right - r.left
+        let keys: Vec<sheet.formula.Value> = []
+        if tall {
+            for row in r.top..r.bottom + 1 { keys.push(cell_value(b, mut c, row, r.left)) }
+        } else {
+            for col in r.left..r.right + 1 { keys.push(cell_value(b, mut c, r.top, col)) }
+        }
+        let .Some(k) = find_key(key, keys, 1) else { return .Err(.NA) }
+        if args.len() == 3 {
+            let o = area_arg(b, mut c, f, args[2])?
+            let otall = o.bottom - o.top >= o.right - o.left
+            return .Ok(if otall { cell_value(b, mut c, o.top + k, o.left) } else { cell_value(b, mut c, o.top, o.left + k) })
+        }
+        return .Ok(if tall { cell_value(b, mut c, r.top + k, r.right) } else { cell_value(b, mut c, r.bottom, r.left + k) })
+    }
+    if name == "XMATCH" {
+        need(args, 2, 4)?
+        let key = val_arg(b, mut c, f, args[0])?
+        let keys = flat(b, mut c, f, args[1])
+        let mode = std.f64.trunc(opt_num(b, mut c, f, args, 2, 0.0)?).to_i64()
+        let rev = opt_num(b, mut c, f, args, 3, 1.0)? < 0.0
+        let best: Option<u64> = .None
+        for i0 in 0..keys.len() {
+            let i = if rev { keys.len() - 1 - i0 } else { i0 }
+            let v = keys[i]
+            if mode == 2 || mode == 0 {
+                let wild = mode == 2
+                if (wild && v is .Str(s) && key is .Str(k) && glob(std.text.lower(k), std.text.lower(s))) || (!wild && compare(v, key) == 0 && !(v is .Empty)) {
+                    best = .Some(i)
+                    break
+                }
+                continue
+            }
+            if v is .Empty || rank_of(v) != rank_of(key) { continue }
+            let cmp = compare(v, key)
+            if cmp == 0 {
+                best = .Some(i)
+                break
+            }
+            let better = if best is .Some(bi) { if mode < 0 { compare(v, keys[bi]) > 0 } else { compare(v, keys[bi]) < 0 } } else { true }
+            if ((mode < 0 && cmp < 0) || (mode > 0 && cmp > 0)) && better { best = .Some(i) }
+        }
+        return match best { .Some(i) => .Ok(.Num((i + 1).to_f64())), .None => .Err(.NA) }
+    }
+    // ---------- finance ----------
+    if name == "PMT" || name == "FV" || name == "PV" || name == "NPER" {
+        need(args, 3, 5)?
+        let r = num_arg(b, mut c, f, args[0])?
+        let a1 = num_arg(b, mut c, f, args[1])?
+        let a2 = num_arg(b, mut c, f, args[2])?
+        let a3 = opt_num(b, mut c, f, args, 3, 0.0)?
+        let ty = if opt_num(b, mut c, f, args, 4, 0.0)? != 0.0 { 1.0 } else { 0.0 }
+        if name == "PMT" { return ok_num(pmt_of(r, a1, a2, a3, ty)) }
+        if name == "FV" { return ok_num(fv_of(r, a1, a2, a3, ty)) }
+        if name == "PV" {
+            if r == 0.0 { return ok_num(0.0 - (a3 + a2 * a1)) }
+            let g = std.f64.pow(1.0 + r, a1)
+            return ok_num(0.0 - (a3 + a2 * (1.0 + r * ty) * (g - 1.0) / r) / g)
+        }
+        // NPER(rate, pmt, pv, fv, type)
+        if r == 0.0 {
+            if a1 == 0.0 { return .Err(.Num) }
+            return ok_num(0.0 - (a2 + a3) / a1)
+        }
+        let num_ = a1 * (1.0 + r * ty) - a3 * r
+        let den = a1 * (1.0 + r * ty) + a2 * r
+        if num_ / den <= 0.0 { return .Err(.Num) }
+        return ok_num(std.f64.ln(num_ / den) / std.f64.ln(1.0 + r))
+    }
+    if name == "IPMT" || name == "PPMT" {
+        need(args, 4, 6)?
+        let r = num_arg(b, mut c, f, args[0])?
+        let per = num_arg(b, mut c, f, args[1])?
+        let n = num_arg(b, mut c, f, args[2])?
+        let pv = num_arg(b, mut c, f, args[3])?
+        let fv = opt_num(b, mut c, f, args, 4, 0.0)?
+        let ty = if opt_num(b, mut c, f, args, 5, 0.0)? != 0.0 { 1.0 } else { 0.0 }
+        if per < 1.0 || per > n { return .Err(.Num) }
+        let i = ipmt_of(r, per, n, pv, fv, ty)
+        return ok_num(if name == "IPMT" { i } else { pmt_of(r, n, pv, fv, ty) - i })
+    }
+    if name == "CUMIPMT" || name == "CUMPRINC" {
+        need(args, 6, 6)?
+        let r = num_arg(b, mut c, f, args[0])?
+        let n = num_arg(b, mut c, f, args[1])?
+        let pv = num_arg(b, mut c, f, args[2])?
+        let s = std.f64.trunc(num_arg(b, mut c, f, args[3])?)
+        let e = std.f64.trunc(num_arg(b, mut c, f, args[4])?)
+        let ty = num_arg(b, mut c, f, args[5])?
+        if r <= 0.0 || n <= 0.0 || pv <= 0.0 || s < 1.0 || e < s || e > n || (ty != 0.0 && ty != 1.0) { return .Err(.Num) }
+        let t = 0.0
+        let p = s
+        while p <= e {
+            let i = ipmt_of(r, p, n, pv, 0.0, ty)
+            t += if name == "CUMIPMT" { i } else { pmt_of(r, n, pv, 0.0, ty) - i }
+            p += 1.0
+        }
+        return ok_num(t)
+    }
+    if name == "NPV" {
+        if args.len() < 2 { return .Err(.Value) }
+        let r = num_arg(b, mut c, f, args[0])?
+        let rest: Vec<u64> = []
+        for i in 1..args.len() { rest.push(args[i]) }
+        let vs = numbers(b, mut c, f, rest)?
+        let t = 0.0
+        for i in 0..vs.len() { t += vs[i] / std.f64.pow(1.0 + r, (i + 1).to_f64()) }
+        return ok_num(t)
+    }
+    if name == "IRR" {
+        need(args, 1, 2)?
+        let vs = nums_in(b, mut c, f, args[0])?
+        let guess = opt_num(b, mut c, f, args, 1, 0.1)?
+        let pos = for v in vs { if v > 0.0 { break true } } else { false }
+        let neg = for v in vs { if v < 0.0 { break true } } else { false }
+        if !pos || !neg { return .Err(.Num) }
+        return ok_num(newton(guess, 0, vs, [])?)
+    }
+    if name == "RATE" {
+        need(args, 3, 6)?
+        let n = num_arg(b, mut c, f, args[0])?
+        let pmt = num_arg(b, mut c, f, args[1])?
+        let pv = num_arg(b, mut c, f, args[2])?
+        let fv = opt_num(b, mut c, f, args, 3, 0.0)?
+        let ty = if opt_num(b, mut c, f, args, 4, 0.0)? != 0.0 { 1.0 } else { 0.0 }
+        let guess = opt_num(b, mut c, f, args, 5, 0.1)?
+        return ok_num(newton(guess, 2, [], [n, pmt, pv, fv, ty])?)
+    }
+    if name == "XNPV" || name == "XIRR" {
+        need(args, 2, 3)?
+        let r0 = if name == "XNPV" { num_arg(b, mut c, f, args[0])? } else { 0.0 }
+        let vi = if name == "XNPV" { args[1] } else { args[0] }
+        let di = if name == "XNPV" { args[2] } else { args[1] }
+        if name == "XNPV" && args.len() != 3 { return .Err(.Value) }
+        let vs = nums_in(b, mut c, f, vi)?
+        let ds = nums_in(b, mut c, f, di)?
+        if vs.len() != ds.len() || vs.is_empty() { return .Err(.Num) }
+        if name == "XNPV" { return ok_num(root_fn(1, r0, vs, ds)) }
+        let guess = opt_num(b, mut c, f, args, 2, 0.1)?
+        return ok_num(newton(guess, 1, vs, ds)?)
+    }
+    if name == "MIRR" {
+        need(args, 3, 3)?
+        let vs = nums_in(b, mut c, f, args[0])?
+        let fr = num_arg(b, mut c, f, args[1])?
+        let rr = num_arg(b, mut c, f, args[2])?
+        let n = vs.len().to_f64()
+        let pv_neg = 0.0
+        let fv_pos = 0.0
+        for i in 0..vs.len() {
+            let k = i.to_f64()
+            if vs[i] < 0.0 { pv_neg += vs[i] / std.f64.pow(1.0 + fr, k) } else { fv_pos += vs[i] * std.f64.pow(1.0 + rr, n - 1.0 - k) }
+        }
+        if pv_neg == 0.0 || fv_pos == 0.0 { return .Err(.Div0) }
+        return ok_num(std.f64.pow(0.0 - fv_pos / pv_neg, 1.0 / (n - 1.0)) - 1.0)
+    }
+    if name == "SLN" {
+        need(args, 3, 3)?
+        let cost = num_arg(b, mut c, f, args[0])?
+        let salvage = num_arg(b, mut c, f, args[1])?
+        let life = num_arg(b, mut c, f, args[2])?
+        if life == 0.0 { return .Err(.Div0) }
+        return ok_num((cost - salvage) / life)
+    }
+    if name == "SYD" {
+        need(args, 4, 4)?
+        let cost = num_arg(b, mut c, f, args[0])?
+        let salvage = num_arg(b, mut c, f, args[1])?
+        let life = num_arg(b, mut c, f, args[2])?
+        let per = num_arg(b, mut c, f, args[3])?
+        if life <= 0.0 || per < 1.0 || per > life { return .Err(.Num) }
+        return ok_num((cost - salvage) * (life - per + 1.0) * 2.0 / (life * (life + 1.0)))
+    }
+    if name == "DDB" {
+        need(args, 4, 5)?
+        let cost = num_arg(b, mut c, f, args[0])?
+        let salvage = num_arg(b, mut c, f, args[1])?
+        let life = num_arg(b, mut c, f, args[2])?
+        let per = num_arg(b, mut c, f, args[3])?
+        let fac = opt_num(b, mut c, f, args, 4, 2.0)?
+        if life <= 0.0 || per < 1.0 || per > life || cost < 0.0 || salvage < 0.0 || fac <= 0.0 { return .Err(.Num) }
+        let book = cost
+        let dep = 0.0
+        let p = 1.0
+        while p <= per {
+            dep = std.f64.min(book * fac / life, std.f64.max(0.0, book - salvage))
+            book -= dep
+            p += 1.0
+        }
+        return ok_num(dep)
+    }
+    if name == "DB" {
+        need(args, 4, 5)?
+        let cost = num_arg(b, mut c, f, args[0])?
+        let salvage = num_arg(b, mut c, f, args[1])?
+        let life = num_arg(b, mut c, f, args[2])?
+        let per = std.f64.trunc(num_arg(b, mut c, f, args[3])?)
+        let month = std.f64.trunc(opt_num(b, mut c, f, args, 4, 12.0)?)
+        if cost < 0.0 || salvage < 0.0 || life <= 0.0 || per < 1.0 || month < 1.0 || month > 12.0 || per > life + 1.0 || cost == 0.0 { return .Err(.Num) }
+        let rate = round_to(1.0 - std.f64.pow(salvage / cost, 1.0 / life), 3.0, "ROUND")
+        let total = 0.0
+        let dep = cost * rate * month / 12.0
+        if per == 1.0 { return ok_num(dep) }
+        total = dep
+        let p = 2.0
+        while p <= per {
+            dep = if p == life + 1.0 { (cost - total) * rate * (12.0 - month) / 12.0 } else { (cost - total) * rate }
+            total += dep
+            p += 1.0
+        }
+        return ok_num(dep)
+    }
+    if name == "EFFECT" || name == "NOMINAL" {
+        need(args, 2, 2)?
+        let r = num_arg(b, mut c, f, args[0])?
+        let p = std.f64.trunc(num_arg(b, mut c, f, args[1])?)
+        if r <= 0.0 || p < 1.0 { return .Err(.Num) }
+        return ok_num(if name == "EFFECT" { std.f64.pow(1.0 + r / p, p) - 1.0 } else { p * (std.f64.pow(1.0 + r, 1.0 / p) - 1.0) })
+    }
+    if name == "RRI" || name == "PDURATION" {
+        need(args, 3, 3)?
+        let a = num_arg(b, mut c, f, args[0])?
+        let pv = num_arg(b, mut c, f, args[1])?
+        let fv = num_arg(b, mut c, f, args[2])?
+        if a <= 0.0 || pv <= 0.0 || fv < 0.0 { return .Err(.Num) }
+        return ok_num(if name == "RRI" { std.f64.pow(fv / pv, 1.0 / a) - 1.0 } else { (std.f64.ln(fv) - std.f64.ln(pv)) / std.f64.ln(1.0 + a) })
+    }
+    if name == "FVSCHEDULE" {
+        need(args, 2, 2)?
+        let p = num_arg(b, mut c, f, args[0])?
+        let t = p
+        for r in nums_in(b, mut c, f, args[1])? { t *= 1.0 + r }
+        return ok_num(t)
+    }
+    if name == "ISPMT" {
+        need(args, 4, 4)?
+        let r = num_arg(b, mut c, f, args[0])?
+        let per = num_arg(b, mut c, f, args[1])?
+        let n = num_arg(b, mut c, f, args[2])?
+        let pv = num_arg(b, mut c, f, args[3])?
+        if n == 0.0 { return .Err(.Div0) }
+        return ok_num(pv * r * (per / n - 1.0))
+    }
+    // ---------- information and logic ----------
+    if name == "ISLOGICAL" || name == "ISNONTEXT" {
+        need(args, 1, 1)?
+        let v = scalar(b, mut c, f, args[0])
+        return .Ok(.Bool(if name == "ISLOGICAL" { v is .Bool(_) } else { !(v is .Str(_)) }))
+    }
+    if name == "ISREF" {
+        need(args, 1, 1)?
+        return .Ok(.Bool(f.nodes[args[0]] is .Ref(_) || f.nodes[args[0]] is .Area { .. }))
+    }
+    if name == "TYPE" {
+        need(args, 1, 1)?
+        if eval(b, mut c, f, args[0]) is .A(r) {
+            if r.top != r.bottom || r.left != r.right { return .Ok(.Num(64.0)) }
+        }
+        let v = scalar(b, mut c, f, args[0])
+        return .Ok(.Num(match v { .Str(_) => 2.0, .Bool(_) => 4.0, .Err(_) => 16.0, _ => 1.0 }))
+    }
+    if name == "ERROR.TYPE" {
+        need(args, 1, 1)?
+        let v = scalar(b, mut c, f, args[0])
+        let .Err(e) = v else { return .Err(.NA) }
+        return .Ok(.Num(match e { .Div0 => 2.0, .Value => 3.0, .Ref => 4.0, .Name => 5.0, .Num => 6.0, .NA => 7.0, _ => 8.0 }))
+    }
+    if name == "IFNA" {
+        need(args, 2, 2)?
+        let v = scalar(b, mut c, f, args[0])
+        if v is .Err(e) && e == ErrKind.NA { return .Ok(scalar(b, mut c, f, args[1])) }
+        return .Ok(v)
+    }
+    if name == "SWITCH" {
+        if args.len() < 3 { return .Err(.Value) }
+        let v = val_arg(b, mut c, f, args[0])?
+        let k: u64 = 1
+        while k + 1 < args.len() {
+            let w = scalar(b, mut c, f, args[k])
+            if w is .Err(e) { return .Err(e) }
+            if compare(v, w) == 0 && rank_of(v) == rank_of(w) { return .Ok(scalar(b, mut c, f, args[k + 1])) }
+            k += 2
+        }
+        if k < args.len() { return .Ok(scalar(b, mut c, f, args[k])) }
+        return .Err(.NA)
+    }
+    if name == "TRUE" || name == "FALSE" {
+        need(args, 0, 0)?
+        return .Ok(.Bool(name == "TRUE"))
+    }
+    .Err(.Name)
+}
+
+/// OFFSET and INDIRECT give a range, so SUM(OFFSET(...)) works.
+pub fn ref_call(b: sheet.formula.Book, mut c: sheet.formula.Cache, f: sheet.formula.Formula, name: str, args: Vec<u64>) -> sheet.formula.Val {
+    match ref_call_inner(b, mut c, f, name, args) {
+        .Ok(r) => {
+            if r.top == r.bottom && r.left == r.right { .V(cell_value(b, mut c, r.top, r.left)) } else { .A(r) }
+        }
+        .Err(e) => .V(.Err(e))
+    }
+}
+
+priv fn ref_call_inner(b: sheet.formula.Book, mut c: sheet.formula.Cache, f: sheet.formula.Formula, name: str, args: Vec<u64>) -> Result<sheet.model.Range, sheet.formula.ErrKind> {
+    if name == "OFFSET" {
+        need(args, 3, 5)?
+        let base = area_arg(b, mut c, f, args[0])?
+        let dr = std.f64.trunc(num_arg(b, mut c, f, args[1])?).to_i64()
+        let dc = std.f64.trunc(num_arg(b, mut c, f, args[2])?).to_i64()
+        let h = std.f64.trunc(opt_num(b, mut c, f, args, 3, (base.bottom - base.top + 1).to_f64())?).to_i64()
+        let w = std.f64.trunc(opt_num(b, mut c, f, args, 4, (base.right - base.left + 1).to_f64())?).to_i64()
+        if h < 1 || w < 1 { return .Err(.Ref) }
+        let sheet0 = (base.top / STRIDE) * STRIDE
+        let top = (base.top % STRIDE).to_i64() + dr
+        let left = base.left.to_i64() + dc
+        if top < 0 || left < 0 || top + h > STRIDE.to_i64() || left + w > 16384 { return .Err(.Ref) }
+        return .Ok(sheet.model.Range { top: sheet0 + top.to_u64(), left: left.to_u64(), bottom: sheet0 + (top + h - 1).to_u64(), right: (left + w - 1).to_u64() })
+    }
+    // INDIRECT("B3"), INDIRECT("Data!A1:B5"), INDIRECT("'My sheet'!C2").
+    need(args, 1, 2)?
+    let t = std.text.trim(text_arg(b, mut c, f, args[0])?)
+    let home = c.here.row / STRIDE
+    let sheet_k = home
+    let body = t.clone()
+    let bang = (try std.text.rfind(t, "!")).ok()
+    if bang is .Some(k) {
+        let raw = t[0..k].clone()
+        let nm = if raw.starts_with("'") && raw.ends_with("'") && raw.len() >= 2 { std.text.replace(raw[1..raw.len() - 1].clone(), "''", "'") } else { raw }
+        let found = for i in 0..c.sheets.len() {
+            if std.text.lower(c.sheets[i]) == std.text.lower(nm) { break Option<u64>.Some(i) }
+        } else { Option<u64>.None }
+        let .Some(sk) = found else { return .Err(.Ref) }
+        sheet_k = sk
+        body = t[k + 1..t.len()].clone()
+    }
+    let parts = body.split(":")
+    let a = parse_ref(parts[0].clone()) ?? { return .Err(.Ref) }
+    let z = if parts.len() > 1 { parse_ref(parts[1].clone()) ?? { return .Err(.Ref) } } else { a }
+    if parts.len() > 2 { return .Err(.Ref) }
+    let base = sheet_k * STRIDE
+    .Ok(sheet.model.Range.span(sheet.model.Addr { row: base + a.row, col: a.col }, sheet.model.Addr { row: base + z.row, col: z.col }))
+}

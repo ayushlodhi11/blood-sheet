@@ -275,10 +275,35 @@ def fx_styles(out):
     s.freeze = "A3"
     write_xlsx(os.path.join(out, "styles.xlsx"), [s], RawStyles(sx), theme=_theme())
 
+def fx_sheets(out):
+    """Several sheets, conditional formats, a list validation and a filter, for stage 5."""
+    st = Styles(); h = st.get(bold=True, fill="FFD9E1F2", border=True); money = st.get(fmt="#,##0.00")
+    sales = Sheet("Sales"); regions = Sheet("Regions"); lists = Sheet("Lists")
+    for c, t in zip("ABCDE", ("Order", "Region", "Product", "Amount", "Status")): sales.put(c + "1", 's', t, style=h)
+    rows = [("North", "Apple", 1250.0, "Paid"), ("South", "Banana", 420.5, "Open"), ("East", "Cherry", 980.0, "Paid"),
+            ("West", "Date", 1890.25, "Late"), ("North", "Elderberry", 310.0, "Open"), ("South", "Apple", 2240.0, "Paid"),
+            ("East", "Banana", 75.0, "Late"), ("West", "Cherry", 1100.0, "Open")]
+    for i, (rg, pr, amt, stt) in enumerate(rows, 2):
+        sales.put("A%d" % i, 'n', 1000 + i); sales.put("B%d" % i, 's', rg); sales.put("C%d" % i, 's', pr)
+        sales.put("D%d" % i, 'n', amt, style=money); sales.put("E%d" % i, 's', stt)
+    sales.put("C11", 's', "Total", style=h); sales.put("D11", 'n', sum(r[2] for r in rows), f="SUM(D2:D9)", style=money)
+    sales.cols = [(1, 1, 9), (2, 3, 13), (4, 4, 12), (5, 5, 10)]; sales.freeze = "A2"; sales.autofilter = "A1:E9"; sales.tab = "FF4472C4"
+    sales.cf.append(("D2:D9", '<cfRule type="cellIs" dxfId="0" priority="PRI" operator="greaterThan"><formula>1000</formula></cfRule>'))
+    sales.cf.append(("E2:E9", '<cfRule type="cellIs" dxfId="0" priority="PRI" operator="equal"><formula>"Late"</formula></cfRule>'))
+    sales.cf.append(("D2:D9", '<cfRule type="dataBar" priority="PRI"><dataBar><cfvo type="min"/><cfvo type="max"/><color rgb="FF638EC6"/></dataBar></cfRule>'))
+    sales.dv.append('<dataValidation type="list" allowBlank="1" showErrorMessage="1" sqref="E2:E9"><formula1>Lists!$A$1:$A$3</formula1></dataValidation>')
+    for i, rg in enumerate(("North", "South", "East", "West"), 1):
+        regions.put("A%d" % i, 's', rg)
+        regions.put("B%d" % i, 'n', sum(r[2] for r in rows if r[0] == rg), f='SUMIF(Sales!B2:B9,A%d,Sales!D2:D9)' % i, style=money)
+    regions.tab = "FF00B050"; regions.cols = [(1, 1, 12), (2, 2, 12)]
+    for i, t in enumerate(("Paid", "Open", "Late"), 1): lists.put("A%d" % i, 's', t)
+    lists.tab = "FFFFC000"
+    write_xlsx(os.path.join(out, "sheets.xlsx"), [sales, regions, lists], st, names=[("SalesTotal", "Sales!$D$11")])
+
 if __name__ == "__main__":
     out = sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "testdata", "public")
     os.makedirs(out, exist_ok=True)
     only = sys.argv[2:]   # optional fixture names, e.g. "styles"
-    for fn in (fx_arith, fx_functions, fx_formats, fx_layout, fx_types, fx_styles):
+    for fn in (fx_arith, fx_functions, fx_formats, fx_layout, fx_types, fx_styles, fx_sheets):
         if not only or fn.__name__[3:] in only: fn(out)
     print("wrote", sorted(f for f in os.listdir(out) if f.endswith(".xlsx")))

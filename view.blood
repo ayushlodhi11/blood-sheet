@@ -6,6 +6,8 @@ namespace sheet.view
 
 pub const BAR_H: f32 = 36.0
 pub const STATUS_H: f32 = 24.0
+/// The find and replace bar, when open.
+pub const FIND_H: f32 = 36.0
 /// Font slots this app registers for italic text (see main.blood).
 pub const FACE_ITALIC: u8 = 16u8
 pub const FACE_BOLD_ITALIC: u8 = 17u8
@@ -95,7 +97,7 @@ pub fn draw(s: sheet.input.State, mut v: ui.View<sheet.input.Msg>) {
 
     let vp = v.vp()
     let grid_w = vp.w
-    let grid_h = vp.h - sheet.input.TOOL_H - BAR_H - sheet.input.TABS_H - STATUS_H
+    let grid_h = vp.h - sheet.input.TOOL_H - BAR_H - sheet.input.TABS_H - STATUS_H - (if s.find { FIND_H } else { 0.0 })
     let rows = sheet.input.vis_rows(s, grid_h)
     let cols = sheet.input.vis_cols(s, grid_w)
     // Where each visible row and column starts, in grid coordinates.
@@ -124,7 +126,7 @@ pub fn draw(s: sheet.input.State, mut v: ui.View<sheet.input.Msg>) {
     let tab_on = v.style(ui.Style { bg: .Some(rgb(255, 255, 255)), border_w: 1.0, border: .Some(line), pad: ui.Insets.xy(10.0, 0.0), clip_children: true })
     let tab_off = v.style(ui.Style { bg: .Some(rgb(243, 244, 246)), pad: ui.Insets.xy(10.0, 0.0), clip_children: true })
     // The open menu's rectangle in grid coordinates (presses there go to the menu).
-    let menu_rect = menu_box(s)
+    let menu_rect = menu_box(s, grid_h)
 
     v.col("root", ui.Box { h: .Fill, style: root }) { mut v =>
         toolbar(mut v, s, pal)
@@ -135,6 +137,7 @@ pub fn draw(s: sheet.input.State, mut v: ui.View<sheet.input.Msg>) {
             let shown = if s.editing { "${s.buf}|" } else { s.formula() }
             put(mut v, "formula", shown, .Fill, .Fixed(24.0), boxed, t_ink, .Start)
         }
+        if s.find { find_bar(mut v, s, pal) }
         v.stack("grid", ui.Box { h: .Fixed(grid_h) }) { mut v =>
             // Cells: gaps of 1pt over a line-coloured background draw the grid lines.
             v.col("cells", ui.Box { h: .Fill, gap: 1.0, style: lines }) { mut v =>
@@ -217,6 +220,17 @@ pub fn draw(s: sheet.input.State, mut v: ui.View<sheet.input.Msg>) {
                     }
                 }
             }
+            // A list validation's button beside the active cell.
+            if s.sheet.list_at(s.cur.row, s.cur.col) is .Some(_) {
+                let (cx, cy) = sheet.input.cell_origin(s, s.cur)
+                if cx >= 0.0 {
+                    let lb = v.style(ui.Style { bg: .Some(rgb(255, 255, 255)), border_w: 1.0, border: .Some(pal.accent), radius: 3.0 })
+                    let tl = v.style(ui.Style { color: .Some(pal.accent), font: ui.Font { size_pt: 10.0 } })
+                    v.col("dv", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: cx + sheet.input.col_w(s, s.cur.col) + 1.0, top: cy + 1.0, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
+                        put(mut v, "b", "▼", .Fixed(18.0), .Fixed(sheet.input.row_h(s, s.cur.row) - 2.0), lb, tl, .Center)
+                    }
+                }
+            }
             if menu_rect is .Some(mr) { menu(mut v, s, pal, mr) }
         }
         v.on_input { move e =>
@@ -254,15 +268,28 @@ pub fn draw(s: sheet.input.State, mut v: ui.View<sheet.input.Msg>) {
             for k in 0..s.sheet.tabs.len() {
                 let on = k == s.sheet.active
                 let tc = s.sheet.tabs[k].tab_color.clone()
-                v.col("tab$k", ui.Box { w: .Fixed(sheet.input.TAB_W), h: .Fixed(sheet.input.TABS_H - 4.0), style: if on { tab_on } else { tab_off } }) { mut v =>
-                    put(mut v, "n", s.sheet.tabs[k].name, .Fill, .Fill, ui.StyleId.none(), if on { t_ink } else { t_hdr }, .Center)
+                let renaming = s.renaming is .Some(rk) && rk == k
+                let label = if renaming { "${s.rename_buf}|" } else { s.sheet.tabs[k].name.clone() }
+                v.col("tab$k", ui.Box { w: .Fixed(sheet.input.TAB_W), h: .Fixed(sheet.input.TABS_H - 4.0), style: if renaming { boxed } else if on { tab_on } else { tab_off } }) { mut v =>
+                    put(mut v, "n", label, .Fill, .Fill, ui.StyleId.none(), if on { t_ink } else { t_hdr }, .Center)
                     if !tc.is_empty() { v.rect("strip", ui.Box { w: .Fill, h: .Fixed(3.0), style: v.style(ui.Style { bg: .Some(hex_color(tc, (0, 0, 0), 0.0)) }) }) }
                 }
             }
+            // Sheet commands.
+            let sb = v.style(ui.Style { hover_bg: .Some(rgb(226, 230, 236)), radius: 4.0 })
+            v.rect("gap", ui.Box { w: .Fixed(8.0), h: .Fixed(4.0) })
+            for b in [("add", "+", "sheet_add", 26.0f32), ("ren", "Rename", "sheet_rename", 62.0), ("del", "Delete", "sheet_delete", 56.0), ("left", "◀", "sheet_left", 26.0), ("right", "▶", "sheet_right", 26.0), ("tc", "Tab colour ▾", "menu:tabcolor", 96.0)] {
+                let parts = b.2.split(":")
+                put(mut v, b.0, b.1, .Fixed(b.3), .Fixed(sheet.input.TABS_H - 6.0), sb, t_hdr, .Center)
+                v.on_click(sheet.input.Msg.Tool { op: parts[0].clone(), arg: if parts.len() > 1 { parts[1].clone() } else { "" } })
+            }
         }
+        let n_tabs = s.sheet.tabs.len().to_f32()
         v.on_input { move e =>
             match e.kind {
-                .Down { button, .. } => if button is .Left { .Send(sheet.input.Msg.TabClick { x: e.x - 6.0 }) } else { .Take }
+                .Down { button, clicks } => {
+                    if e.x - 6.0 >= n_tabs * sheet.input.TAB_W { .Pass } else if button is .Left { .Send(sheet.input.Msg.TabClick { x: e.x - 6.0, clicks }) } else { .Take }
+                }
                 _ => .Pass
             }
         }
@@ -334,7 +361,13 @@ priv fn cell(mut v: ui.View<sheet.input.Msg>, s: sheet.input.State, pal: sheet.v
     let is_cur = r == s.cur.row && c == s.cur.col
     let editing_here = is_cur && s.editing
     let shown = if editing_here { sheet.formula.Shown { text: "${s.buf}|" } } else { s.sheet.shown_fmt(r, c) }
-    let fill = if lk.fill.is_empty() { "FFFFFFFF" } else { lk.fill.clone() }
+    // A matching conditional format overrides the fill, font colour and weight.
+    let cf = if editing_here { Option<sheet.xlsx.Dxf>.None } else { s.sheet.cf_at(r, c) }
+    let cf_fill = if cf is .Some(d) { d.fill.clone() } else { "" }
+    let cf_color = if cf is .Some(d) { d.color.clone() } else { "" }
+    let cf_bold = if cf is .Some(d) { d.bold } else { false }
+    let cf_italic = if cf is .Some(d) { d.italic } else { false }
+    let fill = if !cf_fill.is_empty() { cf_fill } else if lk.fill.is_empty() { "FFFFFFFF" } else { lk.fill.clone() }
     let bg = if selected && !is_cur { hex_color(fill, (37, 99, 235), 0.14) } else { hex_color(fill, (0, 0, 0), 0.0) }
     let left_pad = 5.0 + lk.indent.to_f32() * 14.0
     let box = if is_cur {
@@ -348,8 +381,10 @@ priv fn cell(mut v: ui.View<sheet.input.Msg>, s: sheet.input.State, pal: sheet.v
     let is_mid = v_raw is .Bool(_) || is_err
     let justify: ui.Justify = if editing_here { .Start } else if lk.h == "center" || lk.h == "centerContinuous" { .Center } else if lk.h == "right" { .End } else if lk.h == "left" || lk.h == "fill" || lk.h == "justify" || lk.h == "distributed" { .Start } else if is_num { .End } else if is_mid { .Center } else { .Start }
     let align: ui.Align = if lk.v == "top" { .Start } else if lk.v == "center" || lk.v == "justify" || lk.v == "distributed" { .Center } else { .End }
-    let ink = if editing_here { pal.ink } else if !shown.color.is_empty() { hex_color(shown.color, (0, 0, 0), 0.0) } else if is_err { pal.err } else if !lk.color.is_empty() { hex_color(lk.color, (0, 0, 0), 0.0) } else { pal.ink }
-    let face = if lk.bold && lk.italic { FACE_BOLD_ITALIC } else if lk.italic { FACE_ITALIC } else if lk.bold { ui.FACE_BOLD } else { ui.FACE_REGULAR }
+    let ink = if editing_here { pal.ink } else if !cf_color.is_empty() { hex_color(cf_color, (0, 0, 0), 0.0) } else if !shown.color.is_empty() { hex_color(shown.color, (0, 0, 0), 0.0) } else if is_err { pal.err } else if !lk.color.is_empty() { hex_color(lk.color, (0, 0, 0), 0.0) } else { pal.ink }
+    let bold = lk.bold || cf_bold
+    let italic = lk.italic || cf_italic
+    let face = if bold && italic { FACE_BOLD_ITALIC } else if italic { FACE_ITALIC } else if bold { ui.FACE_BOLD } else { ui.FACE_REGULAR }
     let font = ui.Font { size_pt: sheet.model.ui_size(lk.size), face, explicit_face: face != ui.FACE_REGULAR }
     let t_st = v.style(ui.Style { color: .Some(ink), font })
     v.row(key, ui.Box { w: .Fixed(w), h: .Fixed(h), align, justify, style: box }) { mut v =>
@@ -385,9 +420,10 @@ priv fn tool_buttons() -> Vec<(str, str, str, f32)> {
     // (key, label, op, width); op "menu:x" opens menu x.
     [
         ("b", "B", "bold", 30.0), ("i", "I", "italic", 30.0), ("u", "U", "underline", 30.0), ("s", "S", "strike", 30.0),
-        ("fill", "Fill ▾", "menu:fill", 58.0), ("color", "Colour ▾", "menu:color", 72.0), ("border", "Borders ▾", "menu:border", 80.0),
+        ("fill", "Fill ▾", "menu:fill", 58.0), ("color", "Colour ▾", "menu:color", 66.0), ("border", "Borders ▾", "menu:border", 74.0),
         ("al", "Left", "align:left", 44.0), ("ac", "Centre", "align:center", 56.0), ("ar", "Right", "align:right", 48.0),
-        ("wrap", "Wrap", "wrap", 50.0), ("merge", "Merge", "merge", 58.0), ("format", "Format ▾", "menu:format", 170.0), ("freeze", "Freeze", "freeze", 58.0),
+        ("wrap", "Wrap", "wrap", 50.0), ("merge", "Merge", "merge", 58.0), ("format", "Format ▾", "menu:format", 118.0), ("freeze", "Freeze", "freeze", 58.0),
+        ("undo", "Undo", "undo", 48.0), ("redo", "Redo", "redo", 48.0), ("sa", "A→Z", "sort_asc", 46.0), ("sd", "Z→A", "sort_desc", 46.0), ("filter", "Filter", "filter_toggle", 52.0), ("find", "Find", "find_bar", 46.0),
     ]
 }
 
@@ -395,7 +431,7 @@ priv fn tool_x(key: str) -> f32 {
     let x = 8.0
     for b in tool_buttons() {
         if b.0 == key { return x }
-        x += b.3 + 4.0
+        x += b.3 + 3.0
     }
     8.0
 }
@@ -408,12 +444,12 @@ priv fn toolbar(mut v: ui.View<sheet.input.Msg>, s: sheet.input.State, pal: shee
     let t = v.style(ui.Style { color: .Some(pal.ink), font: ui.Font { size_pt: 12.0 } })
     let tb = v.style(ui.Style { color: .Some(pal.ink), font: ui.Font { size_pt: 13.0, face: ui.FACE_BOLD, explicit_face: true } })
     let ti = v.style(ui.Style { color: .Some(pal.ink), font: ui.Font { size_pt: 13.0, face: FACE_ITALIC, explicit_face: true } })
-    v.row("tools", ui.Box { h: .Fixed(sheet.input.TOOL_H), gap: 4.0, align: .Center, style: bar }) { mut v =>
+    v.row("tools", ui.Box { h: .Fixed(sheet.input.TOOL_H), gap: 3.0, align: .Center, style: bar }) { mut v =>
         for b in tool_buttons() {
             let op_arg = b.2.split(":")
             let op = op_arg[0].clone()
             let arg = if op_arg.len() > 1 { op_arg[1].clone() } else { "" }
-            let on = (op == "bold" && lk.bold) || (op == "italic" && lk.italic) || (op == "underline" && lk.underline) || (op == "strike" && lk.strike) || (op == "wrap" && lk.wrap) || (op == "align" && lk.h == arg) || (op == "menu" && s.menu == arg) || (op == "merge" && s.sheet.merge_at(s.cur.row, s.cur.col) is .Some(_)) || (op == "freeze" && (s.sheet.tabs[s.sheet.active].freeze_rows > 0 || s.sheet.tabs[s.sheet.active].freeze_cols > 0))
+            let on = (op == "bold" && lk.bold) || (op == "italic" && lk.italic) || (op == "underline" && lk.underline) || (op == "strike" && lk.strike) || (op == "wrap" && lk.wrap) || (op == "align" && lk.h == arg) || (op == "menu" && s.menu == arg) || (op == "merge" && s.sheet.merge_at(s.cur.row, s.cur.col) is .Some(_)) || (op == "freeze" && (s.sheet.tabs[s.sheet.active].freeze_rows > 0 || s.sheet.tabs[s.sheet.active].freeze_cols > 0)) || (op == "filter_toggle" && s.sheet.tabs[s.sheet.active].filter is .Some(_)) || (op == "find_bar" && s.find)
             let label = if b.0 == "format" { "${format_name(lk.fmt)} ▾" } else { b.1.clone() }
             put(mut v, b.0, label, .Fixed(b.3), .Fixed(26.0), if on { btn_on } else { btn }, if op == "bold" { tb } else if op == "italic" { ti } else { t }, .Center)
             v.on_click(sheet.input.Msg.Tool { op, arg })
@@ -430,8 +466,15 @@ priv fn format_name(code: str) -> str {
 }
 
 /// The open menu's rectangle (x, y, w, h) in grid coordinates.
-priv fn menu_box(s: sheet.input.State) -> Option<(f32, f32, f32, f32)> {
+priv fn menu_box(s: sheet.input.State, grid_h: f32) -> Option<(f32, f32, f32, f32)> {
     if s.menu.is_empty() { return .None }
+    if s.menu == "filter" || s.menu == "list" {
+        let n = menu_items(s).len()
+        let h = std.num.min<u64>(n, 14).to_f32() * 24.0 + 8.0
+        let y = if s.menu_y + h > grid_h { std.f32.max(2.0, grid_h - h) } else { s.menu_y }
+        return .Some((std.f32.max(2.0, s.menu_x), y, 200.0, h))
+    }
+    if s.menu == "tabcolor" { return .Some((std.f32.min(s.sheet.tabs.len().to_f32() * sheet.input.TAB_W + 200.0, 900.0), grid_h - (4.0 * 30.0 + 14.0), 4.0 * 30.0 + 12.0, 4.0 * 30.0 + 12.0)) }
     if s.menu == "format" { return .Some((tool_x("format"), 2.0, 220.0, sheet.input.formats().len().to_f32() * 24.0 + 8.0)) }
     if s.menu == "border" { return .Some((tool_x("border"), 2.0, 170.0, 7.0 * 24.0 + 8.0)) }
     .Some((tool_x(s.menu), 2.0, 4.0 * 30.0 + 12.0, 4.0 * 30.0 + 12.0))
@@ -442,15 +485,17 @@ priv fn menu(mut v: ui.View<sheet.input.Msg>, s: sheet.input.State, pal: sheet.v
     let item = v.style(ui.Style { hover_bg: .Some(rgb(232, 240, 254)), radius: 4.0, pad: ui.Insets.xy(8.0, 0.0) })
     let t = v.style(ui.Style { color: .Some(pal.ink), font: ui.Font { size_pt: 12.0 } })
     v.col("menu", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: mr.0, top: mr.1, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
-        if s.menu == "format" || s.menu == "border" {
+        if s.menu == "format" || s.menu == "border" || s.menu == "filter" || s.menu == "list" {
             let opts: Vec<(str, str, str)> = []
-            if s.menu == "format" {
+            if s.menu == "filter" || s.menu == "list" {
+                opts = menu_items(s)
+            } else if s.menu == "format" {
                 for f in sheet.input.formats() { opts.push((f.0.clone(), "format", f.1.clone())) }
             } else {
                 opts = [("All borders", "border", "all:thin"), ("Outline", "border", "outline:thin"), ("Thick outline", "border", "outline:thick"), ("Bottom", "border", "bottom:thin"), ("Double bottom", "border", "bottom:double"), ("Dashed all", "border", "all:dashed"), ("No borders", "border", "none")]
             }
             v.col("list", ui.Box { w: .Fixed(mr.2), h: .Fixed(mr.3), style: panel }) { mut v =>
-                for k in 0..opts.len() {
+                for k in 0..std.num.min<u64>(opts.len(), 14) {
                     put(mut v, "o$k", opts[k].0, .Fill, .Fixed(24.0), item, t, .Start)
                     v.on_click(sheet.input.Msg.Tool { op: opts[k].1.clone(), arg: opts[k].2.clone() })
                 }
@@ -482,5 +527,43 @@ priv fn menu(mut v: ui.View<sheet.input.Msg>, s: sheet.input.State, pal: sheet.v
 priv fn put(mut v: ui.View<sheet.input.Msg>, key: str, text: str, w: ui.Sizing, h: ui.Sizing, box: ui.StyleId, ink: ui.StyleId, justify: ui.Justify) {
     v.row(key, ui.Box { w, h, align: .Center, justify, style: box }) { mut v =>
         v.text("t", text, ink)
+    }
+}
+
+/// (label, op, arg) of the filter or list menu.
+priv fn menu_items(s: sheet.input.State) -> Vec<(str, str, str)> {
+    let out: Vec<(str, str, str)> = []
+    if s.menu == "filter" {
+        out.push(("(Show all)", "filter", sheet.input.FILTER_ALL))
+        for t in s.sheet.filter_values(s.menu_col) { out.push((if t.is_empty() { "(Blanks)" } else { t.clone() }, "filter", t.clone())) }
+    } else {
+        for t in s.sheet.list_at(s.cur.row, s.cur.col) ?? [] { out.push((t.clone(), "pick", t.clone())) }
+    }
+    out
+}
+
+/// The find and replace bar under the formula bar.
+priv fn find_bar(mut v: ui.View<sheet.input.Msg>, s: sheet.input.State, pal: sheet.view.Pal) {
+    let bar = v.style(ui.Style { bg: .Some(rgb(243, 246, 252)), pad: ui.Insets.xy(8.0, 5.0) })
+    let field = v.style(ui.Style { bg: .Some(rgb(255, 255, 255)), border_w: 1.0, border: .Some(rgb(200, 204, 210)), radius: 4.0, pad: ui.Insets.xy(8.0, 0.0) })
+    let field_on = v.style(ui.Style { bg: .Some(rgb(255, 255, 255)), border_w: 2.0, border: .Some(pal.accent), radius: 4.0, pad: ui.Insets.xy(7.0, 0.0) })
+    let btn = v.style(ui.Style { bg: .Some(rgb(255, 255, 255)), border_w: 1.0, border: .Some(rgb(218, 220, 224)), radius: 5.0, hover_bg: .Some(rgb(236, 240, 247)) })
+    let btn_on = v.style(ui.Style { bg: .Some(rgb(219, 230, 254)), border_w: 1.0, border: .Some(pal.accent), radius: 5.0 })
+    let t = v.style(ui.Style { color: .Some(pal.ink), font: ui.Font { size_pt: 12.0 } })
+    let tm = v.style(ui.Style { color: .Some(pal.muted), font: ui.Font { size_pt: 12.0 } })
+    v.row("find", ui.Box { h: .Fixed(FIND_H), gap: 6.0, align: .Center, style: bar }) { mut v =>
+        put(mut v, "fl", "Find", .Fixed(34.0), .Fixed(24.0), ui.StyleId.none(), tm, .Start)
+        let f0 = if s.find_field == 0 { "${s.find_buf}|" } else { s.find_buf.clone() }
+        put(mut v, "f", f0, .Fixed(220.0), .Fixed(24.0), if s.find_field == 0 { field_on } else { field }, t, .Start)
+        v.on_click(sheet.input.Msg.Tool { op: "find_field", arg: "0" })
+        put(mut v, "rl", "Replace", .Fixed(52.0), .Fixed(24.0), ui.StyleId.none(), tm, .Start)
+        let f1 = if s.find_field == 1 { "${s.repl_buf}|" } else { s.repl_buf.clone() }
+        put(mut v, "r", f1, .Fixed(180.0), .Fixed(24.0), if s.find_field == 1 { field_on } else { field }, t, .Start)
+        v.on_click(sheet.input.Msg.Tool { op: "find_field", arg: "1" })
+        let o = s.find_opts
+        for b in [("case", "Aa", "find_case", 34.0f32, o.case), ("whole", "Whole cell", "find_whole", 78.0, o.whole), ("in", if o.formulas { "In formulas" } else { "In values" }, "find_in", 84.0, false), ("prev", "◀", "find_prev", 28.0, false), ("next", "▶", "find_next", 28.0, false), ("one", "Replace", "replace", 64.0, false), ("all", "Replace all", "replace_all", 84.0, false), ("x", "✕", "find_bar", 28.0, false)] {
+            put(mut v, b.0, b.1, .Fixed(b.3), .Fixed(24.0), if b.4 { btn_on } else { btn }, t, .Center)
+            v.on_click(sheet.input.Msg.Tool { op: b.2.clone(), arg: "" })
+        }
     }
 }
