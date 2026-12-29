@@ -1,0 +1,54 @@
+/// The sheet-facing engine: raw cell text in, displayed values out, with
+/// incremental recalculation after each change.
+namespace sheet.formula
+
+pub struct Engine {
+    pub book: sheet.formula.Book = Book {}
+    pub cache: sheet.formula.Cache = Cache {}
+}
+
+pub fn Engine.new() -> sheet.formula.Engine { sheet.formula.Engine {} }
+
+/// Stores what the user typed in a cell and recomputes what depends on it.
+pub fn Engine.set(mut e: sheet.formula.Engine, row: u64, col: u64, text: str) {
+    let a = sheet.model.Addr { row, col }
+    put(mut e.book, a, text)
+    recalc(e.book, mut e.cache, [a])
+}
+
+priv fn put(mut b: sheet.formula.Book, a: sheet.model.Addr, text: str) {
+    let _ = b.formulas.remove(a)
+    if text.is_empty() {
+        let _ = b.cells.remove(a)
+        return
+    }
+    b.cells.insert(a, text.clone())
+    if text.starts_with("=") && text.len() > 1 {
+        b.formulas.insert(a, parse(text))
+    }
+}
+
+/// The raw text of a cell (the formula, for formula cells).
+pub fn Engine.raw(e: sheet.formula.Engine, row: u64, col: u64) -> str {
+    e.book.cells.lookup(sheet.model.Addr { row, col }) ?? ""
+}
+
+/// Sets the clock for TODAY/NOW (a date serial) and recomputes volatile cells.
+pub fn Engine.set_now(mut e: sheet.formula.Engine, serial: f64) {
+    e.cache.now = serial
+    recalc(e.book, mut e.cache, [])
+}
+
+/// Date serial for a moment given in Unix nanoseconds and a UTC offset in seconds.
+pub fn serial_from_unix(ns: i64, offset_s: i64) -> f64 {
+    let secs = ns.to_f64() / 1e9 + offset_s.to_f64()
+    25569.0 + secs / 86400.0
+}
+
+/// The value of a cell without computing anything: formula results come from
+/// the cache, which `set` keeps current.
+pub fn Engine.peek(e: sheet.formula.Engine, row: u64, col: u64) -> sheet.formula.Value {
+    let a = sheet.model.Addr { row, col }
+    if e.book.formulas.contains(a) { return e.cache.values.lookup(a) ?? Value.Empty }
+    literal(e.book.cells.lookup(a) ?? "")
+}

@@ -13,9 +13,11 @@ pub struct Addr {
     pub col: u64
 }
 
-/// Sparse cell store. Only non-empty cells are kept.
+/// Sparse cell store. Only non-empty cells are kept. The formula engine keeps
+/// the computed value of every formula cell up to date.
 pub struct Sheet {
     pub cells: Map<sheet.model.Addr, str> = Map.new()
+    pub engine: sheet.formula.Engine = sheet.formula.Engine.new()
 }
 
 pub fn Sheet.new() -> sheet.model.Sheet {
@@ -35,6 +37,22 @@ pub fn Sheet.set(mut s: sheet.model.Sheet, row: u64, col: u64, text: str) {
     } else {
         s.cells.insert(a, text.clone())
     }
+    s.engine.set(row, col, text)
+}
+
+/// The text a cell shows: the formula result for "=..." cells.
+pub fn Sheet.shown(s: sheet.model.Sheet, row: u64, col: u64) -> str {
+    sheet.formula.display(s.engine.peek(row, col))
+}
+
+/// Whether the cell shows a number (numbers sit on the right).
+pub fn Sheet.is_number(s: sheet.model.Sheet, row: u64, col: u64) -> bool {
+    s.engine.peek(row, col) is .Num(_)
+}
+
+/// Whether the cell shows an error value such as #DIV/0!.
+pub fn Sheet.is_error(s: sheet.model.Sheet, row: u64, col: u64) -> bool {
+    s.engine.peek(row, col) is .Err(_)
 }
 
 /// Number of non-empty cells.
@@ -119,9 +137,10 @@ pub fn Sheet.copy_text(s: sheet.model.Sheet, r: sheet.model.Range) -> str {
     out
 }
 
-/// Pastes tab-separated text with its top-left corner at (row, col).
+/// Pastes tab-separated text with its top-left corner at (row, col), moving the
+/// relative references of pasted formulas by (dr, dc) cells; `$` parts stay fixed.
 /// Returns the rectangle that was written. Cells past the sheet edge are dropped.
-pub fn Sheet.paste_text(mut s: sheet.model.Sheet, row: u64, col: u64, text: str) -> sheet.model.Range {
+pub fn Sheet.paste_shifted(mut s: sheet.model.Sheet, row: u64, col: u64, text: str, dr: i64, dc: i64) -> sheet.model.Range {
     let clean = text.replace("\r\n", "\n").replace("\r", "\n")
     let lines = clean.split("\n")
     // A trailing newline (common from other apps) does not add an empty row.
@@ -133,7 +152,7 @@ pub fn Sheet.paste_text(mut s: sheet.model.Sheet, row: u64, col: u64, text: str)
         for j in 0..parts.len() {
             let r = row + i
             let c = col + j
-            if r < ROWS && c < COLS { s.set(r, c, parts[j]) }
+            if r < ROWS && c < COLS { s.set(r, c, sheet.formula.shift_formula(parts[j], dr, dc)) }
         }
         if parts.len() > max_c { max_c = parts.len() }
     }

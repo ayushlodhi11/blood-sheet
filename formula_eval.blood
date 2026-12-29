@@ -1,0 +1,1160 @@
+/// Evaluation and recalculation: cell values, the dependency graph (only
+/// dirty cells recompute), circular reference detection, and the functions.
+namespace sheet.formula
+
+/// What the user typed: raw text for every cell, and parsed formulas.
+pub struct Book {
+    pub cells: Map<sheet.model.Addr, str> = Map.new()
+    pub formulas: Map<sheet.model.Addr, sheet.formula.Formula> = Map.new()
+}
+
+/// Computed results of formula cells.
+pub struct Cache {
+    pub values: Map<sheet.model.Addr, sheet.formula.Value> = Map.new()
+    /// 1 while a cell is being computed (to catch cycles), 2 when done.
+    priv state: Map<sheet.model.Addr, u8> = Map.new()
+    /// Date serial of "now" for TODAY() and NOW(); the app sets it from the clock.
+    pub now: f64 = 46000.5
+    /// Formula evaluations so far (tests use it to check that only dirty cells run).
+    pub evals: u64 = 0
+}
+
+/// A result before it is used: a single value, or a range for functions.
+pub enum Val {
+    V(sheet.formula.Value)
+    A(sheet.model.Range)
+}
+
+// ---------- cells and recalculation ----------
+
+/// The value of any cell: a typed literal or a formula result.
+pub fn cell_value(b: sheet.formula.Book, mut c: sheet.formula.Cache, row: u64, col: u64) -> sheet.formula.Value {
+    let a = sheet.model.Addr { row, col }
+    let .Some(f) = b.formulas.get_view(a) else {
+        let raw = b.cells.lookup(a) ?? ""
+        return literal(raw)
+    }
+    let st = c.state.lookup(a) ?? 0
+    if st == 2 { return c.values.lookup(a) ?? Value.Empty }
+    if st == 1 { return .Err(.Circ) }
+    c.state.insert(a, 1)
+    c.evals += 1
+    let v: sheet.formula.Value = if f.ok {
+        let r = scalar(b, mut c, f, f.root)
+        // A formula pointing at a blank cell shows 0.
+        if r is .Empty { .Num(0.0) } else { r }
+    } else { .Err(.Syntax) }
+    // A cell inside a cycle shows #CIRC!, like the cell that closed it.
+    let out = if (c.state.lookup(a) ?? 0) == 3 { Value.Err(.Circ) } else { v }
+    c.values.insert(a, out.clone_val())
+    c.state.insert(a, 2)
+    out
+}
+
+/// Recomputes the changed cells, everything that depends on them, and
+/// volatile formulas. Other formula results are reused.
+pub fn recalc(b: sheet.formula.Book, mut c: sheet.formula.Cache, changed: Vec<sheet.model.Addr>) {
+    let dirty: Set<sheet.model.Addr> = Set.new()
+    let queue: Vec<sheet.model.Addr> = []
+    for a in changed {
+        if dirty.insert(a) { queue.push(a) }
+    }
+    for k in b.formulas.keys_view() {
+        let .Some(f) = b.formulas.get_view(k) else { continue }
+        if f.volatile && dirty.insert(k) { queue.push(k) }
+    }
+    loop {
+        let .Ok(x) = try queue.pop() else { break }
+        for k in b.formulas.keys_view() {
+            if dirty.contains(k) { continue }
+            let .Some(f) = b.formulas.get_view(k) else { continue }
+            for r in f.deps {
+                if r.contains(x.row, x.col) {
+                    let _ = dirty.insert(k)
+                    queue.push(k)
+                    break
+                }
+            }
+        }
+    }
+    for a in dirty.items_view() {
+        let _ = c.state.remove(a)
+        let _ = c.values.remove(a)
+    }
+    for a in dirty.items_view() {
+        if b.formulas.contains(a) {
+            let _ = cell_value(b, mut c, a.row, a.col)
+            mark_cycle(b, mut c, a)
+        }
+    }
+}
+
+/// Recomputes every formula (after loading or a clock change).
+pub fn recalc_all(b: sheet.formula.Book, mut c: sheet.formula.Cache) {
+    let all: Vec<sheet.model.Addr> = []
+    for k in b.formulas.keys_view() { all.push(k) }
+    recalc(b, mut c, all)
+}
+
+/// When a cell's result is #CIRC!, every formula it reads that leads back to it is
+/// part of the same cycle; mark those #CIRC! too so the whole loop shows it.
+priv fn mark_cycle(b: sheet.formula.Book, mut c: sheet.formula.Cache, a: sheet.model.Addr) {
+    let v = c.values.lookup(a) ?? Value.Empty
+    if !(v is .Err(.Circ)) { return }
+    let seen: Set<sheet.model.Addr> = Set.new()
+    let stack: Vec<sheet.model.Addr> = [a]
+    loop {
+        let .Ok(x) = try stack.pop() else { break }
+        if !seen.insert(x) { continue }
+        let .Some(f) = b.formulas.get_view(x) else { continue }
+        if reaches(b, x, a) {
+            c.values.insert(x, Value.Err(.Circ))
+            for r in f.deps {
+                for row in r.top..r.bottom + 1 {
+                    for col in r.left..r.right + 1 {
+                        let y = sheet.model.Addr { row, col }
+                        if b.formulas.contains(y) { stack.push(y) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Whether formula `from` reads `target`, directly or through other formulas.
+priv fn reaches(b: sheet.formula.Book, from: sheet.model.Addr, target: sheet.model.Addr) -> bool {
+    let seen: Set<sheet.model.Addr> = Set.new()
+    let stack: Vec<sheet.model.Addr> = [from]
+    loop {
+        let .Ok(x) = try stack.pop() else { break }
+        if !seen.insert(x) { continue }
+        let .Some(f) = b.formulas.get_view(x) else { continue }
+        for r in f.deps {
+            if r.contains(target.row, target.col) { return true }
+            for row in r.top..r.bottom + 1 {
+                for col in r.left..r.right + 1 {
+                    let y = sheet.model.Addr { row, col }
+                    if b.formulas.contains(y) && !seen.contains(y) { stack.push(y) }
+                }
+            }
+        }
+    }
+    false
+}
+
+// ---------- expressions ----------
+
+pub fn eval(b: sheet.formula.Book, mut c: sheet.formula.Cache, f: sheet.formula.Formula, i: u64) -> sheet.formula.Val {
+    match f.nodes[i] {
+        .Num(n) => .V(.Num(n))
+        .Str(s) => .V(.Str(s.clone()))
+        .Bool(x) => .V(.Bool(x))
+        .Error(e) => .V(.Err(e))
+        .Ref(r) => .V(cell_value(b, mut c, r.row, r.col))
+        .Area { a, b: z } => .A(sheet.model.Range.span(sheet.model.Addr { row: a.row, col: a.col }, sheet.model.Addr { row: z.row, col: z.col }))
+        .Neg(x) => {
+            let v = scalar(b, mut c, f, x)
+            .V(match to_num(v) { .Ok(n) => num(0.0 - n), .Err(e) => .Err(e) })
+        }
+        .Pct(x) => {
+            let v = scalar(b, mut c, f, x)
+            .V(match to_num(v) { .Ok(n) => num(n / 100.0), .Err(e) => .Err(e) })
+        }
+        .Bin { op, l, r } => {
+            let lv = scalar(b, mut c, f, l)
+            let rv = scalar(b, mut c, f, r)
+            .V(binary(op, lv, rv))
+        }
+        .Call { name, args } => {
+            if name.is_empty() { return .V(.Empty) }
+            .V(match call(b, mut c, f, name, args) {
+                .Ok(v) => v
+                .Err(e) => .Err(e)
+            })
+        }
+    }
+}
+
+/// Evaluates to one value; a one-cell range gives that cell, a larger one #VALUE!.
+pub fn scalar(b: sheet.formula.Book, mut c: sheet.formula.Cache, f: sheet.formula.Formula, i: u64) -> sheet.formula.Value {
+    match eval(b, mut c, f, i) {
+        .V(v) => v
+        .A(r) => {
+            if r.top == r.bottom && r.left == r.right { cell_value(b, mut c, r.top, r.left) } else { .Err(.Value) }
+        }
+    }
+}
+
+pub fn binary(op: sheet.formula.Op, l: sheet.formula.Value, r: sheet.formula.Value) -> sheet.formula.Value {
+    if l is .Err(e) { return .Err(e) }
+    if r is .Err(e) { return .Err(e) }
+    match op {
+        .Cat => {
+            let a = to_text(l).ok() ?? ""
+            let z = to_text(r).ok() ?? ""
+            .Str("$a$z")
+        }
+        .Eq => .Bool(compare(l, r) == 0)
+        .Ne => .Bool(compare(l, r) != 0)
+        .Lt => .Bool(compare(l, r) < 0)
+        .Gt => .Bool(compare(l, r) > 0)
+        .Le => .Bool(compare(l, r) <= 0)
+        .Ge => .Bool(compare(l, r) >= 0)
+        _ => {
+            let x = match to_num(l) { .Ok(n) => n, .Err(e) => return .Err(e) }
+            let y = match to_num(r) { .Ok(n) => n, .Err(e) => return .Err(e) }
+            match op {
+                .Add => num(x + y)
+                .Sub => num(x - y)
+                .Mul => num(x * y)
+                .Div => if y == 0.0 { .Err(.Div0) } else { num(x / y) }
+                .Pow => {
+                    if x == 0.0 && y == 0.0 { return .Err(.Num) }
+                    if x == 0.0 && y < 0.0 { return .Err(.Div0) }
+                    num(std.f64.pow(x, y))
+                }
+                _ => .Err(.Value)
+            }
+        }
+    }
+}
+
+// ---------- argument helpers ----------
+
+priv fn need(args: Vec<u64>, lo: u64, hi: u64) -> Result<(), sheet.formula.ErrKind> {
+    if args.len() < lo || args.len() > hi { return .Err(.Value) }
+    .Ok(())
+}
+
+priv fn val_arg(b: sheet.formula.Book, mut c: sheet.formula.Cache, f: sheet.formula.Formula, i: u64) -> Result<sheet.formula.Value, sheet.formula.ErrKind> {
+    let v = scalar(b, mut c, f, i)
+    if v is .Err(e) { return .Err(e) }
+    .Ok(v)
+}
+
+priv fn num_arg(b: sheet.formula.Book, mut c: sheet.formula.Cache, f: sheet.formula.Formula, i: u64) -> Result<f64, sheet.formula.ErrKind> {
+    to_num(scalar(b, mut c, f, i))
+}
+
+priv fn text_arg(b: sheet.formula.Book, mut c: sheet.formula.Cache, f: sheet.formula.Formula, i: u64) -> Result<str, sheet.formula.ErrKind> {
+    to_text(scalar(b, mut c, f, i))
+}
+
+priv fn bool_arg(b: sheet.formula.Book, mut c: sheet.formula.Cache, f: sheet.formula.Formula, i: u64) -> Result<bool, sheet.formula.ErrKind> {
+    to_bool(scalar(b, mut c, f, i))
+}
+
+/// Optional numeric argument `k`, or `dflt` when missing or left empty.
+priv fn opt_num(b: sheet.formula.Book, mut c: sheet.formula.Cache, f: sheet.formula.Formula, args: Vec<u64>, k: u64, dflt: f64) -> Result<f64, sheet.formula.ErrKind> {
+    if k >= args.len() { return .Ok(dflt) }
+    let v = scalar(b, mut c, f, args[k])
+    if v is .Empty { return .Ok(dflt) }
+    to_num(v)
+}
+
+/// The range an argument names; a single reference counts as a 1x1 range.
+priv fn area_arg(b: sheet.formula.Book, mut c: sheet.formula.Cache, f: sheet.formula.Formula, i: u64) -> Result<sheet.model.Range, sheet.formula.ErrKind> {
+    match f.nodes[i] {
+        .Ref(r) => return .Ok(sheet.model.Range { top: r.row, left: r.col, bottom: r.row, right: r.col })
+        _ => {}
+    }
+    match eval(b, mut c, f, i) {
+        .A(r) => .Ok(r)
+        .V(v) => if v is .Err(e) { .Err(e) } else { .Err(.Value) }
+    }
+}
+
+/// Every value an argument stands for: all cells of a range (row by row), or one value.
+/// `from_range` tells whether the values came from cells, which changes how
+/// SUM and friends treat text and booleans.
+priv fn values_of(b: sheet.formula.Book, mut c: sheet.formula.Cache, f: sheet.formula.Formula, i: u64, mut out: Vec<sheet.formula.Value>) -> bool {
+    let is_ref = f.nodes[i] is .Ref(_)
+    match eval(b, mut c, f, i) {
+        .A(r) => {
+            for row in r.top..r.bottom + 1 {
+                for col in r.left..r.right + 1 { out.push(cell_value(b, mut c, row, col)) }
+            }
+            true
+        }
+        .V(v) => {
+            out.push(move v)
+            is_ref
+        }
+    }
+}
+
+/// Numbers for SUM-style functions. In ranges, text, booleans and blanks are
+/// skipped; typed directly, number text and booleans count and other text is #VALUE!.
+priv fn numbers(b: sheet.formula.Book, mut c: sheet.formula.Cache, f: sheet.formula.Formula, args: Vec<u64>) -> Result<Vec<f64>, sheet.formula.ErrKind> {
+    let out: Vec<f64> = []
+    for i in args {
+        let vs: Vec<sheet.formula.Value> = []
+        let from_cells = values_of(b, mut c, f, i, mut vs)
+        for v in vs {
+            match v {
+                .Num(n) => out.push(n)
+                .Err(e) => return .Err(e)
+                .Empty => {}
+                _ => {
+                    if !from_cells { out.push(to_num(v)?) }
+                }
+            }
+        }
+    }
+    .Ok(out)
+}
+
+/// Booleans for AND/OR/XOR: text and blanks in ranges are skipped.
+priv fn bools(b: sheet.formula.Book, mut c: sheet.formula.Cache, f: sheet.formula.Formula, args: Vec<u64>) -> Result<Vec<bool>, sheet.formula.ErrKind> {
+    let out: Vec<bool> = []
+    for i in args {
+        let vs: Vec<sheet.formula.Value> = []
+        let from_cells = values_of(b, mut c, f, i, mut vs)
+        for v in vs {
+            match v {
+                .Bool(x) => out.push(x)
+                .Num(n) => out.push(n != 0.0)
+                .Err(e) => return .Err(e)
+                .Empty => {}
+                .Str(_) => {
+                    if !from_cells { out.push(to_bool(v)?) }
+                }
+            }
+        }
+    }
+    if out.is_empty() { return .Err(.Value) }
+    .Ok(out)
+}
+
+// ---------- functions ----------
+
+pub fn known(name: str) -> bool {
+    let all = [
+        "SUM", "AVERAGE", "MIN", "MAX", "COUNT", "COUNTA", "COUNTBLANK", "PRODUCT", "ROUND", "ROUNDUP",
+        "ROUNDDOWN", "INT", "ABS", "MOD", "POWER", "SQRT", "IF", "IFS", "IFERROR", "AND", "OR", "NOT", "XOR",
+        "SUMIF", "COUNTIF", "AVERAGEIF", "SUMIFS", "COUNTIFS", "VLOOKUP", "HLOOKUP", "INDEX", "MATCH", "XLOOKUP",
+        "LEN", "LEFT", "RIGHT", "MID", "UPPER", "LOWER", "TRIM", "CONCAT", "CONCATENATE", "TEXTJOIN", "SUBSTITUTE",
+        "FIND", "SEARCH", "VALUE", "TEXT", "TODAY", "NOW", "DATE", "YEAR", "MONTH", "DAY", "ISBLANK", "ISNUMBER",
+        "ISTEXT", "ISERROR", "ISERR", "ISNA", "NA", "PI",
+    ]
+    for n in all {
+        if n == name { return true }
+    }
+    false
+}
+
+pub fn call(b: sheet.formula.Book, mut c: sheet.formula.Cache, f: sheet.formula.Formula, name: str, args: Vec<u64>) -> Result<sheet.formula.Value, sheet.formula.ErrKind> {
+    if name == "SUM" {
+        let ns = numbers(b, mut c, f, args)?
+        let t = 0.0
+        for n in ns { t += n }
+        return .Ok(num(t))
+    }
+    if name == "PRODUCT" {
+        let ns = numbers(b, mut c, f, args)?
+        if ns.is_empty() { return .Ok(.Num(0.0)) }
+        let t = 1.0
+        for n in ns { t *= n }
+        return .Ok(num(t))
+    }
+    if name == "AVERAGE" {
+        let ns = numbers(b, mut c, f, args)?
+        if ns.is_empty() { return .Err(.Div0) }
+        let t = 0.0
+        for n in ns { t += n }
+        return .Ok(num(t / ns.len().to_f64()))
+    }
+    if name == "MIN" || name == "MAX" {
+        let ns = numbers(b, mut c, f, args)?
+        if ns.is_empty() { return .Ok(.Num(0.0)) }
+        let m = ns[0]
+        for n in ns {
+            if name == "MIN" && n < m { m = n }
+            if name == "MAX" && n > m { m = n }
+        }
+        return .Ok(.Num(m))
+    }
+    if name == "COUNT" || name == "COUNTA" || name == "COUNTBLANK" {
+        let k: u64 = 0
+        for i in args {
+            let vs: Vec<sheet.formula.Value> = []
+            let from_cells = values_of(b, mut c, f, i, mut vs)
+            for v in vs {
+                let hit = match v {
+                    .Num(_) => name != "COUNTBLANK"
+                    .Empty => name == "COUNTBLANK"
+                    .Str(s) => if name == "COUNTA" { true } else if name == "COUNTBLANK" { s.is_empty() } else { !from_cells && parse_number(s) is .Some(_) }
+                    .Bool(_) => name == "COUNTA" || (name == "COUNT" && !from_cells)
+                    .Err(_) => name == "COUNTA"
+                }
+                if hit { k += 1 }
+            }
+        }
+        return .Ok(.Num(k.to_f64()))
+    }
+    if name == "ROUND" || name == "ROUNDUP" || name == "ROUNDDOWN" {
+        need(args, 2, 2)?
+        let x = num_arg(b, mut c, f, args[0])?
+        let d = std.f64.trunc(num_arg(b, mut c, f, args[1])?)
+        return .Ok(num(round_to(x, d, name)))
+    }
+    if name == "INT" {
+        need(args, 1, 1)?
+        return .Ok(num(std.f64.floor(num_arg(b, mut c, f, args[0])?)))
+    }
+    if name == "ABS" {
+        need(args, 1, 1)?
+        return .Ok(num(std.f64.abs(num_arg(b, mut c, f, args[0])?)))
+    }
+    if name == "MOD" {
+        need(args, 2, 2)?
+        let x = num_arg(b, mut c, f, args[0])?
+        let y = num_arg(b, mut c, f, args[1])?
+        if y == 0.0 { return .Err(.Div0) }
+        return .Ok(num(x - y * std.f64.floor(x / y)))
+    }
+    if name == "POWER" {
+        need(args, 2, 2)?
+        let x = scalar(b, mut c, f, args[0])
+        let y = scalar(b, mut c, f, args[1])
+        return .Ok(binary(.Pow, x, y))
+    }
+    if name == "SQRT" {
+        need(args, 1, 1)?
+        let x = num_arg(b, mut c, f, args[0])?
+        if x < 0.0 { return .Err(.Num) }
+        return .Ok(num(std.f64.sqrt(x)))
+    }
+    if name == "PI" { return .Ok(.Num(3.141592653589793)) }
+    if name == "IF" {
+        need(args, 1, 3)?
+        let t = bool_arg(b, mut c, f, args[0])?
+        if t {
+            if args.len() < 2 { return .Ok(.Bool(true)) }
+            return .Ok(result_of(b, mut c, f, args[1]))
+        }
+        if args.len() < 3 { return .Ok(.Bool(false)) }
+        return .Ok(result_of(b, mut c, f, args[2]))
+    }
+    if name == "IFS" {
+        if args.len() < 2 || args.len() % 2 != 0 { return .Err(.Value) }
+        let k: u64 = 0
+        while k < args.len() {
+            if bool_arg(b, mut c, f, args[k])? { return .Ok(result_of(b, mut c, f, args[k + 1])) }
+            k += 2
+        }
+        return .Err(.NA)
+    }
+    if name == "IFERROR" {
+        need(args, 2, 2)?
+        let v = result_of(b, mut c, f, args[0])
+        if v is .Err(_) { return .Ok(result_of(b, mut c, f, args[1])) }
+        return .Ok(v)
+    }
+    if name == "AND" || name == "OR" || name == "XOR" {
+        let bs = bools(b, mut c, f, args)?
+        let trues: u64 = 0
+        for x in bs { if x { trues += 1 } }
+        let r = if name == "AND" { trues == bs.len() } else if name == "OR" { trues > 0 } else { trues % 2 == 1 }
+        return .Ok(.Bool(r))
+    }
+    if name == "NOT" {
+        need(args, 1, 1)?
+        return .Ok(.Bool(!bool_arg(b, mut c, f, args[0])?))
+    }
+    if name == "SUMIF" || name == "AVERAGEIF" || name == "COUNTIF" {
+        need(args, 2, if name == "COUNTIF" { 2 } else { 3 })?
+        let r = area_arg(b, mut c, f, args[0])?
+        let crit = scalar(b, mut c, f, args[1])
+        let target = if args.len() == 3 { area_arg(b, mut c, f, args[2])? } else { r }
+        let total = 0.0
+        let k: u64 = 0
+        for row in r.top..r.bottom + 1 {
+            for col in r.left..r.right + 1 {
+                if crit_match(cell_value(b, mut c, row, col), crit) {
+                    if name == "COUNTIF" {
+                        k += 1
+                    } else {
+                        let v = cell_value(b, mut c, target.top + row - r.top, target.left + col - r.left)
+                        if v is .Err(e) { return .Err(e) }
+                        if v is .Num(n) {
+                            total += n
+                            k += 1
+                        }
+                    }
+                }
+            }
+        }
+        if name == "COUNTIF" { return .Ok(.Num(k.to_f64())) }
+        if name == "SUMIF" { return .Ok(num(total)) }
+        if k == 0 { return .Err(.Div0) }
+        return .Ok(num(total / k.to_f64()))
+    }
+    if name == "SUMIFS" || name == "COUNTIFS" {
+        let first: u64 = if name == "SUMIFS" { 1 } else { 0 }
+        if args.len() < first + 2 || (args.len() - first) % 2 != 0 { return .Err(.Value) }
+        let base = area_arg(b, mut c, f, args[first])?
+        let h = base.bottom - base.top
+        let w = base.right - base.left
+        let ranges: Vec<sheet.model.Range> = []
+        let crits: Vec<sheet.formula.Value> = []
+        let k = first
+        while k < args.len() {
+            let r = area_arg(b, mut c, f, args[k])?
+            if r.bottom - r.top != h || r.right - r.left != w { return .Err(.Value) }
+            ranges.push(r)
+            crits.push(scalar(b, mut c, f, args[k + 1]))
+            k += 2
+        }
+        let sum_r = if name == "SUMIFS" { area_arg(b, mut c, f, args[0])? } else { base }
+        if sum_r.bottom - sum_r.top != h || sum_r.right - sum_r.left != w { return .Err(.Value) }
+        let total = 0.0
+        let count: u64 = 0
+        for dr in 0..h + 1 {
+            for dc in 0..w + 1 {
+                let all = for j in 0..ranges.len() {
+                    let v = cell_value(b, mut c, ranges[j].top + dr, ranges[j].left + dc)
+                    if !crit_match(v, crits[j]) { break false }
+                } else { true }
+                if all {
+                    count += 1
+                    if name == "SUMIFS" {
+                        let v = cell_value(b, mut c, sum_r.top + dr, sum_r.left + dc)
+                        if v is .Err(e) { return .Err(e) }
+                        if v is .Num(n) { total += n }
+                    }
+                }
+            }
+        }
+        return .Ok(if name == "SUMIFS" { num(total) } else { .Num(count.to_f64()) })
+    }
+    if name == "VLOOKUP" || name == "HLOOKUP" {
+        need(args, 3, 4)?
+        let key = val_arg(b, mut c, f, args[0])?
+        let r = area_arg(b, mut c, f, args[1])?
+        let idx = std.f64.trunc(num_arg(b, mut c, f, args[2])?)
+        let approx = if args.len() == 4 { bool_arg(b, mut c, f, args[3])? } else { true }
+        let vertical = name == "VLOOKUP"
+        let span = if vertical { r.right - r.left + 1 } else { r.bottom - r.top + 1 }
+        if idx < 1.0 { return .Err(.Value) }
+        if idx > span.to_f64() { return .Err(.Ref) }
+        let n = if vertical { r.bottom - r.top + 1 } else { r.right - r.left + 1 }
+        let keys: Vec<sheet.formula.Value> = []
+        for k in 0..n {
+            keys.push(if vertical { cell_value(b, mut c, r.top + k, r.left) } else { cell_value(b, mut c, r.top, r.left + k) })
+        }
+        let .Some(hit) = find_key(key, keys, if approx { 1 } else { 0 }) else { return .Err(.NA) }
+        let off = idx.to_u64() - 1
+        return .Ok(if vertical { cell_value(b, mut c, r.top + hit, r.left + off) } else { cell_value(b, mut c, r.top + off, r.left + hit) })
+    }
+    if name == "MATCH" {
+        need(args, 2, 3)?
+        let key = val_arg(b, mut c, f, args[0])?
+        let r = area_arg(b, mut c, f, args[1])?
+        let mode = opt_num(b, mut c, f, args, 2, 1.0)?
+        if r.top != r.bottom && r.left != r.right { return .Err(.NA) }
+        let keys = line_values(b, mut c, r)
+        let m: i64 = if mode > 0.0 { 1 } else if mode < 0.0 { -1 } else { 0 }
+        let .Some(hit) = find_key(key, keys, m) else { return .Err(.NA) }
+        return .Ok(.Num((hit + 1).to_f64()))
+    }
+    if name == "XLOOKUP" {
+        need(args, 3, 6)?
+        let key = val_arg(b, mut c, f, args[0])?
+        let look = area_arg(b, mut c, f, args[1])?
+        let ret = area_arg(b, mut c, f, args[2])?
+        let mode = opt_num(b, mut c, f, args, 4, 0.0)?
+        let search = opt_num(b, mut c, f, args, 5, 1.0)?
+        if look.top != look.bottom && look.left != look.right { return .Err(.Value) }
+        let keys = line_values(b, mut c, look)
+        let hit: Option<u64> = .None
+        if search < 0.0 {
+            let k = keys.len()
+            while k > 0 {
+                k -= 1
+                if keys_equal(key, keys[k], mode == 2.0) {
+                    hit = .Some(k)
+                    break
+                }
+            }
+        } else if mode == 0.0 || mode == 2.0 {
+            for k in 0..keys.len() {
+                if keys_equal(key, keys[k], mode == 2.0) {
+                    hit = .Some(k)
+                    break
+                }
+            }
+        } else {
+            // -1: exact or next smaller; 1: exact or next larger.
+            let best: Option<u64> = .None
+            for k in 0..keys.len() {
+                let cmp = compare(keys[k], key)
+                if cmp == 0 {
+                    best = .Some(k)
+                    break
+                }
+                if keys[k] is .Empty { continue }
+                if (mode < 0.0 && cmp < 0) || (mode > 0.0 && cmp > 0) {
+                    let better = match best {
+                        .None => true
+                        .Some(j) => if mode < 0.0 { compare(keys[k], keys[j]) > 0 } else { compare(keys[k], keys[j]) < 0 }
+                    }
+                    if better { best = .Some(k) }
+                }
+            }
+            hit = best
+        }
+        let .Some(k) = hit else {
+            if args.len() >= 4 && !(f.nodes[args[3]] is .Call { name: "", .. }) { return .Ok(result_of(b, mut c, f, args[3])) }
+            return .Err(.NA)
+        }
+        let vertical = look.left == look.right && look.top != look.bottom
+        return .Ok(if vertical { cell_value(b, mut c, ret.top + k, ret.left) } else { cell_value(b, mut c, ret.top, ret.left + k) })
+    }
+    if name == "INDEX" {
+        need(args, 2, 3)?
+        let r = area_arg(b, mut c, f, args[0])?
+        let a1 = std.f64.trunc(num_arg(b, mut c, f, args[1])?)
+        let a2 = std.f64.trunc(opt_num(b, mut c, f, args, 2, 0.0)?)
+        if a1 < 0.0 || a2 < 0.0 { return .Err(.Value) }
+        let rows = r.bottom - r.top + 1
+        let cols = r.right - r.left + 1
+        // INDEX(row_or_column, n) picks the n-th item of a one-row range.
+        let (ri, ci): (f64, f64) = if args.len() == 2 && rows == 1 { (1.0, a1) } else { (a1, a2) }
+        if ri.to_u64() > rows || ci.to_u64() > cols { return .Err(.Ref) }
+        if ri == 0.0 && rows != 1 { return .Err(.Value) }
+        if ci == 0.0 && cols != 1 { return .Err(.Value) }
+        let rr = if ri == 0.0 { 0 } else { ri.to_u64() - 1 }
+        let cc = if ci == 0.0 { 0 } else { ci.to_u64() - 1 }
+        return .Ok(cell_value(b, mut c, r.top + rr, r.left + cc))
+    }
+    if name == "LEN" {
+        need(args, 1, 1)?
+        return .Ok(.Num(std.text.char_count(text_arg(b, mut c, f, args[0])?).to_f64()))
+    }
+    if name == "LEFT" || name == "RIGHT" {
+        need(args, 1, 2)?
+        let s = text_arg(b, mut c, f, args[0])?
+        let n = opt_num(b, mut c, f, args, 1, 1.0)?
+        if n < 0.0 { return .Err(.Value) }
+        let total = std.text.char_count(s)
+        let k = std.num.min<u64>(n.to_u64(), total)
+        return .Ok(.Str(if name == "LEFT" { char_slice(s, 0, k) } else { char_slice(s, total - k, k) }))
+    }
+    if name == "MID" {
+        need(args, 3, 3)?
+        let s = text_arg(b, mut c, f, args[0])?
+        let start = num_arg(b, mut c, f, args[1])?
+        let n = num_arg(b, mut c, f, args[2])?
+        if start < 1.0 || n < 0.0 { return .Err(.Value) }
+        let total = std.text.char_count(s)
+        let from = start.to_u64() - 1
+        if from >= total { return .Ok(.Str("")) }
+        return .Ok(.Str(char_slice(s, from, std.num.min<u64>(n.to_u64(), total - from))))
+    }
+    if name == "UPPER" {
+        need(args, 1, 1)?
+        return .Ok(.Str(std.text.upper(text_arg(b, mut c, f, args[0])?)))
+    }
+    if name == "LOWER" {
+        need(args, 1, 1)?
+        return .Ok(.Str(std.text.lower(text_arg(b, mut c, f, args[0])?)))
+    }
+    if name == "TRIM" {
+        need(args, 1, 1)?
+        let s = text_arg(b, mut c, f, args[0])?
+        let parts = s.split(" ")
+        let keep: Vec<str> = []
+        for p in parts {
+            if !p.is_empty() { keep.push(p.clone()) }
+        }
+        return .Ok(.Str(std.text.join(keep, " ")))
+    }
+    if name == "CONCAT" || name == "CONCATENATE" {
+        let out = ""
+        for i in args {
+            let vs: Vec<sheet.formula.Value> = []
+            let _ = values_of(b, mut c, f, i, mut vs)
+            for v in vs { out.push(to_text(v)?) }
+        }
+        return .Ok(.Str(out))
+    }
+    if name == "TEXTJOIN" {
+        if args.len() < 3 { return .Err(.Value) }
+        let sep = text_arg(b, mut c, f, args[0])?
+        let skip = bool_arg(b, mut c, f, args[1])?
+        let parts: Vec<str> = []
+        for k in 2..args.len() {
+            let vs: Vec<sheet.formula.Value> = []
+            let _ = values_of(b, mut c, f, args[k], mut vs)
+            for v in vs {
+                let t = to_text(v)?
+                if !(skip && t.is_empty()) { parts.push(t) }
+            }
+        }
+        return .Ok(.Str(std.text.join(parts, sep)))
+    }
+    if name == "SUBSTITUTE" {
+        need(args, 3, 4)?
+        let s = text_arg(b, mut c, f, args[0])?
+        let old = text_arg(b, mut c, f, args[1])?
+        let new = text_arg(b, mut c, f, args[2])?
+        if old.is_empty() { return .Ok(.Str(s)) }
+        if args.len() == 3 { return .Ok(.Str(s.replace(old, new))) }
+        let nth = num_arg(b, mut c, f, args[3])?
+        if nth < 1.0 { return .Err(.Value) }
+        let want = nth.to_u64()
+        let seen: u64 = 0
+        let at: u64 = 0
+        loop {
+            let .Ok(p) = try s.find_from(old, at) else { break }
+            seen += 1
+            if seen == want {
+                let out = s[0..p].clone()
+                out.push(new)
+                out.push(s[p + old.len()..].clone())
+                return .Ok(.Str(out))
+            }
+            at = p + old.len()
+        }
+        return .Ok(.Str(s))
+    }
+    if name == "FIND" || name == "SEARCH" {
+        need(args, 2, 3)?
+        let needle = text_arg(b, mut c, f, args[0])?
+        let hay = text_arg(b, mut c, f, args[1])?
+        let start = opt_num(b, mut c, f, args, 2, 1.0)?
+        let total = std.text.char_count(hay)
+        if start < 1.0 || start.to_u64() > total + 1 { return .Err(.Value) }
+        let from = start.to_u64() - 1
+        let found = if name == "FIND" { find_chars(hay, needle, from) } else { search_chars(hay, needle, from) }
+        let .Some(p) = found else { return .Err(.Value) }
+        return .Ok(.Num((p + 1).to_f64()))
+    }
+    if name == "VALUE" {
+        need(args, 1, 1)?
+        let v = val_arg(b, mut c, f, args[0])?
+        return match v {
+            .Num(n) => .Ok(.Num(n))
+            .Empty => .Ok(.Num(0.0))
+            .Str(s) => match parse_number(s) { .Some(n) => .Ok(.Num(n)), .None => .Err(.Value) }
+            _ => .Err(.Value)
+        }
+    }
+    if name == "TEXT" {
+        need(args, 2, 2)?
+        let v = val_arg(b, mut c, f, args[0])?
+        let fmt = text_arg(b, mut c, f, args[1])?
+        let n = match to_num(v) {
+            .Ok(n) => n
+            .Err(_) => return .Ok(.Str(display(v)))
+        }
+        return .Ok(.Str(format_text(n, fmt)))
+    }
+    if name == "TODAY" { return .Ok(.Num(std.f64.floor(c.now))) }
+    if name == "NOW" { return .Ok(.Num(c.now)) }
+    if name == "DATE" {
+        need(args, 3, 3)?
+        let y = std.f64.trunc(num_arg(b, mut c, f, args[0])?).to_i64()
+        let m = std.f64.trunc(num_arg(b, mut c, f, args[1])?).to_i64()
+        let d = std.f64.trunc(num_arg(b, mut c, f, args[2])?).to_i64()
+        let yy = if y < 1900 { y + 1900 } else { y }
+        let s = date_serial(yy, m, d)
+        if s < 0 { return .Err(.Num) }
+        return .Ok(.Num(s.to_f64()))
+    }
+    if name == "YEAR" || name == "MONTH" || name == "DAY" {
+        need(args, 1, 1)?
+        let n = num_arg(b, mut c, f, args[0])?
+        if n < 0.0 { return .Err(.Num) }
+        let (y, m, d) = civil(std.f64.floor(n).to_i64())
+        return .Ok(.Num((if name == "YEAR" { y } else if name == "MONTH" { m } else { d }).to_f64()))
+    }
+    if name == "ISBLANK" || name == "ISNUMBER" || name == "ISTEXT" || name == "ISERROR" || name == "ISERR" || name == "ISNA" {
+        need(args, 1, 1)?
+        let v = scalar(b, mut c, f, args[0])
+        let r = match v {
+            .Empty => name == "ISBLANK"
+            .Num(_) => name == "ISNUMBER"
+            .Str(_) => name == "ISTEXT"
+            .Bool(_) => false
+            .Err(e) => name == "ISERROR" || (name == "ISERR" && e != ErrKind.NA) || (name == "ISNA" && e == ErrKind.NA)
+        }
+        return .Ok(.Bool(r))
+    }
+    if name == "NA" { return .Err(.NA) }
+    .Err(.Name)
+}
+
+/// A function's result argument: a one-cell range gives its value.
+priv fn result_of(b: sheet.formula.Book, mut c: sheet.formula.Cache, f: sheet.formula.Formula, i: u64) -> sheet.formula.Value {
+    scalar(b, mut c, f, i)
+}
+
+priv fn line_values(b: sheet.formula.Book, mut c: sheet.formula.Cache, r: sheet.model.Range) -> Vec<sheet.formula.Value> {
+    let out: Vec<sheet.formula.Value> = []
+    for row in r.top..r.bottom + 1 {
+        for col in r.left..r.right + 1 { out.push(cell_value(b, mut c, row, col)) }
+    }
+    out
+}
+
+priv fn keys_equal(key: sheet.formula.Value, v: sheet.formula.Value, wild: bool) -> bool {
+    if wild && key is .Str(k) {
+        if v is .Str(s) { return glob(std.text.lower(k), std.text.lower(s)) }
+        return false
+    }
+    if v is .Empty { return false }
+    if rank_of(key) != rank_of(v) { return false }
+    compare(key, v) == 0
+}
+
+priv fn rank_of(v: sheet.formula.Value) -> u8 {
+    match v {
+        .Num(_) => 0
+        .Str(_) => 1
+        .Bool(_) => 2
+        _ => 3
+    }
+}
+
+/// Position of `key` in `keys`. mode 0: exact (text may use * and ?);
+/// 1: largest value <= key in ascending data; -1: smallest value >= key in descending data.
+pub fn find_key(key: sheet.formula.Value, keys: Vec<sheet.formula.Value>, mode: i64) -> Option<u64> {
+    if mode == 0 {
+        let wild = key is .Str(k) && (k.contains("*") || k.contains("?"))
+        for k in 0..keys.len() {
+            if keys_equal(key, keys[k], wild) { return .Some(k) }
+        }
+        return .None
+    }
+    let best: Option<u64> = .None
+    for k in 0..keys.len() {
+        if keys[k] is .Empty { continue }
+        if rank_of(keys[k]) != rank_of(key) { continue }
+        let cmp = compare(keys[k], key)
+        if mode > 0 {
+            if cmp <= 0 { best = .Some(k) } else { break }
+        } else {
+            if cmp >= 0 { best = .Some(k) } else { break }
+        }
+    }
+    best
+}
+
+/// Criteria for SUMIF/COUNTIF: 5, ">5", "<>x", "=a*", "app?e", "" (blank).
+pub fn crit_match(v: sheet.formula.Value, crit: sheet.formula.Value) -> bool {
+    let ct = match crit {
+        .Num(n) => return (v is .Num(x) && x == n) || (v is .Str(s) && parse_number(s) == Option<f64>.Some(n))
+        .Bool(x) => return v is .Bool(y) && x == y
+        .Empty => return v is .Empty
+        .Err(e) => return v is .Err(g) && g == e
+        .Str(s) => s.clone()
+    }
+    let op = ""
+    let rest = ct.clone()
+    for p in [">=", "<=", "<>", ">", "<", "="] {
+        if ct.starts_with(p) {
+            op = p
+            rest = ct[p.len()..].clone()
+            break
+        }
+    }
+    if parse_number(rest) is .Some(n) {
+        let x = match v {
+            .Num(x) => x
+            _ => {
+                if op == "<>" { return true }
+                if op == "" || op == "=" {
+                    if v is .Str(s) { return parse_number(s) == Option<f64>.Some(n) }
+                }
+                return false
+            }
+        }
+        return if op == ">=" { x >= n } else if op == "<=" { x <= n } else if op == "<>" { x != n } else if op == ">" { x > n } else if op == "<" { x < n } else { x == n }
+    }
+    if op == ">" || op == "<" || op == ">=" || op == "<=" {
+        let .Str(s) = v else { return false }
+        let cmp = compare(Value.Str(s.clone()), Value.Str(rest.clone()))
+        return if op == ">" { cmp > 0 } else if op == "<" { cmp < 0 } else if op == ">=" { cmp >= 0 } else { cmp <= 0 }
+    }
+    // Text equality, case-insensitive, with wildcards. "=" alone matches blanks.
+    let text = match v {
+        .Empty => ""
+        .Str(s) => s.clone()
+        .Num(n) => general(n)
+        .Bool(x) => if x { "TRUE" } else { "FALSE" }
+        .Err(e) => err_text(e)
+    }
+    let hit = if rest.is_empty() { text.is_empty() } else { glob(std.text.lower(rest), std.text.lower(text)) }
+    if op == "<>" { !hit } else { hit }
+}
+
+/// Wildcard match of a whole text: * any run, ? one character, ~ escapes.
+pub fn glob(pat: str, text: str) -> bool {
+    let p = chars_vec(pat)
+    let t = chars_vec(text)
+    // dp[j]: pattern prefix so far matches text prefix of length j.
+    let dp: Vec<bool> = Vec.filled(t.len() + 1, false)
+    dp[0] = true
+    let i: u64 = 0
+    while i < p.len() {
+        let ch = p[i]
+        let lit = false
+        if ch == '~' && i + 1 < p.len() {
+            i += 1
+            ch = p[i]
+            lit = true
+        }
+        let next: Vec<bool> = Vec.filled(t.len() + 1, false)
+        if ch == '*' && !lit {
+            let any = false
+            for j in 0..t.len() + 1 {
+                if dp[j] { any = true }
+                next[j] = any
+            }
+        } else {
+            for j in 0..t.len() {
+                if dp[j] && ((ch == '?' && !lit) || t[j] == ch) { next[j + 1] = true }
+            }
+        }
+        dp = next
+        i += 1
+    }
+    dp[t.len()]
+}
+
+pub fn chars_vec(s: str) -> Vec<std.text.Char> {
+    let out: Vec<std.text.Char> = []
+    for ch in s.chars() { out.push(ch) }
+    out
+}
+
+/// `count` characters of `s` starting at character `from`.
+pub fn char_slice(s: str, from: u64, count: u64) -> str {
+    let starts: Vec<u64> = []
+    for i in 0..s.len() {
+        if s.is_char_boundary(i) { starts.push(i) }
+    }
+    starts.push(s.len())
+    let a = std.num.min<u64>(from, starts.len() - 1)
+    let z = std.num.min<u64>(from + count, starts.len() - 1)
+    s[starts[a]..starts[z]].clone()
+}
+
+priv fn find_chars(hay: str, needle: str, from: u64) -> Option<u64> {
+    let h = chars_vec(hay)
+    let n = chars_vec(needle)
+    if n.is_empty() { return .Some(from) }
+    let k = from
+    while k + n.len() <= h.len() {
+        let ok = for j in 0..n.len() {
+            if h[k + j] != n[j] { break false }
+        } else { true }
+        if ok { return .Some(k) }
+        k += 1
+    }
+    .None
+}
+
+priv fn search_chars(hay: str, needle: str, from: u64) -> Option<u64> {
+    let h = std.text.lower(hay)
+    let n = std.text.lower(needle)
+    if !(n.contains("*") || n.contains("?") || n.contains("~")) { return find_chars(h, n, from) }
+    let total = std.text.char_count(h)
+    let pat = "$n*"
+    for k in from..total {
+        if glob(pat, char_slice(h, k, total - k)) { return .Some(k) }
+    }
+    .None
+}
+
+/// ROUND rounds half away from zero; ROUNDUP away from zero; ROUNDDOWN toward zero.
+/// A small tolerance makes 2.675 round like the decimal number it shows.
+pub fn round_to(x: f64, d: f64, mode: str) -> f64 {
+    let m = std.f64.pow(10.0, d)
+    let v = std.f64.abs(x) * m
+    let r = if mode == "ROUNDUP" {
+        std.f64.ceil(v - 1e-9)
+    } else if mode == "ROUNDDOWN" {
+        std.f64.floor(v + 1e-9)
+    } else {
+        let fl = std.f64.floor(v)
+        if v - fl >= 0.5 - 1e-9 { fl + 1.0 } else { fl }
+    }
+    let out = r / m
+    if x < 0.0 { 0.0 - out } else { out }
+}
+
+// ---------- dates ----------
+
+/// Days from 1970-01-01 for a civil date (proleptic Gregorian).
+priv fn days_from_civil(y0: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y0 - 1 } else { y0 }
+    let era = (if y >= 0 { y } else { y - 399 }) / 400
+    let yoe = y - era * 400
+    let mp = if m > 2 { m - 3 } else { m + 9 }
+    let doy = (153 * mp + 2) / 5 + d - 1
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    era * 146097 + doe - 719468
+}
+
+/// Date serial number (1 = 1900-01-01 for dates from March 1900 on); months and
+/// days past their range roll over, as in DATE(2024, 14, 1).
+pub fn date_serial(y: i64, m: i64, d: i64) -> i64 {
+    let mm = m - 1
+    let yy = y + (if mm >= 0 { mm / 12 } else { (mm - 11) / 12 })
+    let mon = mm - (yy - y) * 12 + 1
+    days_from_civil(yy, mon, 1) + d - 1 - days_from_civil(1899, 12, 30)
+}
+
+/// (year, month, day) of a date serial.
+pub fn civil(serial: i64) -> (i64, i64, i64) {
+    let z = serial + days_from_civil(1899, 12, 30) + 719468
+    let era = (if z >= 0 { z } else { z - 146096 }) / 146097
+    let doe = z - era * 146097
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let y = yoe + era * 400
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let d = doy - (153 * mp + 2) / 5 + 1
+    let m = if mp < 10 { mp + 3 } else { mp - 9 }
+    (if m <= 2 { y + 1 } else { y }, m, d)
+}
+
+// ---------- TEXT formats ----------
+
+priv fn pad2(n: i64) -> str {
+    let s = ""
+    if n < 10 { s.push("0") }
+    std.text.push_i64(mut s, n)
+    s
+}
+
+/// Basic number formats: "0", "0.00", "#,##0.00", "0%", "0.0%", "$#,##0",
+/// dates "yyyy-mm-dd", "dd/mm/yyyy", "mmm d, yyyy", time "hh:mm", "General".
+pub fn format_text(n: f64, fmt: str) -> str {
+    let u = std.text.upper(fmt)
+    if u == "GENERAL" || u.is_empty() { return general(n) }
+    if u.contains("Y") || u.contains("D") || u.contains("H") || (u.contains("M") && !u.contains("0") && !u.contains("#")) {
+        return format_date(n, fmt)
+    }
+    // Number pattern: literal prefix, digits part, literal suffix.
+    let bytes = std.bytes.of_str(fmt)
+    let first: u64 = bytes.len()
+    let last: u64 = 0
+    for i in 0..bytes.len() {
+        let ch = bytes[i]
+        if ch == '0' || ch == '#' || ch == '.' || ch == ',' {
+            if i < first { first = i }
+            last = i + 1
+        }
+    }
+    if first >= last { return fmt.clone() }
+    let prefix = fmt[0..first].clone()
+    let suffix = fmt[last..].clone()
+    let body = fmt[first..last].clone()
+    let pct = suffix.contains("%") || prefix.contains("%")
+    let decimals: u64 = 0
+    if body.contains(".") {
+        let dot = body.find(".") ?? 0
+        for i in dot + 1..body.len() {
+            let ch = body.byte(i)
+            if ch == '0' || ch == '#' { decimals += 1 }
+        }
+    }
+    let group = body.contains(",")
+    let x = if pct { n * 100.0 } else { n }
+    let r = round_to(x, decimals.to_f64(), "ROUND")
+    let neg = r < 0.0
+    let a = std.f64.abs(r)
+    let ip = std.f64.floor(a)
+    let digits = ""
+    std.text.push_u64(mut digits, ip.to_u64())
+    let int_text = if group { group3(digits) } else { digits }
+    let out = ""
+    if neg { out.push("-") }
+    out.push(prefix)
+    out.push(int_text)
+    if decimals > 0 {
+        let frac = std.f64.round((a - ip) * std.f64.pow(10.0, decimals.to_f64()))
+        let fs = ""
+        std.text.push_u64(mut fs, frac.to_u64())
+        out.push(".")
+        let k = fs.len()
+        while k < decimals {
+            out.push("0")
+            k += 1
+        }
+        out.push(fs)
+    }
+    out.push(suffix)
+    out
+}
+
+priv fn group3(d: str) -> str {
+    let out = ""
+    let n = d.len()
+    for i in 0..n {
+        if i > 0 && (n - i) % 3 == 0 { out.push(",") }
+        out.push(d[i..i + 1].clone())
+    }
+    out
+}
+
+priv fn format_date(n: f64, fmt: str) -> str {
+    let day = std.f64.floor(n).to_i64()
+    let (y, m, d) = civil(day)
+    let secs = std.f64.round((n - std.f64.floor(n)) * 86400.0).to_i64()
+    let hh = secs / 3600
+    let mi = (secs / 60) % 60
+    let ss = secs % 60
+    let months = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+    let out = ""
+    let u = std.text.upper(fmt)
+    let i: u64 = 0
+    let after_h = false
+    while i < u.len() {
+        let rest = u[i..].clone()
+        if rest.starts_with("YYYY") {
+            std.text.push_i64(mut out, y)
+            i += 4
+        } else if rest.starts_with("YY") {
+            out.push(pad2(y % 100))
+            i += 2
+        } else if rest.starts_with("MMMM") {
+            out.push(months[(m - 1).to_u64()])
+            i += 4
+        } else if rest.starts_with("MMM") {
+            out.push(months[(m - 1).to_u64()][0..3].clone())
+            i += 3
+        } else if rest.starts_with("MM") {
+            out.push(if after_h { pad2(mi) } else { pad2(m) })
+            i += 2
+        } else if rest.starts_with("M") {
+            std.text.push_i64(mut out, if after_h { mi } else { m })
+            i += 1
+        } else if rest.starts_with("DD") {
+            out.push(pad2(d))
+            i += 2
+        } else if rest.starts_with("D") {
+            std.text.push_i64(mut out, d)
+            i += 1
+        } else if rest.starts_with("HH") {
+            out.push(pad2(hh))
+            after_h = true
+            i += 2
+        } else if rest.starts_with("H") {
+            std.text.push_i64(mut out, hh)
+            after_h = true
+            i += 1
+        } else if rest.starts_with("SS") {
+            out.push(pad2(ss))
+            i += 2
+        } else {
+            out.push(fmt[i..i + 1].clone())
+            i += 1
+        }
+    }
+    out
+}

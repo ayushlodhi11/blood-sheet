@@ -22,6 +22,7 @@ pub fn draw(s: sheet.input.State, mut v: ui.View<sheet.input.Msg>) {
     let bar = v.style(ui.Style { bg: .Some(rgb(248, 249, 250)), pad: ui.Insets.xy(8.0, 6.0) })
     let boxed = v.style(ui.Style { bg: .Some(rgb(255, 255, 255)), border_w: 1.0, border: .Some(line), radius: 4.0, pad: ui.Insets.xy(8.0, 0.0) })
     let t_ink = v.style(ui.Style { color: .Some(ink), font })
+    let t_err = v.style(ui.Style { color: .Some(rgb(200, 40, 40)), font })
     let t_fx = v.style(ui.Style { color: .Some(muted), font: ui.Font { size_pt: 13.0 } })
     let lines = v.style(ui.Style { bg: .Some(line), clip_children: true })
     let hdr = v.style(ui.Style { bg: .Some(rgb(243, 244, 246)) })
@@ -68,9 +69,12 @@ pub fn draw(s: sheet.input.State, mut v: ui.View<sheet.input.Msg>) {
                     for j in 0..ncols {
                         let c = s.left + j
                         let is_cur = r == s.cur.row && c == s.cur.col
-                        let text = if is_cur && s.editing { "${s.buf}|" } else { s.sheet.get(r, c) }
+                        let text = if is_cur && s.editing { "${s.buf}|" } else { s.sheet.shown(r, c) }
                         let st = if is_cur { cell_cur } else if sel.contains(r, c) { cell_sel } else { cell }
-                        put(mut v, "c${c}", text, .Fixed(cw), .Fixed(rh), st, t_ink, .Start)
+                        let editing_here = is_cur && s.editing
+                        let ink_id = if !editing_here && s.sheet.is_error(r, c) { t_err } else { t_ink }
+                        let side: ui.Justify = if !editing_here && (s.sheet.is_number(r, c) || s.sheet.is_error(r, c)) { .End } else { .Start }
+                        put(mut v, "c${c}", text, .Fixed(cw), .Fixed(rh), st, ink_id, side)
                     }
                 }
             }

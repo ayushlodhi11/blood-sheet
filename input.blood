@@ -44,6 +44,9 @@ pub struct State {
     pub want_paste: bool = false
     /// Last copied text, used when the system clipboard cannot be read.
     pub clip_local: str = ""
+    /// Top-left cell of the last copy, so pasted formulas shift like a spreadsheet's.
+    pub clip_from: sheet.model.Addr = sheet.model.Addr { row: 0, col: 0 }
+    pub clip_cut: bool = false
     pub status: str = ""
     /// When set, the app types a short demo and saves a screenshot here (see main.blood).
     pub demo_shot: str = ""
@@ -296,6 +299,8 @@ priv fn copy(mut s: sheet.input.State, cut: bool) {
     let r = s.selection()
     let text = s.sheet.copy_text(r)
     s.clip_local = text.clone()
+    s.clip_from = sheet.model.Addr { row: r.top, col: r.left }
+    s.clip_cut = cut
     s.clip_out = .Some(move text)
     if cut { s.sheet.clear_range(r) }
     s.status = if cut { "Cut ${r.name()}" } else { "Copied ${r.name()}" }
@@ -304,7 +309,11 @@ priv fn copy(mut s: sheet.input.State, cut: bool) {
 priv fn paste(mut s: sheet.input.State, text: str) {
     let t = if text.is_empty() { s.clip_local.clone() } else { text.clone() }
     if t.is_empty() { return }
-    let w = s.sheet.paste_text(s.cur.row, s.cur.col, t)
+    // Our own copy: relative references move by the paste offset (a cut keeps them).
+    let own = t == s.clip_local && !s.clip_cut
+    let dr = if own { s.cur.row.to_i64() - s.clip_from.row.to_i64() } else { 0 }
+    let dc = if own { s.cur.col.to_i64() - s.clip_from.col.to_i64() } else { 0 }
+    let w = s.sheet.paste_shifted(s.cur.row, s.cur.col, t, dr, dc)
     s.cur = sheet.model.Addr { row: w.top, col: w.left }
     s.ext = sheet.model.Addr { row: w.bottom, col: w.right }
     s.status = "Pasted ${w.name()}"

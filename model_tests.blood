@@ -35,7 +35,7 @@ test "copy and paste a block" {
     let r = Range { top: 0, left: 0, bottom: 1, right: 1 }
     let t = s.copy_text(r)
     assert t == "a\tb\nc\t"
-    let w = s.paste_text(10, 3, t)
+    let w = s.paste_shifted(10, 3, t, 0, 0)
     assert w == Range { top: 10, left: 3, bottom: 11, right: 4 }
     assert s.get(10, 3) == "a"
     assert s.get(10, 4) == "b"
@@ -45,7 +45,7 @@ test "copy and paste a block" {
 
 test "paste ignores trailing newline and clears range" {
     let s = Sheet.new()
-    let w = s.paste_text(0, 0, "x\r\ny\n")
+    let w = s.paste_shifted(0, 0, "x\r\ny\n", 0, 0)
     assert w.bottom == 1
     assert s.get(1, 0) == "y"
     s.clear_range(w)

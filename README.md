@@ -4,12 +4,28 @@ A small spreadsheet app for macOS, written in [Blood](https://blood-lang.org).
 It opens a native window (GPU-drawn through Blood's `ui` package), with a
 layout you will know from other spreadsheets and its own clean style.
 
-This is a fun project and an early stage. Stage 1 is a grid that holds plain text.
-Formulas come next.
+This is a fun project and an early stage. Stage 2 adds a formula engine.
 
-![Blood Sheet, stage 1](docs/stage1.png)
+![Blood Sheet, stage 2: formulas](docs/stage2.png)
 
-## What works (stage 1)
+## Formulas (stage 2)
+
+- A cell that starts with `=` is a formula: the cell shows the result, the formula bar shows the formula
+- Numbers, `"text"`, `TRUE`/`FALSE`; `+ - * / ^ &`, `= <> < > <= >=`, unary minus, `%`, parentheses
+- References `A1`, `$A$1`, `$A1`, `A$1`, and ranges `A1:B5`
+- About 60 functions: `SUM AVERAGE MIN MAX COUNT COUNTA COUNTBLANK PRODUCT ROUND ROUNDUP ROUNDDOWN
+  INT ABS MOD POWER SQRT PI IF IFS IFERROR AND OR NOT XOR SUMIF COUNTIF AVERAGEIF SUMIFS COUNTIFS
+  VLOOKUP HLOOKUP INDEX MATCH XLOOKUP LEN LEFT RIGHT MID UPPER LOWER TRIM CONCAT CONCATENATE
+  TEXTJOIN SUBSTITUTE FIND SEARCH VALUE TEXT TODAY NOW DATE YEAR MONTH DAY ISBLANK ISNUMBER
+  ISTEXT ISERROR ISERR ISNA NA`
+- Criteria (`">10"`, `"<>x"`, `"B*"`, `"?????"`) and wildcard lookups work as in other spreadsheets
+- Error values `#DIV/0!`, `#REF!`, `#NAME?`, `#VALUE!`, `#N/A`, `#NUM!`, and `#CIRC!` for circular references
+- Recalculation follows a dependency graph: only cells that depend on a change recompute
+- Copy a formula and paste it elsewhere: relative references move, `$` parts stay
+- Numbers show in "General" style: `0.3`, not `0.30000000000000004`; big and tiny numbers use `1.23457E+11`
+- Dates are serial numbers (`DATE(2024,1,1)` is 45292); `TEXT(x,"yyyy-mm-dd")`, `"#,##0.00"`, `"0%"` format them
+
+## Grid (stage 1)
 
 - Native macOS window, columns A to CV, rows 1 to 10,000; only the visible cells are drawn
 - Click a cell to select it; Shift+click or Shift+arrows select a range
@@ -42,22 +58,27 @@ blood build -o sheet
 ```
 
 Screenshot mode: `BLOOD_SHEET_SHOT=out.png ./sheet` types a short demo, saves the
-window as a PNG, and quits. That is how [docs/stage1.png](docs/stage1.png) was made.
+window as a PNG, and quits. That is how [docs/stage2.png](docs/stage2.png) was made
+([docs/stage1.png](docs/stage1.png) is the stage-1 grid).
 
 ## Code
 
 | File | What it holds |
 |---|---|
 | `model.blood` | the sheet: a sparse map of cells keyed by (row, col), cell names, copy/paste text |
+| `formula_parse.blood` | formula lexer and parser, references, shifting references on paste |
+| `formula_value.blood` | values and error values, conversions, comparison, "General" number display |
+| `formula_eval.blood` | evaluation, the dependency graph and recalculation, circular checks, the functions |
+| `formula_engine.blood` | the engine the sheet talks to: set raw text, read shown values |
 | `input.blood` | app state and the pure update function: selection, editing, keys, scrolling |
 | `view.blood` | drawing: name box, formula bar, headers, the visible part of the grid |
 | `main.blood` | the window and event loop, plus the system clipboard |
-| `*_tests.blood` | tests for the model and the input logic (`blood test`) |
+| `*_tests.blood` | tests for the model, the input logic and the formula engine (`blood test`) |
 
 ## Roadmap
 
-1. Grid and editing (this stage)
-2. Formulas: `=A1+B2`, `SUM`, references, recalculation
+1. Grid and editing (done)
+2. Formulas: references, about 60 functions, recalculation (this stage)
 3. Formatting and column widths
 4. Open and save files (CSV, then xlsx)
 5. Charts and polish

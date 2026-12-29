@@ -45,45 +45,71 @@ pub fn step(mut s: sheet.input.State, move msg: sheet.input.Msg, mut cmds: ui.Cm
 }
 
 /// Demo mode: types a few rows through the same messages real keys send.
+/// Fills a small sheet that shows formulas, then selects a formula cell so the
+/// formula bar shows it.
 priv fn demo(mut s: sheet.input.State) {
     let rows: Vec<Vec<str>> = [
-        ["Fruit", "Qty", "Price"],
-        ["Apple", "12", "0.50"],
-        ["Banana", "30", "0.25"],
-        ["Cherry", "200", "0.10"],
+        ["Fruit", "Qty", "Price", "Total"],
+        ["Apple", "12", "0.5", "=B2*C2"],
+        ["Banana", "30", "0.25", ""],
+        ["Cherry", "200", "0.1", ""],
+        ["Sum", "=SUM(B2:B4)", "", "=SUM(D2:D4)"],
+        ["", "", "", ""],
+        ["Find", "Banana", "=VLOOKUP(B7,A2:D4,4,FALSE)", ""],
+        ["Big order?", "=IF(D5>30,\"Yes\",\"No\")", "", ""],
+        ["Per box", "=D5/E1", "", ""],
+        ["Average", "=ROUND(AVERAGE(C2:C4),3)", "", ""],
     ]
     for row in rows {
         for i in 0..row.len() {
-            sheet.input.update(mut s, sheet.input.Msg.Text { text: row[i].clone(), w: 1180.0, h: 700.0 })
+            if !row[i].is_empty() { sheet.input.update(mut s, sheet.input.Msg.Text { text: row[i].clone(), w: 1180.0, h: 700.0 }) }
             let k: ui.KeyIn = if i + 1 < row.len() { .Tab } else { .Enter }
             demo_key(mut s, k, ui.Mods {})
         }
         demo_key(mut s, .Home, ui.Mods {})
     }
-    // Select B2:C4, then start typing in B6 so the formula bar shows edit mode.
-    sheet.input.update(mut s, sheet.input.Msg.Press { x: sheet.input.HDR_W + sheet.input.COL_W * 1.5, y: sheet.input.HDR_H + sheet.input.ROW_H * 1.5, w: 1180.0, h: 700.0, shift: false, clicks: 1 })
-    demo_key(mut s, .Right, ui.Mods { shift: true })
-    demo_key(mut s, .Down, ui.Mods { shift: true })
-    demo_key(mut s, .Down, ui.Mods { shift: true })
+    // Copy D2's formula down to D3:D4; its relative references shift.
+    click(mut s, 1, 3)
     demo_key(mut s, .Char { ch: 'c' }, ui.Mods { cmd: true })
-    sheet.input.update(mut s, sheet.input.Msg.Press { x: sheet.input.HDR_W + sheet.input.COL_W * 0.5, y: sheet.input.HDR_H + sheet.input.ROW_H * 5.5, w: 1180.0, h: 700.0, shift: false, clicks: 1 })
-    sheet.input.update(mut s, sheet.input.Msg.Text { text: "Blood Sheet stage 1", w: 1180.0, h: 700.0 })
+    for row in 2..4 {
+        click(mut s, row, 3)
+        sheet.input.update(mut s, sheet.input.Msg.Paste { text: s.clip_local.clone() })
+    }
+    click(mut s, 4, 3)
+    s.status = "Formulas: SUM, IF, VLOOKUP, ROUND; D3:D4 pasted from D2"
+}
+
+priv fn click(mut s: sheet.input.State, row: u64, col: u64) {
+    let x = sheet.input.HDR_W + sheet.input.COL_W * (col.to_f32() + 0.5)
+    let y = sheet.input.HDR_H + sheet.input.ROW_H * (row.to_f32() + 0.5)
+    sheet.input.update(mut s, sheet.input.Msg.Press { x, y, w: 1180.0, h: 700.0, shift: false, clicks: 1 })
 }
 
 priv fn demo_key(mut s: sheet.input.State, k: ui.KeyIn, mods: ui.Mods) {
     sheet.input.update(mut s, sheet.input.Msg.Key { key: k, mods, w: 1180.0, h: 700.0 })
 }
 
-pub fn main() -> u8 needs { std.sys.Env } {
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Clock } {
     let shot = std.sys.Env.var("BLOOD_SHEET_SHOT") ?? ""
-    provide { ui.WindowHost } { run(shot) }
+    let now = now_serial()
+    provide { ui.WindowHost } { run(shot, now) }
 }
 
-priv fn run(shot: str) -> u8 needs { ui.WindowHost } {
+/// The local date and time as a date serial, for TODAY() and NOW().
+priv fn now_serial() -> f64 needs { std.sys.Clock } {
+    let t = std.time.Timestamp { ns: std.time.wall_ns() }
+    let .Ok(dt) = try std.time.local(t) else { return sheet.formula.serial_from_unix(t.ns, 0) }
+    let day = sheet.formula.date_serial(dt.date.year.to_i64(), dt.date.month.to_i64(), dt.date.day.to_i64())
+    let secs = dt.time.hour.to_i64() * 3600 + dt.time.minute.to_i64() * 60 + dt.time.second.to_i64()
+    day.to_f64() + secs.to_f64() / 86400.0
+}
+
+priv fn run(shot: str, now: f64) -> u8 needs { ui.WindowHost } {
     let r = ui.app.Runner.open<ui.app.Main, sheet.input.Msg>()
     defer r.close()
     let s = sheet.input.State.new()
     s.demo_shot = shot.clone()
+    s.sheet.engine.set_now(now)
     let started = false
     let host: u64 = 0
     while r.next(
