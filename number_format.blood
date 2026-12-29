@@ -875,3 +875,10 @@ priv fn render_date(x: f64, toks: Vec<sheet.formula.FTok>) -> sheet.formula.Show
     }
     Shown { text: out, color }
 }
+
+/// Whether a number format shows a date or time (its first section).
+pub fn is_date_format(code: str) -> bool {
+    let secs = split_sections(code)
+    if secs.is_empty() { return false }
+    is_date(tokenize(secs[0]))
+}

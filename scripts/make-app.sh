@@ -35,7 +35,7 @@ $pb -c "Add :CFBundleDisplayName string 'Blood Sheet'" "$plist"
 $pb -c "Delete :CFBundleIdentifier" "$plist" 2>/dev/null || true
 $pb -c "Add :CFBundleIdentifier string dev.blood-sheet.app" "$plist"
 $pb -c "Delete :CFBundleShortVersionString" "$plist" 2>/dev/null || true
-$pb -c "Add :CFBundleShortVersionString string 0.6.0" "$plist"
+$pb -c "Add :CFBundleShortVersionString string 0.7.0" "$plist"
 $pb -c "Add :LSMinimumSystemVersion string 15.0" "$plist" 2>/dev/null || $pb -c "Set :LSMinimumSystemVersion 15.0" "$plist"
 $pb -c "Add :NSHighResolutionCapable bool true" "$plist"
 $pb -c "Delete :CFBundleIconName" "$plist" 2>/dev/null || true

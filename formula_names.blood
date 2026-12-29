@@ -1,0 +1,105 @@
+/// Function names for autocomplete and argument hints. The name list is
+/// kept equal to docs/FUNCTIONS.md (check: python3 -I scripts/check_function_names.py).
+namespace sheet.formula
+
+/// Every function the engine computes, in alphabetical order.
+pub fn function_names() -> Vec<str> {
+    [
+    "ABS", "ACOS", "ACOSH", "ACOT", "ACOTH", "ADDRESS", "AND", "AREAS", "ASIN", "ASINH", "ATAN", "ATAN2",
+    "ATANH", "AVEDEV", "AVERAGE", "AVERAGEA", "AVERAGEIF", "AVERAGEIFS", "BASE", "BIN2DEC", "BIN2HEX",
+    "BIN2OCT", "BINOM.DIST", "BINOMDIST", "BITAND", "BITLSHIFT", "BITOR", "BITRSHIFT", "BITXOR", "CEILING",
+    "CEILING.MATH", "CEILING.PRECISE", "CHAR", "CHOOSE", "CLEAN", "CODE", "COLUMN", "COLUMNS", "COMBIN",
+    "COMBINA", "CONCAT", "CONCATENATE", "CORREL", "COS", "COSH", "COT", "COTH", "COUNT", "COUNTA",
+    "COUNTBLANK", "COUNTIF", "COUNTIFS", "COVAR", "COVARIANCE.P", "COVARIANCE.S", "CSC", "CSCH", "CUMIPMT",
+    "CUMPRINC", "DATE", "DATEDIF", "DATEVALUE", "DAY", "DAYS", "DAYS360", "DB", "DDB", "DEC2BIN", "DEC2HEX",
+    "DEC2OCT", "DECIMAL", "DEGREES", "DELTA", "DEVSQ", "DOLLAR", "EDATE", "EFFECT", "EOMONTH", "ERROR.TYPE",
+    "EVEN", "EXACT", "EXP", "EXPON.DIST", "EXPONDIST", "FACT", "FACTDOUBLE", "FALSE", "FIND", "FISHER",
+    "FISHERINV", "FIXED", "FLOOR", "FLOOR.MATH", "FLOOR.PRECISE", "FORECAST", "FORECAST.LINEAR", "FV",
+    "FVSCHEDULE", "GAMMA", "GAMMALN", "GAMMALN.PRECISE", "GAUSS", "GCD", "GEOMEAN", "GESTEP", "HARMEAN",
+    "HEX2BIN", "HEX2DEC", "HEX2OCT", "HLOOKUP", "HOUR", "HYPERLINK", "IF", "IFERROR", "IFNA", "IFS", "INDEX",
+    "INDIRECT", "INT", "INTERCEPT", "IPMT", "IRR", "ISBLANK", "ISERR", "ISERROR", "ISEVEN", "ISLOGICAL",
+    "ISNA", "ISNONTEXT", "ISNUMBER", "ISO.CEILING", "ISODD", "ISOWEEKNUM", "ISPMT", "ISREF", "ISTEXT",
+    "KURT", "LARGE", "LCM", "LEFT", "LEN", "LN", "LOG", "LOG10", "LOOKUP", "LOWER", "MATCH", "MAX", "MAXA",
+    "MAXIFS", "MEDIAN", "MID", "MIN", "MINA", "MINIFS", "MINUTE", "MIRR", "MOD", "MODE", "MODE.SNGL",
+    "MONTH", "MROUND", "MULTINOMIAL", "N", "NA", "NETWORKDAYS", "NETWORKDAYS.INTL", "NOMINAL", "NORM.DIST",
+    "NORM.INV", "NORM.S.DIST", "NORM.S.INV", "NORMDIST", "NORMINV", "NORMSDIST", "NORMSINV", "NOT", "NOW",
+    "NPER", "NPV", "NUMBERVALUE", "OCT2BIN", "OCT2DEC", "OCT2HEX", "ODD", "OFFSET", "OR", "PDURATION",
+    "PEARSON", "PERCENTILE", "PERCENTILE.EXC", "PERCENTILE.INC", "PERCENTRANK", "PERCENTRANK.EXC",
+    "PERCENTRANK.INC", "PERMUT", "PERMUTATIONA", "PHI", "PI", "PMT", "POISSON", "POISSON.DIST", "POWER",
+    "PPMT", "PRODUCT", "PROPER", "PV", "QUARTILE", "QUARTILE.EXC", "QUARTILE.INC", "QUOTIENT", "RADIANS",
+    "RAND", "RANDBETWEEN", "RANK", "RANK.AVG", "RANK.EQ", "RATE", "REPLACE", "REPT", "RIGHT", "ROUND",
+    "ROUNDDOWN", "ROUNDUP", "ROW", "ROWS", "RRI", "RSQ", "SEARCH", "SEC", "SECH", "SECOND", "SERIESSUM",
+    "SIGN", "SIN", "SINH", "SKEW", "SKEW.P", "SLN", "SLOPE", "SMALL", "SQRT", "SQRTPI", "STANDARDIZE",
+    "STDEV", "STDEV.P", "STDEV.S", "STDEVA", "STDEVP", "STDEVPA", "STEYX", "SUBSTITUTE", "SUBTOTAL", "SUM",
+    "SUMIF", "SUMIFS", "SUMPRODUCT", "SUMSQ", "SUMX2MY2", "SUMX2PY2", "SUMXMY2", "SWITCH", "SYD", "T", "TAN",
+    "TANH", "TEXT", "TEXTAFTER", "TEXTBEFORE", "TEXTJOIN", "TIME", "TIMEVALUE", "TODAY", "TRIM", "TRIMMEAN",
+    "TRUE", "TRUNC", "TYPE", "UNICHAR", "UNICODE", "UPPER", "VALUE", "VALUETOTEXT", "VAR", "VAR.P", "VAR.S",
+    "VARA", "VARP", "VARPA", "VLOOKUP", "WEEKDAY", "WEEKNUM", "WORKDAY", "WORKDAY.INTL", "XIRR", "XLOOKUP",
+    "XMATCH", "XNPV", "XOR", "YEAR", "YEARFRAC"
+    ]
+}
+
+/// Function names starting with `prefix` (any case), at most `max`.
+pub fn names_starting(prefix: str, max: u64) -> Vec<str> {
+    let p = std.text.upper(prefix)
+    let out: Vec<str> = []
+    if p.is_empty() { return out }
+    for n in function_names() {
+        if n.starts_with(p) {
+            out.push(n.clone())
+            if out.len() >= max { return out }
+        }
+    }
+    out
+}
+
+/// The arguments of a common function, for the hint shown while typing it;
+/// "" when we have no description (the hint then shows `NAME(…)`).
+pub fn signature(name: str) -> str {
+    let n = std.text.upper(name)
+    for e in signatures() {
+        if e.0 == n { return e.1.clone() }
+    }
+    ""
+}
+
+priv fn signatures() -> Vec<(str, str)> {
+    [
+        ("SUM", "number1, [number2], …"), ("AVERAGE", "number1, [number2], …"), ("COUNT", "value1, [value2], …"),
+        ("COUNTA", "value1, [value2], …"), ("COUNTBLANK", "range"), ("MAX", "number1, [number2], …"), ("MIN", "number1, [number2], …"),
+        ("PRODUCT", "number1, [number2], …"), ("MEDIAN", "number1, [number2], …"), ("MODE", "number1, [number2], …"),
+        ("IF", "logical_test, value_if_true, [value_if_false]"), ("IFS", "test1, value1, [test2, value2], …"),
+        ("IFERROR", "value, value_if_error"), ("IFNA", "value, value_if_na"), ("AND", "logical1, [logical2], …"),
+        ("OR", "logical1, [logical2], …"), ("NOT", "logical"), ("XOR", "logical1, [logical2], …"),
+        ("SWITCH", "expression, value1, result1, [default]"), ("CHOOSE", "index, value1, [value2], …"),
+        ("SUMIF", "range, criteria, [sum_range]"), ("SUMIFS", "sum_range, criteria_range1, criteria1, …"),
+        ("COUNTIF", "range, criteria"), ("COUNTIFS", "criteria_range1, criteria1, …"),
+        ("AVERAGEIF", "range, criteria, [average_range]"), ("AVERAGEIFS", "average_range, criteria_range1, criteria1, …"),
+        ("MAXIFS", "max_range, criteria_range1, criteria1, …"), ("MINIFS", "min_range, criteria_range1, criteria1, …"),
+        ("VLOOKUP", "lookup_value, table_array, col_index, [range_lookup]"), ("HLOOKUP", "lookup_value, table_array, row_index, [range_lookup]"),
+        ("XLOOKUP", "lookup_value, lookup_array, return_array, [if_not_found], [match_mode], [search_mode]"),
+        ("INDEX", "array, row_num, [column_num]"), ("MATCH", "lookup_value, lookup_array, [match_type]"),
+        ("XMATCH", "lookup_value, lookup_array, [match_mode], [search_mode]"), ("LOOKUP", "lookup_value, lookup_vector, [result_vector]"),
+        ("OFFSET", "reference, rows, cols, [height], [width]"), ("INDIRECT", "ref_text, [a1]"),
+        ("ROW", "[reference]"), ("COLUMN", "[reference]"), ("ROWS", "array"), ("COLUMNS", "array"),
+        ("ROUND", "number, num_digits"), ("ROUNDUP", "number, num_digits"), ("ROUNDDOWN", "number, num_digits"),
+        ("INT", "number"), ("ABS", "number"), ("MOD", "number, divisor"), ("POWER", "number, power"), ("SQRT", "number"),
+        ("CEILING", "number, significance"), ("FLOOR", "number, significance"), ("TRUNC", "number, [num_digits]"),
+        ("RAND", ""), ("RANDBETWEEN", "bottom, top"), ("SUMPRODUCT", "array1, [array2], …"), ("RANK", "number, ref, [order]"),
+        ("LARGE", "array, k"), ("SMALL", "array, k"), ("STDEV", "number1, [number2], …"), ("VAR", "number1, [number2], …"),
+        ("LEN", "text"), ("LEFT", "text, [num_chars]"), ("RIGHT", "text, [num_chars]"), ("MID", "text, start_num, num_chars"),
+        ("UPPER", "text"), ("LOWER", "text"), ("PROPER", "text"), ("TRIM", "text"), ("CONCAT", "text1, [text2], …"),
+        ("CONCATENATE", "text1, [text2], …"), ("TEXTJOIN", "delimiter, ignore_empty, text1, …"), ("TEXT", "value, format_text"),
+        ("VALUE", "text"), ("FIND", "find_text, within_text, [start_num]"), ("SEARCH", "find_text, within_text, [start_num]"),
+        ("SUBSTITUTE", "text, old_text, new_text, [instance_num]"), ("REPLACE", "old_text, start_num, num_chars, new_text"),
+        ("REPT", "text, number_times"), ("EXACT", "text1, text2"),
+        ("TODAY", ""), ("NOW", ""), ("DATE", "year, month, day"), ("TIME", "hour, minute, second"), ("YEAR", "serial_number"),
+        ("MONTH", "serial_number"), ("DAY", "serial_number"), ("WEEKDAY", "serial_number, [return_type]"),
+        ("EDATE", "start_date, months"), ("EOMONTH", "start_date, months"), ("DATEDIF", "start_date, end_date, unit"),
+        ("NETWORKDAYS", "start_date, end_date, [holidays]"), ("WORKDAY", "start_date, days, [holidays]"),
+        ("PMT", "rate, nper, pv, [fv], [type]"), ("FV", "rate, nper, pmt, [pv], [type]"), ("PV", "rate, nper, pmt, [fv], [type]"),
+        ("NPV", "rate, value1, [value2], …"), ("IRR", "values, [guess]"), ("RATE", "nper, pmt, pv, [fv], [type], [guess]"),
+        ("NPER", "rate, pmt, pv, [fv], [type]"), ("ISBLANK", "value"), ("ISNUMBER", "value"), ("ISTEXT", "value"),
+        ("ISERROR", "value"), ("ISNA", "value"),
+    ]
+}

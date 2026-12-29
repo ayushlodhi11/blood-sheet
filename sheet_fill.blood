@@ -1,0 +1,199 @@
+/// Filling (fill handle, Cmd+D, Cmd+R), hiding and showing rows and columns,
+/// and fitting a column to its text.
+namespace sheet.model
+
+/// Which way a fill runs from its source.
+@derive(Copy, Eq)
+pub enum FillDir { Down, Right, Up, Left }
+
+/// Fills `dst` (cells next to `src`, in direction `dir`) from `src`. With
+/// `series`, numbers continue their step, a single date counts days and text
+/// ending in a number counts up; otherwise (and for other cells) the source
+/// repeats. Formulas shift like a paste; styles are copied.
+pub fn Sheet.fill(mut s: sheet.model.Sheet, src: sheet.model.Range, dst: sheet.model.Range, dir: sheet.model.FillDir, series: bool) {
+    let vertical = dir == FillDir.Down || dir == FillDir.Up
+    let lines_lo = if vertical { src.left } else { src.top }
+    let lines_hi = if vertical { src.right } else { src.bottom }
+    let k = if vertical { src.bottom - src.top + 1 } else { src.right - src.left + 1 }
+    for line in lines_lo..lines_hi + 1 {
+        // The source cells of this line, first to last along the fill.
+        let raws: Vec<str> = []
+        let xfs: Vec<u64> = []
+        let pos: Vec<sheet.model.Addr> = []
+        for i in 0..k {
+            let a = if vertical { Addr { row: src.top + i, col: line } } else { Addr { row: line, col: src.left + i } }
+            raws.push(s.get(a.row, a.col))
+            xfs.push(s.xf(a.row, a.col))
+            pos.push(a)
+        }
+        let plan = series_plan(s, raws, pos, series)
+        let n = if vertical { dst.bottom - dst.top + 1 } else { dst.right - dst.left + 1 }
+        for j in 0..n {
+            // Distance from the source along the fill: 1, 2, ... (or -1, -2, ... going back).
+            let a = match dir {
+                .Down => Addr { row: dst.top + j, col: line }
+                .Right => Addr { row: line, col: dst.left + j }
+                .Up => Addr { row: dst.bottom - j, col: line }
+                .Left => Addr { row: line, col: dst.right - j }
+            }
+            let step = j + 1
+            let back = dir == FillDir.Up || dir == FillDir.Left
+            // The source cell this one repeats.
+            let si = if back { (k - 1) - ((step - 1) % k) } else { (step - 1) % k }
+            let text = fill_text(plan, raws, pos[si], a, si, step, back)
+            s.set(a.row, a.col, text)
+            s.set_xf(a.row, a.col, xfs[si])
+        }
+    }
+}
+
+/// How a line of source cells continues.
+priv struct Plan {
+    kind: u64 = 0
+    // kind 0: repeat; 1: numbers with a step; 2: text + number with a step
+    first: f64 = 0.0
+    last: f64 = 0.0
+    step: f64 = 0.0
+    prefix: str = ""
+    width: u64 = 0
+}
+
+priv fn series_plan(s: sheet.model.Sheet, raws: Vec<str>, pos: Vec<sheet.model.Addr>, series: bool) -> sheet.model.Plan {
+    if !series || raws.is_empty() { return Plan {} }
+    let k = raws.len()
+    let nums: Vec<f64> = []
+    for r in raws {
+        if r.starts_with("=") || r.is_empty() { return Plan {} }
+        match sheet.formula.parse_number(r) {
+            .Some(x) => nums.push(x)
+            .None => {}
+        }
+    }
+    if nums.len() == k {
+        if k == 1 {
+            // One date counts days; one plain number repeats.
+            let code = s.look(pos[0].row, pos[0].col).fmt
+            if sheet.formula.is_date_format(code) { return Plan { kind: 1, first: nums[0], last: nums[0], step: 1.0 } }
+            return Plan {}
+        }
+        return Plan { kind: 1, first: nums[0], last: nums[k - 1], step: (nums[k - 1] - nums[0]) / (k - 1).to_f64() }
+    }
+    if !nums.is_empty() { return Plan {} }
+    // Text ending in a number, all with the same text before it.
+    let prefix = ""
+    let vals: Vec<f64> = []
+    let width: u64 = 0
+    for i in 0..k {
+        let (p, d) = split_trailing_digits(raws[i])
+        if d.is_empty() { return Plan {} }
+        if i == 0 {
+            prefix = p.clone()
+            width = d.len()
+        } else if p != prefix {
+            return Plan {}
+        }
+        vals.push(sheet.formula.parse_number(d) ?? 0.0)
+    }
+    let step = if k == 1 { 1.0 } else { (vals[k - 1] - vals[0]) / (k - 1).to_f64() }
+    Plan { kind: 2, first: vals[0], last: vals[k - 1], step, prefix, width }
+}
+
+priv fn fill_text(p: sheet.model.Plan, raws: Vec<str>, from: sheet.model.Addr, to: sheet.model.Addr, si: u64, step: u64, back: bool) -> str {
+    if p.kind == 0 {
+        let raw = raws[si].clone()
+        if raw.starts_with("=") { return sheet.formula.shift_formula(raw, to.row.to_i64() - from.row.to_i64(), to.col.to_i64() - from.col.to_i64()) }
+        return raw
+    }
+    let v = if back { p.first - p.step * step.to_f64() } else { p.last + p.step * step.to_f64() }
+    if p.kind == 1 { return sheet.formula.num_raw(v) }
+    // Text and number: negative counts stop at 0; keep leading zeros' width.
+    let n = if v < 0.0 { 0.0 } else { v }
+    let digits = sheet.formula.num_raw(n)
+    let pad = ""
+    if !digits.contains(".") {
+        let i = digits.len()
+        while i < p.width {
+            pad.push("0")
+            i += 1
+        }
+    }
+    "${p.prefix}$pad$digits"
+}
+
+/// ("Item ", "12") for "Item 12"; ("abc", "") when there is no trailing number.
+pub fn split_trailing_digits(t: str) -> (str, str) {
+    let i = t.len()
+    while i > 0 && t.byte(i - 1) >= '0' && t.byte(i - 1) <= '9' { i -= 1 }
+    if i == t.len() || i == 0 { return (t.clone(), "") }
+    (t[0..i].clone(), t[i..].clone())
+}
+
+/// Hides rows lo..hi, or columns when `rows` is false, on the active sheet.
+pub fn Sheet.hide_lines(mut s: sheet.model.Sheet, rows: bool, lo: u64, hi: u64) { set_hidden(mut s, rows, lo, hi, true) }
+
+/// Shows hidden rows (or columns) lo..hi again.
+pub fn Sheet.show_lines(mut s: sheet.model.Sheet, rows: bool, lo: u64, hi: u64) { set_hidden(mut s, rows, lo, hi, false) }
+
+priv fn set_hidden(mut s: sheet.model.Sheet, rows: bool, lo: u64, hi: u64, hide: bool) {
+    let t = s.active
+    for i in lo..hi + 1 {
+        if rows {
+            if hide { s.tabs[t].hidden_rows.insert(i, true) } else { let _ = s.tabs[t].hidden_rows.remove(i) }
+        } else {
+            if hide { s.tabs[t].hidden.insert(i, true) } else { let _ = s.tabs[t].hidden.remove(i) }
+        }
+    }
+    if rows { s.tabs[t].rows_dirty = true } else { s.tabs[t].cols_dirty = true }
+    s.dirty = true
+}
+
+/// Rows (or columns) of lo..hi that are hidden.
+pub fn Sheet.hidden_count(s: sheet.model.Sheet, rows: bool, lo: u64, hi: u64) -> u64 {
+    let t = s.tabs[s.active]
+    let n: u64 = 0
+    if rows {
+        for r in t.hidden_rows.keys_view() {
+            if r >= lo && r <= hi { n += 1 }
+        }
+    } else {
+        for c in t.hidden.keys_view() {
+            if c >= lo && c <= hi { n += 1 }
+        }
+    }
+    n
+}
+
+/// Sets column c's width to fit the longest text it shows on the active sheet
+/// (an estimate from character count and font size), between 2 and 80
+/// characters. Returns the new width in characters.
+pub fn Sheet.autofit_col(mut s: sheet.model.Sheet, c: u64) -> f64 {
+    let base = s.base()
+    let top = base + sheet.formula.STRIDE
+    let rows: Vec<u64> = []
+    for a in s.engine.book.cells.keys_view() {
+        if a.col == c && a.row >= base && a.row < top { rows.push(a.row - base) }
+    }
+    let best = 0.0
+    for r in rows {
+        if s.merge_at(r, c) is .Some(_) { continue }
+        let lk = s.look(r, c)
+        if lk.wrap { continue }
+        let text = s.shown(r, c)
+        let chars: u64 = 0
+        for i in 0..text.len() {
+            if text.is_char_boundary(i) { chars += 1 }
+        }
+        // Bold text is a little wider; sizes scale from 11 pt.
+        let w = chars.to_f64() * lk.size / 11.0 * (if lk.bold { 1.1 } else { 1.0 }) + 1.0
+        if w > best { best = w }
+    }
+    let chars = if best == 0.0 { DEFAULT_WIDTH } else { std.f64.min(std.f64.max(best, 2.0), 80.0) }
+    let w = std.f64.round(chars * 100.0) / 100.0
+    s.tabs[s.active].widths.insert(c, w)
+    s.tabs[s.active].cols_dirty = true
+    s.dirty = true
+    w
+}
+
+/// The range's bottom-right cell.
+pub fn Range.bottom_right(r: sheet.model.Range) -> sheet.model.Addr { Addr { row: r.bottom, col: r.right } }

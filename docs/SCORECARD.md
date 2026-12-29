@@ -1,4 +1,4 @@
-# Fidelity scorecard: stage 6 (tool tabs, context menus, Format Cells, insert and delete rows and columns)
+# Fidelity scorecard: stage 7 (fill handle, autocomplete, range picking, hide and unhide, autofit, paste special)
 
 Made with `BLOOD_SHEET_ENGINE="$PWD/sheet --headless" python3 -I scripts/real_xlsx_check.py <folder> --phase all`
 (definitions in [SPEC.md](./SPEC.md)) and the openpyxl style check
@@ -41,7 +41,28 @@ The new functions are checked by `formula_more_tests.blood` against documented e
 - openpyxl style check: 1,558 of 1,558 cell styles equal (100%); layout equal in 5 of 5; edits 5 of 5
 - none of these files contains formulas, so FORMULA and EDIT are n/a for them
 
-## Stage 6 checks (`blood test`, 72 tests)
+## Stage 7 checks (`blood test`, 80 tests)
+
+| SPEC | What | How it is checked | Result |
+|---|---|---|---|
+| S7-1 | fill handle at the selection corner; drag in any direction fills, one undo step, selects the result | `smart_tests.blood` (press on the handle, drag, release, undo) | pass |
+| S7-2 | fill rules: copy one value, number steps, date +1 day, "Item 1" to "Item 2" (leading zeros kept), formula references shift, styles copied, filling up or left counts back | `smart_tests.blood` | pass |
+| S7-3 | Cmd+D fills down, Cmd+R fills right (copy, formulas shift) | `smart_tests.blood` | pass |
+| S7-4 | function list while typing `=SU`; up to 8 names from the 301; Up and Down; Tab inserts `SUM(`; Escape closes the list and keeps editing; Return never takes a name | `smart_tests.blood` | pass |
+| S7-5 | argument hint for the innermost call with the current argument in bold | `smart_tests.blood` (`SUM`, nested `SUMIF` inside `IF`, commas inside strings); `docs/stage7.png` | pass |
+| S7-6 | range picking: click inserts a reference, drag makes a range, arrows move it, Shift+arrow grows it, typing ends picking | `smart_tests.blood` | pass |
+| S7-7 | coloured references in the formula bar and matching outlines on the grid | `formula_refs` tested in `smart_tests.blood`; drawing shown in `docs/stage7.png` | pass |
+| S7-8 | hide and unhide rows and columns (context menus and the Insert tab); arrows skip hidden lines; undo; round-trip | `smart_tests.blood`, `xlsx_tests.blood` (file from disk and a new workbook) | pass |
+| S7-9 | double-click a column header edge fits the width to the longest text; undo | `smart_tests.blood`, `xlsx_tests.blood` (width round-trip) | pass |
+| S7-10 | paste special: values, formulas, formats, transposed; a plain paste of our own copy brings formats | `smart_tests.blood` (formulas shift per source cell, transposed references swap row and column offsets) | pass |
+| S7-11 | no regressions | all 80 tests; harness and style check at 100% on public and private | pass |
+
+The stray "chnel" text in the first stage 6 screenshot was real keystrokes typed while the
+screenshot window had focus: typing reached the grid behind the open dialog. Fixed in stage 6
+(`type_text` ignores text while a dialog is open; text with a menu open only closes the menu),
+with tests; the screenshot was retaken.
+
+## Stage 6 checks
 
 | SPEC | What | How it is checked | Result |
 |---|---|---|---|
@@ -77,16 +98,16 @@ The new functions are checked by `formula_more_tests.blood` against documented e
 
 ## Size and speed
 
-Sizes are for the stage 6 build; times and memory were measured at stage 5 on the Mac Studio
+Sizes are for the stage 7 build; times and memory were measured at stage 5 on the Mac Studio
 (Apple silicon) with `/usr/bin/time -l`, release build of Blood 0.0.26.
 The 100k-cell file is 10,000 rows by 10 columns: 9 numbers and one `=SUM(A1:I1)` per row
 (10,000 formulas), saved by openpyxl without cached values, so opening computes every formula.
 
 | What | Value |
 |---|---|
-| `Blood Sheet.app` on disk | 3.1 MB |
-| Zip to share (`dist/Blood-Sheet-macOS.zip`) | 1.5 MB |
-| Binary (`Contents/MacOS/blood-sheet`) | 3.07 MB (3,068,466 bytes) |
+| `Blood Sheet.app` on disk | 3.2 MB |
+| Zip to share (`dist/Blood-Sheet-macOS.zip`) | 1.6 MB |
+| Binary (`Contents/MacOS/blood-sheet`) | 3.13 MB (3,134,738 bytes) |
 | Startup to first frame | about 0.3 s (screenshot mode exits after 1.08 s, of which 0.8 s is a fixed wait before the capture) |
 | Startup with the 100k-cell file | about 0.5 s to first frame (1.28 s in screenshot mode) |
 | Memory (max RSS), app with an empty sheet | 136 MB |
@@ -100,18 +121,24 @@ The 100k-cell file is 10,000 rows by 10 columns: 9 numbers and one `=SUM(A1:I1)`
 
 | Module | Files | Lines |
 |---|---|---|
-| Formula engine (parse, evaluate, 301 functions, engine) | formula_parse, formula_eval, formula_more, formula_value, formula_engine | 3,842 |
-| Number formats | number_format | 877 |
-| Workbook model, sheet operations, undo, find, sort, filter, insert and delete lines | model, sheet_ops, sheet_lines | 1,430 |
+| Formula engine (parse, evaluate, 301 functions, names and hints, engine) | formula_parse, formula_eval, formula_more, formula_value, formula_engine, formula_names | 3,979 |
+| Number formats | number_format | 884 |
+| Workbook model, sheet operations, undo, find, sort, filter, lines, fill, hide, autofit | model, sheet_ops, sheet_lines, sheet_fill | 1,629 |
 | xlsx read and write (zip, XML, styles, sheets) | xlsx_zip, xlsx_xml, xlsx_read, xlsx_write, xlsx_sheets, styles | 2,330 |
-| UI (input, view, tool tabs, menus, dialog, app entry) | input, view, main | 2,569 |
+| UI (input, view, tool tabs, menus, dialog, editing helpers, app entry) | input, view, main | 3,136 |
 | Headless harness entry | headless | 213 |
-| Tests | *_tests | 1,587 |
-| Total | 29 files | 12,854 |
+| Tests | *_tests | 1,860 |
+| Total | 31 files | 14,031 |
 
-Scripts (Python and shell, harness, fixtures, icon, bundle): 1,237 lines.
+Scripts (Python and shell, harness, fixtures, icon, bundle, name check): 1,251 lines.
 
 ## Not proven here
+
+- Stage 7 mouse work by a person (dragging the fill handle, picking ranges with the mouse,
+  double-clicking a header edge) was not run by hand; the same Press, Drag and Release messages
+  the view sends are tested, and the drawing is checked in `docs/stage7.png`.
+- Autofit estimates text width from the character count and font size (Blood's ui package has
+  no text measuring call), so a fitted column can be a little wider or narrower than the text.
 
 - **Custom macOS menu bar menus (BLOCKED).** The Blood mac shell builds a fixed menu bar (app,
   Edit, View, Window) itself. `ui.Menu` in the ui package is only a menu builder and wire codec;

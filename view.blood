@@ -136,7 +136,11 @@ pub fn draw(s: sheet.input.State, mut v: ui.View<sheet.input.Msg>) {
             put(mut v, "name", sel.name(), .Fixed(96.0), .Fixed(24.0), boxed, t_ink, .Start)
             put(mut v, "fx", "fx", .Fixed(20.0), .Fixed(24.0), ui.StyleId.none(), t_fx, .Center)
             let shown = if s.editing { "${s.buf}|" } else { s.formula() }
-            put(mut v, "formula", shown, .Fill, .Fixed(24.0), boxed, t_ink, .Start)
+            if s.editing && s.buf.starts_with("=") {
+                formula_text(mut v, s, boxed, font)
+            } else {
+                put(mut v, "formula", shown, .Fill, .Fixed(24.0), boxed, t_ink, .Start)
+            }
         }
         if s.find { find_bar(mut v, s, pal) }
         v.stack("grid", ui.Box { h: .Fixed(grid_h) }) { mut v =>
@@ -232,6 +236,7 @@ pub fn draw(s: sheet.input.State, mut v: ui.View<sheet.input.Msg>) {
                     }
                 }
             }
+            smart_overlays(mut v, s, pal, rows, cols, xs, ys, ws, hs, grid_w, grid_h)
             if menu_rect is .Some(mr) { menu(mut v, s, pal, mr) }
             if dlg_rect is .Some(dr) {
                 v.rect("shade", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.srgb(20u8, 24u8, 32u8, 0.18)) }) })
@@ -774,6 +779,121 @@ priv fn find_bar(mut v: ui.View<sheet.input.Msg>, s: sheet.input.State, pal: she
         for b in [("case", "Aa", "find_case", 34.0f32, o.case), ("whole", "Whole cell", "find_whole", 78.0, o.whole), ("in", if o.formulas { "In formulas" } else { "In values" }, "find_in", 84.0, false), ("prev", "◀", "find_prev", 28.0, false), ("next", "▶", "find_next", 28.0, false), ("one", "Replace", "replace", 64.0, false), ("all", "Replace all", "replace_all", 84.0, false), ("x", "✕", "find_bar", 28.0, false)] {
             put(mut v, b.0, b.1, .Fixed(b.3), .Fixed(24.0), if b.4 { btn_on } else { btn }, t, .Center)
             v.on_click(sheet.input.Msg.Tool { op: b.2.clone(), arg: "" })
+        }
+    }
+}
+
+/// Colours for the references of a formula being typed, in order.
+priv fn ref_color(i: u64) -> ui.Color {
+    let cs: Vec<(u8, u8, u8)> = [(37u8, 99u8, 235u8), (220u8, 38u8, 38u8), (124u8, 58u8, 237u8), (22u8, 163u8, 74u8), (234u8, 88u8, 12u8), (13u8, 148u8, 136u8), (219u8, 39u8, 119u8), (146u8, 64u8, 14u8)]
+    let c = cs[i % cs.len()]
+    rgb(c.0, c.1, c.2)
+}
+
+/// The formula bar while a formula is typed: each reference in its colour.
+priv fn formula_text(mut v: ui.View<sheet.input.Msg>, s: sheet.input.State, boxed: ui.StyleId, font: ui.Font) {
+    let b = s.buf
+    let refs = sheet.input.formula_refs(s, b)
+    let plain = v.style(ui.Style { color: .Some(rgb(32, 33, 36)), font })
+    v.row("formula", ui.Box { w: .Fill, h: .Fixed(24.0), align: .Center, style: boxed }) { mut v =>
+        let at: u64 = 0
+        for i in 0..refs.len() {
+            let r = refs[i]
+            if r.0 > at { v.text("p$i", b[at..r.0].clone(), plain) }
+            v.text("r$i", b[r.0..r.1].clone(), v.style(ui.Style { color: .Some(ref_color(i)), font: ui.Font { size_pt: font.size_pt, face: ui.FACE_BOLD, explicit_face: true } }))
+            at = r.1
+        }
+        v.text("tail", "${b[at..]}|", plain)
+    }
+}
+
+/// A rectangle's outline as four strokes.
+priv fn push_box(mut out: Vec<sheet.view.Line>, x0: f32, y0: f32, x1: f32, y1: f32, w: f32, ink: ui.Color, dash: f32) {
+    let duty = if dash > 0.0 { 0.6 } else { 1.0 }
+    out.push(Line { x0, y0, x1, y1: y0, w, ink, dash, duty })
+    out.push(Line { x0: x1, y0, x1, y1, w, ink, dash, duty })
+    out.push(Line { x0, y0: y1, x1, y1, w, ink, dash, duty })
+    out.push(Line { x0, y0, x1: x0, y1, w, ink, dash, duty })
+}
+
+/// On-grid helpers: the fill handle and its drag outline, the outlines of the
+/// references of a formula being typed, the autocomplete list and the argument hint.
+priv fn smart_overlays(mut v: ui.View<sheet.input.Msg>, s: sheet.input.State, pal: sheet.view.Pal, rows: Vec<u64>, cols: Vec<u64>, xs: Vec<f32>, ys: Vec<f32>, ws: Vec<f32>, hs: Vec<f32>, grid_w: f32, grid_h: f32) {
+    let lines: Vec<sheet.view.Line> = []
+    if s.editing && s.buf.starts_with("=") {
+        let refs = sheet.input.formula_refs(s, s.buf)
+        for i in 0..refs.len() {
+            let .Some(r) = refs[i].2 else { continue }
+            let .Some(sp) = visible_span(rows, cols, r) else { continue }
+            push_box(mut lines, xs[sp.2] - 0.5, ys[sp.0] - 0.5, xs[sp.3] + ws[sp.3] - 1.0, ys[sp.1] + hs[sp.1] - 1.0, 2.0, ref_color(i), 0.0)
+        }
+    }
+    if s.fill_drag is .Some(src) {
+        let to = s.fill_to
+        let all = sheet.model.Range { top: std.num.min<u64>(src.top, to.row), left: std.num.min<u64>(src.left, to.col), bottom: std.num.max<u64>(src.bottom, to.row), right: std.num.max<u64>(src.right, to.col) }
+        let area = if sheet.input.fill_target(src, to) is .Some(ft) { sheet.model.Range { top: std.num.min<u64>(src.top, ft.0.top), left: std.num.min<u64>(src.left, ft.0.left), bottom: std.num.max<u64>(src.bottom, ft.0.bottom), right: std.num.max<u64>(src.right, ft.0.right) } } else { all }
+        if visible_span(rows, cols, area) is .Some(sp) {
+            push_box(mut lines, xs[sp.2] - 0.5, ys[sp.0] - 0.5, xs[sp.3] + ws[sp.3] - 1.0, ys[sp.1] + hs[sp.1] - 1.0, 1.5, rgb(90, 96, 110), 6.0)
+        }
+    }
+    if !lines.is_empty() {
+        v.canvas("refs", ui.Size { w: grid_w, h: grid_h }) { mut cx, _t =>
+            for l in lines {
+                cx.line(ui.canvas.Pt { x: l.x0, y: l.y0 }, ui.canvas.Pt { x: l.x1, y: l.y1 }, ui.canvas.StrokeStyle { width: l.w, ink: l.ink, dash_period: l.dash, dash_duty: l.duty })
+            }
+        }
+    }
+    // The fill handle.
+    if !s.editing {
+        let br = s.selection().bottom_right()
+        let (cx, cy) = sheet.input.cell_origin(s, br)
+        if cx >= 0.0 {
+            let hx = cx + sheet.input.col_w(s, br.col) - 4.0
+            let hy = cy + sheet.input.row_h(s, br.row) - 4.0
+            let handle = v.style(ui.Style { bg: .Some(pal.accent), border_w: 1.0, border: .Some(rgb(255, 255, 255)) })
+            v.col("fh", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: hx, top: hy, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
+                v.rect("h", ui.Box { w: .Fixed(7.0), h: .Fixed(7.0), style: handle })
+            }
+        }
+    }
+    // Autocomplete list, or the argument hint, under the cell being edited.
+    if !s.editing { return }
+    let (cx, cy) = sheet.input.cell_origin(s, s.cur)
+    if cx < 0.0 { return }
+    let top = cy + sheet.input.row_h(s, s.cur.row) + 2.0
+    let panel = v.style(ui.Style { bg: .Some(rgb(255, 255, 255)), border_w: 1.0, border: .Some(rgb(200, 204, 210)), radius: 5.0, pad: ui.Insets.xy(4.0, 4.0), shadow_blur: 10.0, shadow_dy: 2.0, shadow_alpha: 0.16 })
+    let t = v.style(ui.Style { color: .Some(pal.ink), font: ui.Font { size_pt: 12.0 } })
+    let tm = v.style(ui.Style { color: .Some(pal.muted), font: ui.Font { size_pt: 12.0 } })
+    let on = v.style(ui.Style { bg: .Some(rgb(219, 230, 254)), radius: 3.0, pad: ui.Insets.xy(6.0, 0.0) })
+    let off = v.style(ui.Style { pad: ui.Insets.xy(6.0, 0.0) })
+    let list = sheet.input.ac_list(s)
+    if !list.is_empty() {
+        let pick = std.num.min<u64>(s.ac_index, list.len() - 1)
+        let h = list.len().to_f32() * 22.0 + 8.0 + 20.0
+        v.col("ac", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: std.f32.min(cx, grid_w - 230.0), top: std.f32.min(top, grid_h - h), right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
+            v.col("list", ui.Box { w: .Fixed(220.0), h: .Fixed(h), style: panel }) { mut v =>
+                for k in 0..list.len() {
+                    put(mut v, "n$k", list[k], .Fill, .Fixed(22.0), if k == pick { on } else { off }, t, .Start)
+                }
+                put(mut v, "help", "Tab inserts · Esc closes", .Fill, .Fixed(20.0), off, tm, .Start)
+            }
+        }
+        return
+    }
+    let .Some(hint) = sheet.input.arg_hint(s) else { return }
+    let bold = v.style(ui.Style { color: .Some(pal.accent), font: ui.Font { size_pt: 12.0, face: ui.FACE_BOLD, explicit_face: true } })
+    let tip = v.style(ui.Style { bg: .Some(rgb(255, 253, 240)), border_w: 1.0, border: .Some(rgb(214, 208, 170)), radius: 4.0, pad: ui.Insets.xy(8.0, 0.0) })
+    let args: Vec<str> = []
+    if hint.1.is_empty() { args.push("…") } else { for a in hint.1.split(", ") { args.push(a.clone()) } }
+    let cur = std.num.min<u64>(hint.2, args.len() - 1)
+    v.col("hint", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: std.f32.min(cx, grid_w - 420.0), top: std.f32.min(top, grid_h - 26.0), right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
+        v.row("tip", ui.Box { w: .Hug, h: .Fixed(24.0), align: .Center, style: tip }) { mut v =>
+            v.text("n", "${hint.0}(", t)
+            for k in 0..args.len() {
+                if k > 0 { v.text("c$k", ", ", t) }
+                v.text("a$k", args[k], if k == cur && !hint.1.is_empty() { bold } else { t })
+            }
+            v.text("e", ")", t)
         }
     }
 }

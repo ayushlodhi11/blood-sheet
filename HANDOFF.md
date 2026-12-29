@@ -1,4 +1,38 @@
-# Handoff: stage 6 (tool tabs, context menus, Format Cells, insert and delete rows and columns)
+# Handoff: stage 7 (fill handle, autocomplete, range picking, hide and unhide, autofit, paste special)
+
+## Status (stage 7)
+
+Done:
+- Fill (`sheet_fill.blood`, `Sheet.fill`): drag the small square at the selection's corner in any
+  direction, or Cmd+D / Cmd+R. Series: numbers keep their step, a single date counts days, text
+  ending in a number counts up (leading zeros kept); a single plain number copies. Formulas shift
+  like a paste; styles are copied. A drag is one undo step and selects what it filled.
+- Formula help while typing (`input.blood`, stage 7 section; `formula_names.blood`): a list of up
+  to 8 of the 301 function names; Up/Down, Tab inserts `NAME(`, Escape closes it; Return always
+  finishes the edit. An argument hint shows the innermost call with the current argument in bold
+  (signatures for about 110 common functions, `NAME(…)` for the rest). The name list is checked
+  against `docs/FUNCTIONS.md` by `python3 -I scripts/check_function_names.py`.
+- Range picking: after `=`, `(`, `,`, `:` or an operator, a click inserts a reference, a drag makes
+  a range, arrows move it and Shift+arrow grows it. References are coloured in the formula bar and
+  outlined on the grid in the same colours.
+- Hide and unhide rows and columns (context menus, Insert tab); arrows skip hidden lines; "Unhide"
+  needs the neighbours selected. Fit width: double-click a column header edge, the column menu
+  or the Insert tab. All undoable; hidden lines and widths round-trip.
+- Paste special (Paste menu and cell menu): values, formulas, formats, transposed. Copies made in
+  the app paste from the copied cells, so a plain paste brings formats and a transposed paste swaps
+  each reference's row and column offsets (`transpose_formula`). Text from other apps pastes as text.
+- Demo: `BLOOD_SHEET_UI="formulas:edit"` types a SUMIF into G3 in screenshot mode
+  (`docs/stage7.png`, on `sheets.xlsx`).
+
+Checked: `blood test` 80 pass; `blood lint` 0 findings; build and make-app (3.2 MB app, 1.6 MB
+zip); harness all phases on public (8 files) and private (5): 100% wherever comparable, nothing
+lost; openpyxl style check public 301/301 and private 1,558/1,558, edits 8/8 and 5/5.
+
+Open:
+- Mouse work by a person was not run by hand; the same messages are tested.
+- Autofit estimates width from character count (no text measuring call in Blood's ui package).
+- Stage 8 next: full conditional formatting with a manage-rules dialog and x14 round-trip.
+
 
 ## Status (stage 6)
 

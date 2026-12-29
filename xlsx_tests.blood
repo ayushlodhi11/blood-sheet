@@ -245,3 +245,34 @@ priv fn lines_roundtrip() needs { std.sys.Fs } fails { std.sys.IoError, ZipError
     back.active = 1
     assert back.get(0, 1).starts_with("=SUMIF(#REF!") && back.shown(0, 1) == "#REF!"
 }
+
+test "S7-8 S7-9 hidden rows and columns and fitted widths survive save and reopen" {
+    provide { std.sys.SystemFs } { hide_roundtrip()? }
+}
+
+priv fn hide_roundtrip() needs { std.sys.Fs } fails { std.sys.IoError, ZipError } {
+    // A file from disk and a new workbook.
+    let loaded = sheet.model.Sheet.new()
+    open_bytes(mut loaded, std.sys.Fs.read("testdata/public/sheets.xlsx")?)?
+    let fresh = sheet.model.Sheet.new()
+    fresh.set(0, 0, "a fairly long label")
+    fresh.set(3, 2, "x")
+    for k in 0..2u64 {
+        let s = if k == 0 { loaded.clone() } else { fresh.clone() }
+        s.active = 0
+        s.hide_lines(true, 2, 3)
+        s.hide_lines(false, 2, 2)
+        let w = s.autofit_col(0)
+        let back = sheet.model.Sheet.new()
+        open_bytes(mut back, save_bytes(s))?
+        assert back.tabs[0].hidden_rows.contains(2) && back.tabs[0].hidden_rows.contains(3) && !back.tabs[0].hidden_rows.contains(1)
+        assert back.tabs[0].hidden.contains(2) && !back.tabs[0].hidden.contains(1)
+        assert (back.tabs[0].widths.lookup(0) ?? 0.0) == w
+        // Showing them again round-trips too.
+        back.show_lines(true, 0, 5)
+        back.show_lines(false, 0, 5)
+        let again = sheet.model.Sheet.new()
+        open_bytes(mut again, save_bytes(back))?
+        assert again.tabs[0].hidden_rows.is_empty() && again.tabs[0].hidden.is_empty()
+    }
+}

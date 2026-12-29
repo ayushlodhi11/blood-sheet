@@ -166,6 +166,11 @@ priv fn file_demo(mut s: sheet.input.State) {
             sheet.input.update(mut s, sheet.input.Msg.Tool { op: "d_bold", arg: "" })
             sheet.input.update(mut s, sheet.input.Msg.Tool { op: "d_fill", arg: "FFDDEBF7" })
             sheet.input.update(mut s, sheet.input.Msg.Tool { op: "d_border", arg: "outline:thin" })
+        } else if parts.len() > 1 && parts[1] == "edit" {
+            // Type a formula into G3 to show coloured references and the argument hint.
+            s.cur = sheet.model.Addr { row: 2, col: 6 }
+            s.ext = s.cur
+            sheet.input.update(mut s, sheet.input.Msg.Text { text: "=SUMIF(B2:B9,\"North\",D2:D9", w: 1180.0, h: 560.0 })
         } else if parts.len() > 1 && parts[1] == "context" {
             let (x, y) = sheet.input.cell_origin(s, s.cur)
             sheet.input.update(mut s, sheet.input.Msg.Context { x: x + 40.0, y: y + 12.0, w: 1180.0, h: 560.0 })

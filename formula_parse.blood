@@ -629,3 +629,35 @@ pub fn adjust_refs(text: str, home: u64, target: u64, target_name: str, m: sheet
     out.push(text[last..].clone())
     out
 }
+
+/// A formula moved from cell (sr, sc) to (dr, dc) by a transposed paste: each
+/// fully relative reference keeps its offset with rows and columns swapped,
+/// other references shift like a plain paste. Off-sheet results become #REF!.
+pub fn transpose_formula(text: str, sr: u64, sc: u64, dr: u64, dc: u64) -> str {
+    if !text.starts_with("=") { return text.clone() }
+    let toks = lex(text, 1)
+    let out = "="
+    let last: u64 = 1
+    for t in toks {
+        if t.kind != Tk.Ref { continue }
+        out.push(text[last..t.ref_start].clone())
+        let r = parse_ref(t.text) ?? CellRef { row: 0, col: 0 }
+        let row: i64 = 0
+        let col: i64 = 0
+        if !r.abs_row && !r.abs_col {
+            row = dr.to_i64() + (r.col.to_i64() - sc.to_i64())
+            col = dc.to_i64() + (r.row.to_i64() - sr.to_i64())
+        } else {
+            row = r.row.to_i64() + if r.abs_row { 0 } else { dr.to_i64() - sr.to_i64() }
+            col = r.col.to_i64() + if r.abs_col { 0 } else { dc.to_i64() - sc.to_i64() }
+        }
+        if row < 0 || col < 0 {
+            out.push("#REF!")
+        } else {
+            out.push(ref_text(CellRef { row: row.to_u64(), col: col.to_u64(), abs_row: r.abs_row, abs_col: r.abs_col }))
+        }
+        last = t.end
+    }
+    out.push(text[last..].clone())
+    out
+}

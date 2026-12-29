@@ -113,8 +113,23 @@ pub struct State {
     pub draft_border: str = ""
     /// What the last copy's cells showed, for Paste values.
     pub clip_values: str = ""
-    /// The next paste puts values only.
-    pub paste_values: bool = false
+    /// How the next paste goes: "" (everything), "values", "formulas", "formats" or "transpose".
+    pub paste_mode: str = ""
+    /// The last copy's raw cells and styles, row by row (our own copies paste formats too).
+    pub clip_raws: Vec<Vec<str>> = []
+    pub clip_xfs: Vec<Vec<u64>> = []
+    /// The fill handle is being dragged from this range, now over `fill_to`.
+    pub fill_drag: Option<sheet.model.Range> = .None
+    pub fill_to: sheet.model.Addr = sheet.model.Addr { row: 0, col: 0 }
+    /// Autocomplete: the highlighted name, and whether Escape closed the list.
+    pub ac_index: u64 = 0
+    pub ac_closed: bool = false
+    /// Range picking while typing a formula: where the picked reference starts in
+    /// the edit text, its anchor and moving corner, and whether a drag is picking.
+    pub pick: Option<u64> = .None
+    pub pick_anchor: sheet.model.Addr = sheet.model.Addr { row: 0, col: 0 }
+    pub pick_cur: sheet.model.Addr = sheet.model.Addr { row: 0, col: 0 }
+    pub picking: bool = false
 }
 
 /// Number formats in the toolbar menu: (label, code).
@@ -276,7 +291,7 @@ pub fn full_cols(w: f32) -> u64 {
 pub fn handles_key(key: ui.KeyIn, mods: ui.Mods) -> bool {
     if mods.cmd {
         match key {
-            .Char { ch } => ch == 'c' || ch == 'v' || ch == 'x' || ch == 'o' || ch == 's' || ch == 'S' || ch == 'b' || ch == 'i' || ch == 'u' || ch == 'z' || ch == 'Z' || ch == 'y' || ch == 'f' || ch == 'F' || ch == 'h' || ch == 'H' || ch == 'g' || ch == 'G' || ch == '1' || ch == 'a'
+            .Char { ch } => ch == 'c' || ch == 'v' || ch == 'x' || ch == 'o' || ch == 's' || ch == 'S' || ch == 'b' || ch == 'i' || ch == 'u' || ch == 'z' || ch == 'Z' || ch == 'y' || ch == 'f' || ch == 'F' || ch == 'h' || ch == 'H' || ch == 'g' || ch == 'G' || ch == '1' || ch == 'a' || ch == 'd' || ch == 'r'
             .Up | .Down | .Left | .Right | .Home | .End => true
             _ => false
         }
@@ -357,10 +372,32 @@ priv fn step(mut s: sheet.input.State, move msg: sheet.input.Msg) {
             // A press on a column header's right edge starts a resize.
             if y < HDR_H && x >= HDR_W {
                 if edge_col(s, x) is .Some(c) {
+                    if clicks >= 2 {
+                        s.sheet.begin("Autofit")
+                        let w = s.sheet.autofit_col(c)
+                        s.sheet.fit_rows(.None)
+                        s.sheet.end()
+                        s.status = "Column ${sheet.model.col_name(c)} fitted to width ${sheet.formula.num_raw(w)}"
+                        return
+                    }
                     s.sheet.begin("Column width")
                     s.resizing = .Some((c, x, col_w(s, c)))
                     return
                 }
+            }
+            if s.editing && can_pick(s) {
+                if hit(s, x, y) is .Some(a) {
+                    pick_ref(mut s, a, a)
+                    s.picking = true
+                    s.mouse_down = true
+                    return
+                }
+            }
+            if !s.editing && on_fill_handle(s, x, y) {
+                s.fill_drag = .Some(s.selection())
+                s.fill_to = s.selection().bottom_right()
+                s.mouse_down = true
+                return
             }
             if header_press(mut s, x, y, shift) { return }
             if hit(s, x, y) is .Some(a0) {
@@ -382,6 +419,13 @@ priv fn step(mut s: sheet.input.State, move msg: sheet.input.Msg) {
                 s.sheet.tabs[s.sheet.active].widths.insert(rz.0, sheet.model.width_chars(pt))
                 s.sheet.tabs[s.sheet.active].cols_dirty = true
                 s.sheet.dirty = true
+            } else if s.picking {
+                if hit(s, x, y) is .Some(a) {
+                    let anchor = s.pick_anchor
+                    pick_ref(mut s, anchor, a)
+                }
+            } else if s.fill_drag is .Some(_) {
+                if hit(s, x, y) is .Some(a) { s.fill_to = a }
             } else if s.mouse_down && !s.editing {
                 if hit(s, x, y) is .Some(a) { s.ext = a }
             }
@@ -394,6 +438,12 @@ priv fn step(mut s: sheet.input.State, move msg: sheet.input.Msg) {
             }
             s.resizing = .None
             s.mouse_down = false
+            s.picking = false
+            if s.fill_drag is .Some(src) {
+                s.fill_drag = .None
+                let to = s.fill_to
+                finish_fill(mut s, src, to)
+            }
         }
         .Tool { op, arg } => tool(mut s, op, arg)
         .Key { key, mods, w, h } => {
@@ -412,12 +462,8 @@ priv fn step(mut s: sheet.input.State, move msg: sheet.input.Msg) {
             scroll(mut s, dx, dy)
         }
         .Paste { text } => {
-            if s.paste_values {
-                s.paste_values = false
-                paste_vals(mut s, text)
-            } else {
-                paste(mut s, text)
-            }
+            let mode = std.mem.replace(mut s.paste_mode, "")
+            paste_as(mut s, text, mode)
         }
         .Context { x, y, w, h } => {
             s.grid_w = w
@@ -463,6 +509,9 @@ priv fn type_text(mut s: sheet.input.State, text: str) {
         if s.find_field == 0 { s.find_buf.push(text) } else { s.repl_buf.push(text) }
         return
     }
+    s.ac_closed = false
+    s.ac_index = 0
+    s.pick = .None
     if s.editing {
         s.buf.push(text)
     } else {
@@ -677,6 +726,10 @@ priv fn on_key(mut s: sheet.input.State, key: ui.KeyIn, mods: ui.Mods) {
                 tool(mut s, "select_all", "")
                 return
             }
+            .Char { ch } if ch == 'd' || ch == 'r' => {
+                tool(mut s, if ch == 'd' { "fill_down" } else { "fill_right" }, "")
+                return
+            }
             _ => {}
         }
         match key {
@@ -700,6 +753,7 @@ priv fn on_key(mut s: sheet.input.State, key: ui.KeyIn, mods: ui.Mods) {
         }
         return
     }
+    if s.editing && edit_key(mut s, key, mods) { return }
     match key {
         .Enter => {
             commit(mut s)
@@ -730,6 +784,8 @@ priv fn on_key(mut s: sheet.input.State, key: ui.KeyIn, mods: ui.Mods) {
         .Backspace => {
             if s.editing {
                 s.buf = sheet.model.drop_last_char(s.buf)
+                s.pick = .None
+                s.ac_index = 0
             } else {
                 s.sheet.set(s.cur.row, s.cur.col, "")
                 begin_edit(mut s, "")
@@ -780,7 +836,8 @@ priv fn move_by(mut s: sheet.input.State, step: sheet.input.Step, n: u64, extend
         .Left => col = if col >= n { col - n } else { 0 }
         .Right => col = std.num.min<u64>(col + n, sheet.model.COLS - 1)
     }
-    jump(mut s, sheet.model.Addr { row, col }, extend)
+    let a = skip_hidden(s, sheet.model.Addr { row, col }, step)
+    jump(mut s, a, extend)
 }
 
 priv fn jump(mut s: sheet.input.State, a0: sheet.model.Addr, extend: bool) {
@@ -843,6 +900,20 @@ priv fn copy(mut s: sheet.input.State, cut: bool) {
     s.clip_cut = cut
     s.clip_out = .Some(move text)
     s.clip_values = values_text(s, r)
+    let raws: Vec<Vec<str>> = []
+    let xfs: Vec<Vec<u64>> = []
+    for row in r.top..r.bottom + 1 {
+        let rr: Vec<str> = []
+        let xr: Vec<u64> = []
+        for col in r.left..r.right + 1 {
+            rr.push(s.sheet.get(row, col))
+            xr.push(s.sheet.xf(row, col))
+        }
+        raws.push(rr)
+        xfs.push(xr)
+    }
+    s.clip_raws = raws
+    s.clip_xfs = xfs
     if cut { s.sheet.clear_range(r) }
     s.status = if cut { "Cut ${r.name()}" } else { "Copied ${r.name()}" }
 }
@@ -1107,7 +1178,8 @@ pub fn ribbon_tools(tab: str) -> Vec<(str, str, str, f32)> {
         return [
             ("ir", "Insert rows above", "insert_rows", 128.0), ("ic", "Insert columns left", "insert_cols", 140.0), ("|1", "", "", 9.0),
             ("dr", "Delete rows", "delete_rows", 92.0), ("dc", "Delete columns", "delete_cols", 112.0), ("|2", "", "", 9.0),
-            ("ns", "New sheet", "sheet_add", 84.0),
+            ("ns", "New sheet", "sheet_add", 84.0), ("|3", "", "", 9.0),
+            ("hr", "Hide rows", "hide_rows", 80.0), ("hc", "Hide columns", "hide_cols", 100.0), ("ur", "Unhide rows", "unhide_rows", 94.0), ("uc", "Unhide columns", "unhide_cols", 114.0), ("fw", "Fit width", "autofit", 74.0),
         ]
     }
     if tab == "formulas" {
@@ -1177,6 +1249,9 @@ pub fn menu_list(s: sheet.input.State) -> Vec<(str, str, str)> {
     } else if m == "paste" {
         out.push(("Paste", "paste", ""))
         out.push(("Paste values", "paste_values", ""))
+        out.push(("Paste formulas", "paste_formulas", ""))
+        out.push(("Paste formats", "paste_formats", ""))
+        out.push(("Paste transposed", "paste_transpose", ""))
     } else if m == "clear" {
         out.push(("Clear contents", "clear", ""))
         out.push(("Clear formats", "clear_formats", ""))
@@ -1184,13 +1259,18 @@ pub fn menu_list(s: sheet.input.State) -> Vec<(str, str, str)> {
     } else if m == "ctx_tab" {
         out = [("Insert sheet", "sheet_add", ""), ("Rename", "sheet_rename", ""), ("Delete", "sheet_delete", ""), ("-", "", ""), ("Move left", "sheet_left", ""), ("Move right", "sheet_right", ""), ("-", "", ""), ("Tab colour…", "menu", "tabcolor")]
     } else if m == "ctx_cell" || m == "ctx_row" || m == "ctx_col" {
-        out = [("Cut", "cut", ""), ("Copy", "copy", ""), ("Paste", "paste", ""), ("Paste values", "paste_values", ""), ("-", "", "")]
+        out = [("Cut", "cut", ""), ("Copy", "copy", ""), ("Paste", "paste", ""), ("Paste values", "paste_values", ""), ("Paste transposed", "paste_transpose", ""), ("-", "", "")]
         if m == "ctx_row" {
             out.push(("Insert rows above", "insert_rows", ""))
             out.push(("Delete rows", "delete_rows", ""))
+            out.push(("Hide rows", "hide_rows", ""))
+            out.push(("Unhide rows", "unhide_rows", ""))
         } else if m == "ctx_col" {
             out.push(("Insert columns left", "insert_cols", ""))
             out.push(("Delete columns", "delete_cols", ""))
+            out.push(("Hide columns", "hide_cols", ""))
+            out.push(("Unhide columns", "unhide_cols", ""))
+            out.push(("Fit width", "autofit", ""))
         } else {
             out.push(("Insert row above", "insert_rows", ""))
             out.push(("Insert column left", "insert_cols", ""))
@@ -1378,11 +1458,12 @@ priv fn ui_tool(mut s: sheet.input.State, op: str, arg: str) -> bool {
         copy(mut s, op == "cut")
         return true
     }
-    if op == "paste" || op == "paste_values" {
-        s.paste_values = op == "paste_values"
+    if op == "paste" || op == "paste_values" || op == "paste_formulas" || op == "paste_formats" || op == "paste_transpose" {
+        s.paste_mode = if op == "paste" { "" } else { op[6..].clone() }
         s.want_paste = true
         return true
     }
+    if smart_tool(mut s, op, arg) { return true }
     if op == "insert_rows" || op == "insert_cols" || op == "delete_rows" || op == "delete_cols" {
         let rows = op.ends_with("rows")
         let del = op.starts_with("delete")
@@ -1515,4 +1596,358 @@ priv fn apply_draft(mut s: sheet.input.State) {
     }
     s.sheet.fit_rows(.Some(r))
     s.status = if n == 0 && s.draft_border.is_empty() { "No format changes" } else { "Formatted ${r.name()}" }
+}
+
+// ---------- stage 7: fill, autocomplete, range picking, hide, autofit, paste special ----------
+
+/// Whether (x, y) is on the fill handle: the small square at the selection's bottom-right corner.
+pub fn on_fill_handle(s: sheet.input.State, x: f32, y: f32) -> bool {
+    let br = s.selection().bottom_right()
+    let (cx, cy) = cell_origin(s, br)
+    if cx < 0.0 { return false }
+    let hx = cx + col_w(s, br.col)
+    let hy = cy + row_h(s, br.row)
+    std.f32.abs(x - hx) <= 5.0 && std.f32.abs(y - hy) <= 5.0
+}
+
+/// The range a fill handle drag from `src` to `to` fills, and its direction.
+pub fn fill_target(src: sheet.model.Range, to: sheet.model.Addr) -> Option<(sheet.model.Range, sheet.model.FillDir)> {
+    let down = if to.row > src.bottom { to.row - src.bottom } else { 0 }
+    let up = if to.row < src.top { src.top - to.row } else { 0 }
+    let right = if to.col > src.right { to.col - src.right } else { 0 }
+    let left = if to.col < src.left { src.left - to.col } else { 0 }
+    let v = std.num.max<u64>(down, up)
+    let h = std.num.max<u64>(right, left)
+    if v == 0 && h == 0 { return .None }
+    if v >= h {
+        if down > 0 { return .Some((sheet.model.Range { top: src.bottom + 1, left: src.left, bottom: to.row, right: src.right }, sheet.model.FillDir.Down)) }
+        return .Some((sheet.model.Range { top: to.row, left: src.left, bottom: src.top - 1, right: src.right }, sheet.model.FillDir.Up))
+    }
+    if right > 0 { return .Some((sheet.model.Range { top: src.top, left: src.right + 1, bottom: src.bottom, right: to.col }, sheet.model.FillDir.Right)) }
+    .Some((sheet.model.Range { top: src.top, left: to.col, bottom: src.bottom, right: src.left - 1 }, sheet.model.FillDir.Left))
+}
+
+/// Fills after a fill handle drag, as one undo step; selects the filled range.
+priv fn finish_fill(mut s: sheet.input.State, src: sheet.model.Range, to: sheet.model.Addr) {
+    let .Some(t) = fill_target(src, to) else { return }
+    let (dst, dir) = t
+    s.sheet.begin("Fill")
+    s.sheet.fill(src, dst, dir, true)
+    s.sheet.fit_rows(.Some(dst))
+    s.sheet.end()
+    let all = sheet.model.Range { top: std.num.min<u64>(src.top, dst.top), left: std.num.min<u64>(src.left, dst.left), bottom: std.num.max<u64>(src.bottom, dst.bottom), right: std.num.max<u64>(src.right, dst.right) }
+    s.cur = sheet.model.Addr { row: all.top, col: all.left }
+    s.ext = all.bottom_right()
+    s.status = "Filled ${dst.name()}"
+}
+
+/// The next visible cell from `a` in direction `step` (hidden rows and columns are skipped).
+priv fn skip_hidden(s: sheet.input.State, a: sheet.model.Addr, step: sheet.input.Step) -> sheet.model.Addr {
+    let r = a.row
+    let c = a.col
+    let guard: u64 = 0
+    while row_h(s, r) == 0.0 && guard < 100000 {
+        guard += 1
+        if step == Step.Up { if r == 0 { break } else { r -= 1 } } else if r + 1 < sheet.model.ROWS { r += 1 } else { break }
+    }
+    while col_w(s, c) == 0.0 && guard < 200000 {
+        guard += 1
+        if step == Step.Left { if c == 0 { break } else { c -= 1 } } else if c + 1 < sheet.model.COLS { c += 1 } else { break }
+    }
+    sheet.model.Addr { row: r, col: c }
+}
+
+/// While typing a formula, whether a click or arrow inserts a reference: the
+/// text ends with "=", "(", ",", an operator, or the reference just picked.
+pub fn can_pick(s: sheet.input.State) -> bool {
+    if !s.editing || !s.buf.starts_with("=") { return false }
+    if s.pick is .Some(_) { return true }
+    let last = s.buf.byte(s.buf.len() - 1)
+    last == '=' || last == '(' || last == ',' || last == '+' || last == '-' || last == '*' || last == '/' || last == '^' || last == '&' || last == '<' || last == '>' || last == ':'
+}
+
+/// Puts the reference anchor:corner at the end of the edit text (replacing the
+/// reference picked before, if any).
+priv fn pick_ref(mut s: sheet.input.State, anchor: sheet.model.Addr, corner: sheet.model.Addr) {
+    let at = match s.pick { .Some(p) => p, .None => s.buf.len() }
+    let r = sheet.model.Range.span(anchor, corner)
+    s.buf = "${s.buf[0..at]}${r.name()}"
+    s.pick = .Some(at)
+    s.pick_anchor = anchor
+    s.pick_cur = corner
+    s.ac_closed = true
+}
+
+/// Keys while editing: the autocomplete list, then arrows that pick references.
+priv fn edit_key(mut s: sheet.input.State, key: ui.KeyIn, mods: ui.Mods) -> bool {
+    let list = ac_list(s)
+    if !list.is_empty() {
+        match key {
+            .Down => {
+                s.ac_index = std.num.min<u64>(s.ac_index + 1, list.len() - 1)
+                return true
+            }
+            .Up => {
+                s.ac_index = if s.ac_index > 0 { s.ac_index - 1 } else { 0 }
+                return true
+            }
+            .Tab => {
+                accept_ac(mut s)
+                return true
+            }
+            .Escape => {
+                s.ac_closed = true
+                return true
+            }
+            _ => {}
+        }
+    }
+    if !can_pick(s) { return false }
+    let step: Option<sheet.input.Step> = match key {
+        .Up => .Some(Step.Up)
+        .Down => .Some(Step.Down)
+        .Left => .Some(Step.Left)
+        .Right => .Some(Step.Right)
+        _ => .None
+    }
+    let .Some(st) = step else { return false }
+    let from = if s.pick is .Some(_) { s.pick_cur } else { s.cur }
+    let to = next_cell(from, st)
+    let anchor = if s.pick is .Some(_) && mods.shift { s.pick_anchor } else { to }
+    pick_ref(mut s, anchor, to)
+    true
+}
+
+priv fn next_cell(a: sheet.model.Addr, st: sheet.input.Step) -> sheet.model.Addr {
+    match st {
+        .Up => sheet.model.Addr { row: if a.row > 0 { a.row - 1 } else { 0 }, col: a.col }
+        .Down => sheet.model.Addr { row: std.num.min<u64>(a.row + 1, sheet.model.ROWS - 1), col: a.col }
+        .Left => sheet.model.Addr { row: a.row, col: if a.col > 0 { a.col - 1 } else { 0 } }
+        .Right => sheet.model.Addr { row: a.row, col: std.num.min<u64>(a.col + 1, sheet.model.COLS - 1) }
+    }
+}
+
+/// The function-name prefix being typed at the end of a formula: (start, prefix).
+pub fn ac_prefix(s: sheet.input.State) -> Option<(u64, str)> {
+    if !s.editing || !s.buf.starts_with("=") { return .None }
+    let b = s.buf
+    let i = b.len()
+    while i > 1 {
+        let c = b.byte(i - 1)
+        let word = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '_'
+        if !word { break }
+        i -= 1
+    }
+    if i == b.len() { return .None }
+    let first = b.byte(i)
+    if !((first >= 'A' && first <= 'Z') || (first >= 'a' && first <= 'z')) { return .None }
+    let before = b.byte(i - 1)
+    if before == '$' || before == '!' || before == '"' || before == '\'' || before == ':' { return .None }
+    // Not inside a string.
+    let quotes: u64 = 0
+    for k in 0..i {
+        if b.byte(k) == '"' { quotes += 1 }
+    }
+    if quotes % 2 == 1 { return .None }
+    .Some((i, b[i..].clone()))
+}
+
+/// The names the autocomplete list shows (empty when it is closed).
+pub fn ac_list(s: sheet.input.State) -> Vec<str> {
+    if s.ac_closed { return [] }
+    let .Some(p) = ac_prefix(s) else { return [] }
+    sheet.formula.names_starting(p.1, 8)
+}
+
+priv fn accept_ac(mut s: sheet.input.State) {
+    let list = ac_list(s)
+    let .Some(p) = ac_prefix(s) else { return }
+    if list.is_empty() { return }
+    let name = list[std.num.min<u64>(s.ac_index, list.len() - 1)].clone()
+    s.buf = "${s.buf[0..p.0]}$name("
+    s.ac_index = 0
+}
+
+/// The function call the edit text is inside: (name, its arguments, index of
+/// the argument being typed).
+pub fn arg_hint(s: sheet.input.State) -> Option<(str, str, u64)> {
+    if !s.editing || !s.buf.starts_with("=") { return .None }
+    let b = s.buf
+    let names: Vec<str> = []
+    let commas: Vec<u64> = []
+    let in_str = false
+    for i in 1..b.len() {
+        let c = b.byte(i)
+        if c == '"' { in_str = !in_str }
+        if in_str { continue }
+        if c == '(' {
+            let j = i
+            while j > 1 {
+                let d = b.byte(j - 1)
+                if !((d >= 'A' && d <= 'Z') || (d >= 'a' && d <= 'z') || (d >= '0' && d <= '9') || d == '.' || d == '_') { break }
+                j -= 1
+            }
+            names.push(std.text.upper(b[j..i].clone()))
+            commas.push(0)
+        } else if c == ')' {
+            if !names.is_empty() {
+                names.truncate(names.len() - 1)
+                commas.truncate(commas.len() - 1)
+            }
+        } else if c == ',' && !commas.is_empty() {
+            let k = commas.len() - 1
+            commas[k] = commas[k] + 1
+        }
+    }
+    if names.is_empty() { return .None }
+    let name = names[names.len() - 1].clone()
+    if name.is_empty() { return .None }
+    .Some((name.clone(), sheet.formula.signature(name), commas[commas.len() - 1]))
+}
+
+/// References in a formula, in order: (start, end) in the text and the range on
+/// the active sheet they point to (None for another sheet's).
+pub fn formula_refs(s: sheet.input.State, text: str) -> Vec<(u64, u64, Option<sheet.model.Range>)> {
+    let out: Vec<(u64, u64, Option<sheet.model.Range>)> = []
+    if !text.starts_with("=") { return out }
+    let toks = sheet.formula.lex(text, 1)
+    let here = std.text.lower(s.sheet.tabs[s.sheet.active].name)
+    let i: u64 = 0
+    while i < toks.len() {
+        let t = toks[i]
+        if t.kind != sheet.formula.Tk.Ref {
+            i += 1
+            continue
+        }
+        let mine = !t.has_sheet || std.text.lower(t.sheet_name) == here
+        let a = sheet.formula.parse_ref(t.text) ?? sheet.formula.CellRef { row: 0, col: 0 }
+        let pair = i + 2 < toks.len() && toks[i + 1].kind == sheet.formula.Tk.Colon && toks[i + 2].kind == sheet.formula.Tk.Ref
+        let b = if pair { sheet.formula.parse_ref(toks[i + 2].text) ?? a } else { a }
+        let end = if pair { toks[i + 2].end } else { t.end }
+        let r = sheet.model.Range.span(sheet.model.Addr { row: a.row, col: a.col }, sheet.model.Addr { row: b.row, col: b.col })
+        out.push((t.start, end, if mine { Option<sheet.model.Range>.Some(r) } else { Option<sheet.model.Range>.None }))
+        i += if pair { 3 } else { 1 }
+    }
+    out
+}
+
+/// Fill down and right, hide and unhide lines, fit a column.
+priv fn smart_tool(mut s: sheet.input.State, op: str, arg: str) -> bool {
+    let _ = arg
+    let r = s.selection()
+    if op == "fill_down" || op == "fill_right" {
+        let down = op == "fill_down"
+        let one = if down { r.top == r.bottom } else { r.left == r.right }
+        if one && (if down { r.top == 0 } else { r.left == 0 }) { return true }
+        let src = if one {
+            if down { sheet.model.Range { top: r.top - 1, left: r.left, bottom: r.top - 1, right: r.right } } else { sheet.model.Range { top: r.top, left: r.left - 1, bottom: r.bottom, right: r.left - 1 } }
+        } else if down {
+            sheet.model.Range { top: r.top, left: r.left, bottom: r.top, right: r.right }
+        } else {
+            sheet.model.Range { top: r.top, left: r.left, bottom: r.bottom, right: r.left }
+        }
+        let dst = if one { r } else if down { sheet.model.Range { top: r.top + 1, left: r.left, bottom: r.bottom, right: r.right } } else { sheet.model.Range { top: r.top, left: r.left + 1, bottom: r.bottom, right: r.right } }
+        s.sheet.fill(src, dst, if down { sheet.model.FillDir.Down } else { sheet.model.FillDir.Right }, false)
+        s.status = "Filled ${dst.name()}"
+        return true
+    }
+    if op == "hide_rows" || op == "hide_cols" || op == "unhide_rows" || op == "unhide_cols" {
+        let rows = op.ends_with("rows")
+        let hide = op.starts_with("hide")
+        let lo = if rows { r.top } else { r.left }
+        let hi = if rows { r.bottom } else { r.right }
+        let what = if rows { "rows" } else { "columns" }
+        if !hide && s.sheet.hidden_count(rows, lo, hi) == 0 {
+            s.status = "No hidden $what in the selection: select the $what on both sides first"
+            return true
+        }
+        if hide { s.sheet.hide_lines(rows, lo, hi) } else { s.sheet.show_lines(rows, lo, hi) }
+        if hide {
+            // Move off the hidden lines.
+            let a = skip_hidden(s, s.cur, if rows { Step.Down } else { Step.Right })
+            s.cur = a
+            s.ext = a
+            reveal(mut s, a)
+        }
+        let span = if rows { "${lo + 1}:${hi + 1}" } else { "${sheet.model.col_name(lo)}:${sheet.model.col_name(hi)}" }
+        s.status = "${if hide { "Hid" } else { "Showed" }} $what $span"
+        return true
+    }
+    if op == "autofit" {
+        for c in r.left..r.right + 1 { let _ = s.sheet.autofit_col(c) }
+        s.sheet.fit_rows(.None)
+        s.status = "Fitted column width ${sheet.model.col_name(r.left)}${if r.right > r.left { ":${sheet.model.col_name(r.right)}" } else { "" }}"
+        return true
+    }
+    false
+}
+
+/// Pastes in one of the paste special modes. Our own copy pastes from the
+/// cells it copied (formulas shift, formats come along); text from other apps
+/// pastes as text.
+priv fn paste_as(mut s: sheet.input.State, text: str, mode: str) {
+    let own = (text.is_empty() || text == s.clip_local) && !s.clip_raws.is_empty()
+    if mode == "values" {
+        paste_vals(mut s, text)
+        return
+    }
+    if !own {
+        if mode == "formats" {
+            s.status = "Formats paste only from a copy made in this app"
+            return
+        }
+        let t = if mode == "transpose" { transpose_text(if text.is_empty() { s.clip_local.clone() } else { text.clone() }) } else { text.clone() }
+        paste(mut s, t)
+        return
+    }
+    let raws = s.clip_raws.clone()
+    let xfs = s.clip_xfs.clone()
+    let tr = mode == "transpose"
+    let with_raw = mode != "formats"
+    let with_xf = mode != "formulas"
+    let h = raws.len()
+    let w = if h == 0 { 0 } else { raws[0].len() }
+    for i in 0..h {
+        for j in 0..w {
+            let row = s.cur.row + (if tr { j } else { i })
+            let col = s.cur.col + (if tr { i } else { j })
+            if row >= sheet.model.ROWS || col >= sheet.model.COLS { continue }
+            if with_raw {
+                let src_r = s.clip_from.row + i
+                let src_c = s.clip_from.col + j
+                let raw = raws[i][j].clone()
+                let t = if s.clip_cut && !tr { raw } else if tr { sheet.formula.transpose_formula(raw, src_r, src_c, row, col) } else { sheet.formula.shift_formula(raw, row.to_i64() - src_r.to_i64(), col.to_i64() - src_c.to_i64()) }
+                s.sheet.set(row, col, t)
+            }
+            if with_xf { s.sheet.set_xf(row, col, xfs[i][j]) }
+        }
+    }
+    let bottom = s.cur.row + (if tr { w } else { h }) - 1
+    let right = s.cur.col + (if tr { h } else { w }) - 1
+    s.ext = sheet.model.Addr { row: std.num.min<u64>(bottom, sheet.model.ROWS - 1), col: std.num.min<u64>(right, sheet.model.COLS - 1) }
+    s.sheet.fit_rows(.Some(s.selection()))
+    let what = if mode == "formats" { "formats " } else if mode == "formulas" { "formulas " } else if tr { "transposed " } else { "" }
+    s.status = "Pasted $what${s.selection().name()}"
+}
+
+/// Tab-separated text with rows and columns swapped.
+priv fn transpose_text(t: str) -> str {
+    let rows: Vec<Vec<str>> = []
+    let w: u64 = 0
+    for line in t.replace("\r\n", "\n").split("\n") {
+        let cells: Vec<str> = []
+        for c in line.split("\t") { cells.push(c.clone()) }
+        if cells.len() > w { w = cells.len() }
+        rows.push(cells)
+    }
+    if rows.len() > 1 && rows[rows.len() - 1].len() == 1 && rows[rows.len() - 1][0].is_empty() { rows.truncate(rows.len() - 1) }
+    let out = ""
+    for j in 0..w {
+        if j > 0 { out.push("\n") }
+        for i in 0..rows.len() {
+            if i > 0 { out.push("\t") }
+            if j < rows[i].len() { out.push(rows[i][j]) }
+        }
+    }
+    out
 }
