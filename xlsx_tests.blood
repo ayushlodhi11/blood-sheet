@@ -1,0 +1,181 @@
+namespace sheet.xlsx
+
+/// The text of a part of the open file.
+priv fn Doc.part(d: sheet.xlsx.Doc, name: str) -> Option<str> {
+    for p in d.parts {
+        if p.name == name { return (try p.data.to_str()).ok() }
+    }
+    .None
+}
+
+
+test "xml reader walks tags" {
+    let r = XReader.new("<?xml version=\"1.0\"?><a x=\"1\"><b/>hi &amp; bye<c y='2'>t</c></a>")
+    let names = ""
+    loop {
+        let e = r.next()
+        if e.kind == XKind.End { break }
+        names.push("${e.kind}:${e.name}${e.text};")
+    }
+    dbg(names.clone())
+    assert names.contains("Text:hi & bye")
+}
+
+test "zip round trip" {
+    let es: Vec<ZipEntry> = [ZipEntry { name: "a.txt", data: std.bytes.of_str("hello hello hello hello") }, ZipEntry { name: "b/c.xml", data: std.bytes.of_str("<x/>") }]
+    let z = zip(es)
+    let back = unzip(z)?
+    assert back.len() == 2
+    assert back[0].data.to_str()? == "hello hello hello hello"
+    assert back[1].name == "b/c.xml"
+}
+
+test "open layout fixture" {
+    provide { std.sys.SystemFs } { open_fixture()? }
+}
+
+priv fn open_fixture() needs { std.sys.Fs } fails { std.sys.IoError, ZipError } {
+    let data = std.sys.Fs.read("testdata/public/layout.xlsx")?
+    let parts = unzip(data)?
+    dbg(parts.len())
+    let wb = part_text(parts, "xl/workbook.xml")
+    dbg(wb.len())
+    let r = XReader.new(wb)
+    let n: u64 = 0
+    loop {
+        let e = r.next()
+        if e.kind == XKind.End { break }
+        n += 1
+        assert n < 1000
+    }
+    dbg(n)
+    let rels = rels_of(parts, "xl/workbook.xml")
+    dbg(rels.len())
+    let s = sheet.model.Sheet.new()
+    open_bytes(mut s, std.sys.Fs.read("testdata/public/layout.xlsx")?)?
+    let _ = dbg(s.tabs.len())
+}
+
+/// A minimal package around one worksheet's XML, as another app might write it.
+priv fn package(sheet_xml: str, sst: str) -> Vec<u8> {
+    let ct = "<?xml version=\"1.0\"?><Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/></Types>"
+    let root = "<Relationships xmlns=\"$NS_PKG_REL\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"xl/workbook.xml\"/></Relationships>"
+    let wb = "<workbook xmlns=\"$NS_MAIN\" xmlns:r=\"$NS_REL\"><sheets><sheet name=\"One\" sheetId=\"1\" r:id=\"rId1\"/></sheets><calcPr calcId=\"1\"/></workbook>"
+    let rels = "<Relationships xmlns=\"$NS_PKG_REL\"><Relationship Id=\"rId1\" Type=\"x/worksheet\" Target=\"worksheets/sheet1.xml\"/><Relationship Id=\"rId2\" Type=\"x/sharedStrings\" Target=\"sharedStrings.xml\"/><Relationship Id=\"rId3\" Type=\"x/calcChain\" Target=\"calcChain.xml\"/></Relationships>"
+    zip([
+        ZipEntry { name: "[Content_Types].xml", data: std.bytes.of_str(ct) },
+        ZipEntry { name: "_rels/.rels", data: std.bytes.of_str(root) },
+        ZipEntry { name: "xl/workbook.xml", data: std.bytes.of_str(wb) },
+        ZipEntry { name: "xl/_rels/workbook.xml.rels", data: std.bytes.of_str(rels) },
+        ZipEntry { name: "xl/sharedStrings.xml", data: std.bytes.of_str(sst) },
+        ZipEntry { name: "xl/calcChain.xml", data: std.bytes.of_str("<calcChain/>") },
+        ZipEntry { name: "xl/worksheets/sheet1.xml", data: std.bytes.of_str(sheet_xml) },
+    ])
+}
+
+test "cell types load: shared, inline, number, bool, error, look-alike text" {
+    let sst = "<sst xmlns=\"$NS_MAIN\"><si><t>123</t></si><si><r><t>rich </t></r><r><t>text</t></r></si><si><t xml:space=\"preserve\"> pad </t></si></sst>"
+    let xml = "<worksheet xmlns=\"$NS_MAIN\"><sheetData><row r=\"1\"><c r=\"A1\" t=\"s\"><v>0</v></c><c r=\"B1\" t=\"s\"><v>1</v></c><c r=\"C1\" t=\"s\"><v>2</v></c><c r=\"D1\" t=\"inlineStr\"><is><t>=not a formula</t></is></c></row><row r=\"2\"><c r=\"A2\"><v>0.30000000000000004</v></c><c r=\"B2\" t=\"b\"><v>1</v></c><c r=\"C2\" t=\"e\"><v>#N/A</v></c><c r=\"D2\" s=\"3\"/><c r=\"E2\" t=\"inlineStr\"><is><t>emoji 🙂 &amp; line\nbreak</t></is></c></row></sheetData></worksheet>"
+    let s = sheet.model.Sheet.new()
+    open_bytes(mut s, package(xml, sst))?
+    assert s.tabs.len() == 1 && s.tabs[0].name == "One"
+    assert s.engine.peek(0, 0) is .Str(_)
+    assert s.shown(0, 0) == "123"
+    assert s.get(0, 0) == "'123"
+    assert s.shown(0, 1) == "rich text"
+    assert s.shown(0, 2) == " pad "
+    assert s.shown(0, 3) == "=not a formula"
+    assert s.engine.peek(1, 0) is .Num(n) && n == 0.1 + 0.2
+    assert s.shown(1, 1) == "TRUE"
+    assert s.shown(1, 2) == "#N/A"
+    assert s.shown(1, 4) == "emoji 🙂 & line\nbreak"
+    // Round trip keeps every value, the blank styled cell, and inline strings inline.
+    let back = sheet.model.Sheet.new()
+    open_bytes(mut back, save_bytes(s))?
+    for r in 0..2 {
+        for c in 0..5 { assert back.get(r, c) == s.get(r, c) }
+    }
+    let saved_xml = back.doc.sheets[0].xml
+    assert saved_xml.contains("<c r=\"D2\" s=\"3\"/>")
+    assert saved_xml.contains("t=\"inlineStr\"")
+    // calcChain is dropped with its relationship; fullCalcOnLoad is set.
+    assert back.doc.part("xl/calcChain.xml") is .None
+    assert !(back.doc.part("xl/_rels/workbook.xml.rels") ?? "").contains("calcChain")
+    assert (back.doc.part("xl/workbook.xml") ?? "").contains("fullCalcOnLoad=\"1\"")
+}
+
+test "formulas keep cached values, shared formulas expand and round-trip" {
+    let xml = "<worksheet xmlns=\"$NS_MAIN\"><sheetData><row r=\"1\"><c r=\"A1\"><v>2</v></c><c r=\"B1\"><f t=\"shared\" ref=\"B1:B3\" si=\"0\">A1*10</f><v>20</v></c></row><row r=\"2\"><c r=\"A2\"><v>3</v></c><c r=\"B2\"><f t=\"shared\" si=\"0\"/><v>999</v></c></row><row r=\"3\" ht=\"30\" customHeight=\"1\"><c r=\"A3\"><v>4</v></c><c r=\"B3\"><f t=\"shared\" si=\"0\"/><v>40</v></c></row></sheetData></worksheet>"
+    let s = sheet.model.Sheet.new()
+    open_bytes(mut s, package(xml, "<sst xmlns=\"$NS_MAIN\"/>"))?
+    assert s.get(1, 1) == "=A2*10"
+    assert s.get(2, 1) == "=A3*10"
+    // The file's cached value shows until a recalculation touches the cell.
+    assert s.shown(1, 1) == "999"
+    assert s.tabs[0].heights.lookup(2) == Option<f64>.Some(30.0)
+    s.engine.recalc_all()
+    assert s.shown(1, 1) == "30"
+    // Unchanged shared formulas are written back in their short form.
+    let saved = save_bytes(s)
+    let back = sheet.model.Sheet.new()
+    open_bytes(mut back, saved)?
+    assert back.doc.sheets[0].xml.contains("<f t=\"shared\" si=\"0\"/>")
+    assert back.doc.sheets[0].xml.contains("customHeight=\"1\"")
+    assert back.shown(1, 1) == "30"
+    // Editing the master writes the children out in full.
+    back.set(0, 1, "=A1*100")
+    let again = sheet.model.Sheet.new()
+    open_bytes(mut again, save_bytes(back))?
+    assert again.get(1, 1) == "=A2*10"
+    assert again.shown(0, 1) == "200"
+}
+
+test "a new workbook with two sheets, a cross-sheet formula and a defined name" {
+    let s = sheet.model.Sheet.new()
+    s.tabs.push(sheet.model.Tab { name: "Second sheet" })
+    s.sync_names()
+    s.engine.ctx.names = [("Rate", "'Second sheet'!$$A$$1")]
+    s.set(0, 0, "Name")
+    s.set(1, 0, "=Rate*2")
+    s.set(2, 0, "='Second sheet'!A1+1")
+    s.active = 1
+    s.set(0, 0, "21")
+    s.active = 0
+    assert s.shown(1, 0) == "42"
+    assert s.shown(2, 0) == "22"
+    s.tabs[0].widths.insert(0, 20.0)
+    s.tabs[0].freeze_rows = 1
+    s.tabs[0].merges.push(sheet.model.Range { top: 3, left: 0, bottom: 3, right: 2 })
+    let back = sheet.model.Sheet.new()
+    open_bytes(mut back, save_bytes(s))?
+    assert back.tabs.len() == 2 && back.tabs[1].name == "Second sheet"
+    assert back.shown(1, 0) == "42" && back.shown(2, 0) == "22"
+    assert back.tabs[0].widths.lookup(0) == Option<f64>.Some(20.0)
+    assert back.tabs[0].freeze_rows == 1
+    assert back.tabs[0].merges.len() == 1 && back.tabs[0].merges[0].name() == "A4:C4"
+    back.active = 1
+    back.set(0, 0, "50")
+    back.active = 0
+    assert back.shown(1, 0) == "100"
+}
+
+test "numbers round-trip exactly" {
+    let ns: Vec<f64> = [0.1 + 0.2, 1e21, 123456789012345.0, -0.000001234, 3.0, 1.0 / 3.0]
+    for n in ns {
+        let t = sheet.formula.num_raw(n)
+        assert sheet.formula.parse_number(t) == Option<f64>.Some(n)
+    }
+    assert sheet.formula.num_raw(3.0) == "3"
+    assert sheet.formula.text_raw("abc") == "abc"
+    assert sheet.formula.text_raw("12") == "'12"
+    assert sheet.formula.text_raw("TRUE") == "'TRUE"
+    assert sheet.formula.text_raw(" 7") == "' 7"
+}
+
+test "splice keeps everything outside sheetData" {
+    let xml = "<worksheet><sheetPr/><dimension ref=\"A1:B2\"/><cols><col min=\"1\" max=\"1\" width=\"9\"/></cols><sheetData><row r=\"1\"/></sheetData><mergeCells count=\"1\"><mergeCell ref=\"A1:B1\"/></mergeCells></worksheet>"
+    let out = splice_sheet(xml, "<sheetData>X</sheetData>", "A1:C3")
+    assert out == "<worksheet><sheetPr/><dimension ref=\"A1:C3\"/><cols><col min=\"1\" max=\"1\" width=\"9\"/></cols><sheetData>X</sheetData><mergeCells count=\"1\"><mergeCell ref=\"A1:B1\"/></mergeCells></worksheet>"
+    assert full_calc_on_load("<workbook><sheets/></workbook>") == "<workbook><sheets/><calcPr fullCalcOnLoad=\"1\"/></workbook>"
+    assert full_calc_on_load("<workbook><calcPr calcId=\"1\" fullCalcOnLoad=\"0\"/></workbook>").contains("fullCalcOnLoad=\"1\"")
+}

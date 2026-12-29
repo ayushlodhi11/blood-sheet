@@ -7,6 +7,9 @@ pub const COL_W: f32 = 96.0
 pub const ROW_H: f32 = 24.0
 pub const HDR_W: f32 = 52.0
 pub const HDR_H: f32 = 24.0
+/// Sheet tab bar under the grid.
+pub const TABS_H: f32 = 28.0
+pub const TAB_W: f32 = 132.0
 
 pub enum Msg {
     /// Sent once after the window opens: focus the grid.
@@ -20,6 +23,8 @@ pub enum Msg {
     Paste { text: str }
     /// Save the window's current frame as a PNG at `path`, then quit (demo mode).
     Shot { path: str }
+    /// A press on the sheet tab bar at x.
+    TabClick { x: f32 }
 }
 
 pub struct State {
@@ -48,6 +53,14 @@ pub struct State {
     pub clip_from: sheet.model.Addr = sheet.model.Addr { row: 0, col: 0 }
     pub clip_cut: bool = false
     pub status: str = ""
+    /// The open file's path, or "" for a new workbook.
+    pub file: str = ""
+    /// A file command for the host loop: "open", "save" or "save_as".
+    pub want_file: str = ""
+    /// The user was told the file holds parts we only carry along, and may save over it.
+    pub overwrite_ok: bool = false
+    /// The window title last set, to avoid setting it every frame.
+    pub title_shown: str = ""
     /// When set, the app types a short demo and saves a screenshot here (see main.blood).
     pub demo_shot: str = ""
 }
@@ -57,6 +70,125 @@ priv enum Step { Up, Down, Left, Right }
 
 pub fn State.selection(s: sheet.input.State) -> sheet.model.Range {
     sheet.model.Range.span(s.cur, s.ext)
+}
+
+/// Width of column c in points: the file's width in characters, or the default.
+pub fn col_w(s: sheet.input.State, c: u64) -> f32 {
+    let t = s.sheet.tabs[s.sheet.active]
+    if t.hidden.contains(c) { return 0.0 }
+    match t.widths.lookup(c) {
+        .Some(w) => {
+            let pt = (w.to_f32() * 7.0 + 5.0) * 1.5
+            if pt < 8.0 { 8.0 } else { pt }
+        }
+        .None => COL_W
+    }
+}
+
+/// Height of row r in points: the file's height, or the default.
+pub fn row_h(s: sheet.input.State, r: u64) -> f32 {
+    let t = s.sheet.tabs[s.sheet.active]
+    match t.heights.lookup(r) {
+        .Some(h) => {
+            let pt = h.to_f32() * 1.6
+            if pt < 6.0 { 6.0 } else { pt }
+        }
+        .None => ROW_H
+    }
+}
+
+pub fn frozen(s: sheet.input.State) -> (u64, u64) {
+    let t = s.sheet.tabs[s.sheet.active]
+    (t.freeze_rows, t.freeze_cols)
+}
+
+/// Rows on screen, top to bottom: frozen rows, then rows from `top`, until
+/// the grid of height h is full (the last may be cut off).
+pub fn vis_rows(s: sheet.input.State, h: f32) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let y = HDR_H
+    let fr = frozen(s).0
+    for r in 0..fr {
+        if y >= h { return out }
+        out.push(r)
+        y += row_h(s, r)
+    }
+    let r = std.num.max<u64>(s.top, fr)
+    while y < h && r < sheet.model.ROWS {
+        out.push(r)
+        y += row_h(s, r)
+        r += 1
+    }
+    out
+}
+
+/// Columns on screen, left to right; hidden columns are left out.
+pub fn vis_cols(s: sheet.input.State, w: f32) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let x = HDR_W
+    let fc = frozen(s).1
+    for c in 0..fc {
+        if x >= w { return out }
+        if col_w(s, c) > 0.0 {
+            out.push(c)
+            x += col_w(s, c)
+        }
+    }
+    let c = std.num.max<u64>(s.left, fc)
+    let guard: u64 = 0
+    while x < w && c < sheet.model.COLS && guard < 2000 {
+        if col_w(s, c) > 0.0 {
+            out.push(c)
+            x += col_w(s, c)
+        }
+        c += 1
+        guard += 1
+    }
+    out
+}
+
+/// Scrolling rows that fit completely below the frozen ones.
+priv fn fit_rows(s: sheet.input.State) -> u64 {
+    let fr = frozen(s).0
+    let y = HDR_H
+    for r in 0..fr { y += row_h(s, r) }
+    let n: u64 = 0
+    let r = std.num.max<u64>(s.top, fr)
+    while r < sheet.model.ROWS {
+        y += row_h(s, r)
+        if y > s.grid_h { break }
+        n += 1
+        r += 1
+    }
+    if n == 0 { 1 } else { n }
+}
+
+priv fn fit_cols(s: sheet.input.State) -> u64 {
+    let fc = frozen(s).1
+    let x = HDR_W
+    for c in 0..fc { x += col_w(s, c) }
+    let n: u64 = 0
+    let c = std.num.max<u64>(s.left, fc)
+    while c < sheet.model.COLS {
+        x += col_w(s, c)
+        if x > s.grid_w { break }
+        n += 1
+        c += 1
+    }
+    if n == 0 { 1 } else { n }
+}
+
+/// Switches to sheet k, keeping the frozen rows and columns in place.
+pub fn select_tab(mut s: sheet.input.State, k: u64) {
+    if k >= s.sheet.tabs.len() { return }
+    commit(mut s)
+    s.sheet.active = k
+    let f = frozen(s)
+    s.top = f.0
+    s.left = f.1
+    s.cur = sheet.model.Addr { row: f.0, col: f.1 }
+    s.ext = s.cur
+    s.status = s.sheet.tabs[k].name.clone()
 }
 
 /// Rows and columns fully visible in a grid of (w, h).
@@ -74,7 +206,7 @@ pub fn full_cols(w: f32) -> u64 {
 pub fn handles_key(key: ui.KeyIn, mods: ui.Mods) -> bool {
     if mods.cmd {
         match key {
-            .Char { ch } => ch == 'c' || ch == 'v' || ch == 'x'
+            .Char { ch } => ch == 'c' || ch == 'v' || ch == 'x' || ch == 'o' || ch == 's' || ch == 'S'
             .Up | .Down | .Left | .Right | .Home | .End => true
             _ => false
         }
@@ -83,7 +215,7 @@ pub fn handles_key(key: ui.KeyIn, mods: ui.Mods) -> bool {
     } else {
         match key {
             .Char { .. } | .Hotkey { .. } => false
-            .F { n } => n == 2
+            .F { n } => n == 2 || n == 9
             .Insert => false
             _ => true
         }
@@ -93,10 +225,23 @@ pub fn handles_key(key: ui.KeyIn, mods: ui.Mods) -> bool {
 /// The cell at (x, y) relative to the grid, or None over the headers.
 pub fn hit(s: sheet.input.State, x: f32, y: f32) -> Option<sheet.model.Addr> {
     if x < HDR_W || y < HDR_H { return .None }
-    let col = s.left + ((x - HDR_W) / COL_W).to_u64()
-    let row = s.top + ((y - HDR_H) / ROW_H).to_u64()
-    if row >= sheet.model.ROWS || col >= sheet.model.COLS { return .None }
-    .Some(sheet.model.Addr { row, col })
+    let row: Option<u64> = .None
+    let yy = HDR_H
+    for r in vis_rows(s, y + 1.0) {
+        let h = row_h(s, r)
+        if y >= yy && y < yy + h { row = .Some(r) }
+        yy += h
+    }
+    let col: Option<u64> = .None
+    let xx = HDR_W
+    for c in vis_cols(s, x + 1.0) {
+        let w = col_w(s, c)
+        if x >= xx && x < xx + w { col = .Some(c) }
+        xx += w
+    }
+    let .Some(r) = row else { return .None }
+    let .Some(c) = col else { return .None }
+    .Some(sheet.model.Addr { row: r, col: c })
 }
 
 pub fn update(mut s: sheet.input.State, move msg: sheet.input.Msg) {
@@ -133,6 +278,10 @@ pub fn update(mut s: sheet.input.State, move msg: sheet.input.Msg) {
         }
         .Paste { text } => paste(mut s, text)
         .Shot { .. } => {}
+        .TabClick { x } => {
+            let k = (x / TAB_W).to_u64()
+            if k < s.sheet.tabs.len() { select_tab(mut s, k) }
+        }
     }
 }
 
@@ -168,6 +317,8 @@ priv fn on_key(mut s: sheet.input.State, key: ui.KeyIn, mods: ui.Mods) {
     if mods.cmd {
         match key {
             .Char { ch } if ch == 'c' => copy(mut s, false)
+            .Char { ch } if ch == 'o' => s.want_file = "open"
+            .Char { ch } if ch == 's' || ch == 'S' => s.want_file = if mods.shift || ch == 'S' { "save_as" } else { "save" }
             .Char { ch } if ch == 'x' => copy(mut s, true)
             .Char { ch } if ch == 'v' => {
                 commit(mut s)
@@ -198,11 +349,11 @@ priv fn on_key(mut s: sheet.input.State, key: ui.KeyIn, mods: ui.Mods) {
         .Right => arrow(mut s, Step.Right, mods.shift)
         .PageUp => {
             commit(mut s)
-            move_by(mut s, Step.Up, full_rows(s.grid_h), mods.shift)
+            move_by(mut s, Step.Up, fit_rows(s), mods.shift)
         }
         .PageDown => {
             commit(mut s)
-            move_by(mut s, Step.Down, full_rows(s.grid_h), mods.shift)
+            move_by(mut s, Step.Down, fit_rows(s), mods.shift)
         }
         .Home => {
             commit(mut s)
@@ -223,6 +374,11 @@ priv fn on_key(mut s: sheet.input.State, key: ui.KeyIn, mods: ui.Mods) {
             } else {
                 s.sheet.clear_range(s.selection())
             }
+        }
+        .F { n } if n == 9 => {
+            commit(mut s)
+            s.sheet.engine.recalc_all()
+            s.status = "Recalculated every formula"
         }
         .F { n } if n == 2 => {
             if !s.editing { begin_edit(mut s, s.sheet.get(s.cur.row, s.cur.col)) }
@@ -263,12 +419,17 @@ priv fn jump(mut s: sheet.input.State, a: sheet.model.Addr, extend: bool) {
 
 /// Scrolls just enough to show `a`.
 pub fn reveal(mut s: sheet.input.State, a: sheet.model.Addr) {
-    let rows = full_rows(s.grid_h)
-    let cols = full_cols(s.grid_w)
-    if a.row < s.top { s.top = a.row }
-    if a.row >= s.top + rows { s.top = a.row + 1 - rows }
-    if a.col < s.left { s.left = a.col }
-    if a.col >= s.left + cols { s.left = a.col + 1 - cols }
+    let f = frozen(s)
+    if s.top < f.0 { s.top = f.0 }
+    if s.left < f.1 { s.left = f.1 }
+    if a.row >= f.0 {
+        if a.row < s.top { s.top = a.row }
+        while a.row >= s.top + fit_rows(s) { s.top += 1 }
+    }
+    if a.col >= f.1 {
+        if a.col < s.left { s.left = a.col }
+        while a.col >= s.left + fit_cols(s) { s.left += 1 }
+    }
 }
 
 priv fn scroll(mut s: sheet.input.State, dx: f32, dy: f32) {
@@ -276,13 +437,14 @@ priv fn scroll(mut s: sheet.input.State, dx: f32, dy: f32) {
     s.wheel_x += dx
     let max_top = sheet.model.ROWS - full_rows(s.grid_h)
     let max_left = sheet.model.COLS - full_cols(s.grid_w)
+    let f = frozen(s)
     while s.wheel_y >= ROW_H {
         s.wheel_y -= ROW_H
         if s.top < max_top { s.top += 1 }
     }
     while s.wheel_y <= 0.0 - ROW_H {
         s.wheel_y += ROW_H
-        if s.top > 0 { s.top -= 1 }
+        if s.top > f.0 { s.top -= 1 }
     }
     while s.wheel_x >= COL_W {
         s.wheel_x -= COL_W
@@ -290,7 +452,7 @@ priv fn scroll(mut s: sheet.input.State, dx: f32, dy: f32) {
     }
     while s.wheel_x <= 0.0 - COL_W {
         s.wheel_x += COL_W
-        if s.left > 0 { s.left -= 1 }
+        if s.left > f.1 { s.left -= 1 }
     }
 }
 

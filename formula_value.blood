@@ -79,6 +79,8 @@ pub fn parse_number(raw: str) -> Option<f64> {
 /// The value of a typed (non-formula) cell.
 pub fn literal(raw: str) -> sheet.formula.Value {
     if raw.is_empty() { return .Empty }
+    // A leading apostrophe keeps the rest as text: '123, '=not a formula.
+    if raw.starts_with("'") { return .Str(raw[1..].clone()) }
     if parse_number(raw) is .Some(n) { return .Num(n) }
     let u = std.text.upper(raw.trim())
     if u == "TRUE" { return .Bool(true) }
@@ -222,4 +224,24 @@ priv fn blank_as(v: sheet.formula.Value, other: sheet.formula.Value) -> sheet.fo
         .Bool(_) => .Bool(false)
         _ => .Num(0.0)
     }
+}
+
+/// Raw cell text that reads back as exactly this text value: the text itself,
+/// or with a leading apostrophe when it would otherwise look like a number,
+/// a boolean, an error or a formula.
+pub fn text_raw(t: str) -> str {
+    if t.is_empty() { return "'" }
+    if t.starts_with("=") || t.starts_with("'") { return "'$t" }
+    match literal(t) {
+        .Str(s) => if s == t { t.clone() } else { "'$t" }
+        _ => "'$t"
+    }
+}
+
+/// Shortest text that reads back as exactly the same number.
+pub fn num_raw(n: f64) -> str {
+    let out = ""
+    std.text.push_f64_shortest(mut out, n)
+    if out.ends_with(".0") { return out[0..out.len() - 2].clone() }
+    out
 }

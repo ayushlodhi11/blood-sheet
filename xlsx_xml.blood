@@ -1,0 +1,211 @@
+/// A small XML pull reader for the parts of an .xlsx file, plus escaping for
+/// writing. It keeps byte offsets so a writer can splice new content into
+/// the original text and leave the rest untouched.
+namespace sheet.xlsx
+
+@derive(Copy, Eq, Show)
+pub enum XKind { Open, Close, Empty, Text, End }
+
+pub struct XEvent {
+    pub kind: sheet.xlsx.XKind
+    /// Local name, without a namespace prefix ("c" for both <c> and <x:c>).
+    pub name: str = ""
+    /// Raw attribute text of a start tag.
+    pub attrs: str = ""
+    /// Decoded text for Text events.
+    pub text: str = ""
+    /// Byte range of the whole tag or text in the source.
+    pub start: u64 = 0
+    pub end: u64 = 0
+}
+
+pub struct XReader {
+    pub src: str
+    pub pos: u64 = 0
+}
+
+pub fn XReader.new(src: str) -> sheet.xlsx.XReader { XReader { src: src.clone() } }
+
+priv fn local_name(raw: str) -> str {
+    let n = raw.len()
+    let i = n
+    while i > 0 {
+        if raw.byte(i - 1) == ':' { return raw[i..].clone() }
+        i -= 1
+    }
+    raw.clone()
+}
+
+/// The next element boundary or text run. Comments, processing instructions
+/// and doctype are skipped; CDATA becomes text.
+pub fn XReader.next(mut r: sheet.xlsx.XReader) -> sheet.xlsx.XEvent {
+    let s = r.src
+    let n = s.len()
+    loop {
+        if r.pos >= n { return XEvent { kind: .End, start: n, end: n } }
+        let start = r.pos
+        if s.byte(start) != '<' {
+            let j = start
+            while j < n && s.byte(j) != '<' { j += 1 }
+            r.pos = j
+            return XEvent { kind: .Text, text: unescape(s[start..j].clone()), start, end: j }
+        }
+        if s[start..].starts_with("<!--") {
+            r.pos = find_after(s, start, "-->")
+            continue
+        }
+        if s[start..].starts_with("<![CDATA[") {
+            let e = find_after(s, start, "]]>")
+            r.pos = e
+            let body_end = if e >= 3 { e - 3 } else { e }
+            return XEvent { kind: .Text, text: s[start + 9..body_end].clone(), start, end: e }
+        }
+        if s[start..].starts_with("<?") || s[start..].starts_with("<!") {
+            r.pos = find_after(s, start, ">")
+            continue
+        }
+        // A tag: find its end, minding quotes in attribute values.
+        let j = start + 1
+        let quote: u8 = 0
+        while j < n {
+            let c = s.byte(j)
+            if quote != 0 {
+                if c == quote { quote = 0 }
+            } else if c == '"' || c == '\'' {
+                quote = c
+            } else if c == '>' {
+                break
+            }
+            j += 1
+        }
+        let end = if j < n { j + 1 } else { n }
+        r.pos = end
+        if s.byte(start + 1) == '/' {
+            let raw = s[start + 2..end - 1].trim().clone()
+            return XEvent { kind: .Close, name: local_name(raw), start, end }
+        }
+        let self_close = end >= 2 && s.byte(end - 2) == '/'
+        let inner_end = if self_close { end - 2 } else { end - 1 }
+        let k = start + 1
+        while k < inner_end && !is_space(s.byte(k)) { k += 1 }
+        let name = local_name(s[start + 1..k].clone())
+        let attrs = s[k..inner_end].clone()
+        return XEvent { kind: if self_close { .Empty } else { .Open }, name, attrs, start, end }
+    }
+}
+
+priv fn is_space(c: u8) -> bool { c == ' ' || c == '\t' || c == '\n' || c == '\r' }
+
+priv fn find_after(s: str, from: u64, pat: str) -> u64 {
+    match try std.text.find_from(s, pat, from) {
+        .Ok(p) => p + pat.len()
+        .Err(_) => s.len()
+    }
+}
+
+/// Skips to the end of the element whose start tag was just read.
+pub fn XReader.skip(mut r: sheet.xlsx.XReader) {
+    let depth: u64 = 1
+    loop {
+        let e = r.next()
+        match e.kind {
+            .Open => depth += 1
+            .Close => {
+                depth -= 1
+                if depth == 0 { return }
+            }
+            .End => return
+            _ => {}
+        }
+    }
+}
+
+/// The value of attribute `name` (local name, any prefix), decoded.
+pub fn attr(attrs: str, name: str) -> Option<str> {
+    let n = attrs.len()
+    let i: u64 = 0
+    while i < n {
+        while i < n && is_space(attrs.byte(i)) { i += 1 }
+        let ks = i
+        while i < n && attrs.byte(i) != '=' && !is_space(attrs.byte(i)) { i += 1 }
+        let key = local_name(attrs[ks..i].clone())
+        while i < n && (is_space(attrs.byte(i)) || attrs.byte(i) == '=') { i += 1 }
+        if i >= n { return .None }
+        let q = attrs.byte(i)
+        if q != '"' && q != '\'' { return .None }
+        let vs = i + 1
+        let j = vs
+        while j < n && attrs.byte(j) != q { j += 1 }
+        if key == name { return .Some(unescape(attrs[vs..j].clone())) }
+        i = j + 1
+    }
+    .None
+}
+
+/// Decodes &amp; &lt; &gt; &quot; &apos; and numeric character references.
+pub fn unescape(s: str) -> str {
+    if !s.contains("&") { return s.clone() }
+    let out = ""
+    let n = s.len()
+    let i: u64 = 0
+    let last: u64 = 0
+    while i < n {
+        if s.byte(i) == '&' {
+            let j = i + 1
+            while j < n && j < i + 12 && s.byte(j) != ';' { j += 1 }
+            if j < n && s.byte(j) == ';' {
+                let ent = s[i + 1..j].clone()
+                let rep: Option<str> = if ent == "amp" { .Some("&") } else if ent == "lt" { .Some("<") } else if ent == "gt" { .Some(">") } else if ent == "quot" { .Some("\"") } else if ent == "apos" { .Some("'") } else if ent.starts_with("#") { char_ref(ent) } else { .None }
+                if rep is .Some(t) {
+                    out.push(s[last..i].clone())
+                    out.push(t)
+                    i = j + 1
+                    last = i
+                    continue
+                }
+            }
+        }
+        i += 1
+    }
+    out.push(s[last..].clone())
+    out
+}
+
+priv fn char_ref(ent: str) -> Option<str> {
+    let hex = ent.starts_with("#x") || ent.starts_with("#X")
+    let digits = if hex { ent[2..].clone() } else { ent[1..].clone() }
+    let v: u64 = 0
+    if digits.is_empty() { return .None }
+    for i in 0..digits.len() {
+        let c = digits.byte(i)
+        let d: u64 = if c >= '0' && c <= '9' { (c - '0').to_u64() } else if hex && c >= 'a' && c <= 'f' { (c - 'a').to_u64() + 10 } else if hex && c >= 'A' && c <= 'F' { (c - 'A').to_u64() + 10 } else { return .None }
+        v = v * (if hex { 16 } else { 10 }) + d
+        if v > 0x10FFFF { return .None }
+    }
+    let b: Vec<u8> = []
+    let _ = b.push_scalar(v.to_u32())
+    (try b.to_str()).ok()
+}
+
+/// Escapes text for element content and attribute values.
+pub fn escape(s: str) -> str {
+    let out = ""
+    let n = s.len()
+    let last: u64 = 0
+    for i in 0..n {
+        let c = s.byte(i)
+        let rep = if c == '&' { "&amp;" } else if c == '<' { "&lt;" } else if c == '>' { "&gt;" } else if c == '"' { "&quot;" } else if c == '\r' { "&#13;" } else if c == '\t' { "&#9;" } else if c == '\n' { "&#10;" } else { "" }
+        if !rep.is_empty() {
+            out.push(s[last..i].clone())
+            out.push(rep)
+            last = i + 1
+        }
+    }
+    out.push(s[last..].clone())
+    out
+}
+
+/// Escapes element text: like `escape` but keeps newlines and tabs literal.
+pub fn escape_text(s: str) -> str {
+    escape(s).replace("&#10;", "\n").replace("&#9;", "\t")
+}

@@ -10,10 +10,10 @@ FOLDER/expected/<name>.json, and a scorecard on stdout.
 Phases (OPEN / FORMULA / EDIT / SAVE / REOPEN):
   inventory  parse every part of every file, write inventory.json
   expected   per-file JSON: every formula cell + Excel's cached value + edit pairs (input -> dependents)
-  open       [ENGINE STUB until stage 3] load file in Blood Sheet; compare cells vs Excel cache
-  formula    [ENGINE STUB until stage 2] recalc every formula; compare vs Excel cache
-  edit       [ENGINE STUB until stage 2] apply edit pairs, compare dependents vs expected_after
-  save       [ENGINE STUB until stage 3] app writes FOLDER/saved/<name>.xlsx
+  open       load file in Blood Sheet; compare cells vs Excel cache
+  formula    recalc every formula; compare vs Excel cache
+  edit       apply each edit pair on its own, compare dependents vs expected_after
+  save       app writes FOLDER/saved/<name>.xlsx
   reopen     compare FOLDER/saved/<name>.xlsx (or --saved dir) to the original: values, formulas,
              formats, merges, widths; plus zip-part / XML feature diff ("what was lost").
              This phase is REAL (no engine needed) once saved files exist.
@@ -325,6 +325,24 @@ def compare_engine_values(exp, got, formulas_only):
                 tot += 1; ok += num_eq(g.get(r), v)
     return ok, tot
 
+def run_edits(pairs, src, tmp, ep):
+    """Apply each recorded edit on its own; compare every dependent the mini-evaluator could
+    compute. Dependents it could not compute (needs_engine) are counted, not passed."""
+    if not pairs: return "n/a (no input->dependent sets)"
+    if not os.environ.get("BLOOD_SHEET_ENGINE"): return "%d sets recorded; STUB(stage 2) UNPROVEN" % len(pairs)
+    ok = tot = unchecked = 0
+    for i, pair in enumerate(pairs):
+        one = ep[:-5] + ".%d.json" % i
+        json.dump([pair], open(one, "w"), indent=1)
+        if not engine("edit", src, tmp, one): return "engine failed on set %d" % i
+        got = json.load(open(tmp)).get(str(pair["sheet"]), {})
+        tot += 1; ok += num_eq(got.get(pair["input"]), pair["new"])
+        for d in pair["dependents"]:
+            if d["needs_engine"]: unchecked += 1; continue
+            tot += 1; ok += num_eq(got.get(d["cell"]), d["expected_after"])
+        os.remove(one)
+    return "%s (%d/%d)%s" % (pct(ok, tot), ok, tot, "; %d dependents need the engine (UNPROVEN)" % unchecked if unchecked else "")
+
 # ---- reopen: compare saved vs original --------------------------------------------------------
 def diff_files(orig, saved):
     a, b = parse(orig), parse(saved)
@@ -352,6 +370,31 @@ def diff_files(orig, saved):
     r["parts_lost"] = sorted(set(re.sub(r"\d+", "N", n) for n in a["parts"]) - set(re.sub(r"\d+", "N", n) for n in b["parts"]))
     r["parts_added"] = sorted(set(re.sub(r"\d+", "N", n) for n in b["parts"]) - set(re.sub(r"\d+", "N", n) for n in a["parts"]))
     return r
+
+def structure_problems(path):
+    """Package checks a spreadsheet app does before it offers to repair a file: every part has a
+    content type, every internal relationship points at a part that exists, XML parses."""
+    z = zipfile.ZipFile(path); names = set(z.namelist()); probs = []
+    ct = read_xml(z, "[Content_Types].xml")
+    if ct is None: return ["no [Content_Types].xml"]
+    CT = "{http://schemas.openxmlformats.org/package/2006/content-types}"
+    defaults = {e.get("Extension").lower() for e in ct.iter(CT + "Default")}
+    overrides = {e.get("PartName").lstrip("/") for e in ct.iter(CT + "Override")}
+    for n in names:
+        if n.endswith("/"): continue
+        if n not in overrides and n.rsplit(".", 1)[-1].lower() not in defaults: probs.append("no content type: part")
+    for o in overrides:
+        if o not in names: probs.append("content type for a missing part")
+    for n in names:
+        if n.endswith(".xml") or n.endswith(".rels"):
+            try: ET.fromstring(z.read(n))
+            except ET.ParseError: probs.append("XML does not parse")
+        if not n.endswith(".rels"): continue
+        base = os.path.dirname(os.path.dirname(n))
+        for r in ET.fromstring(z.read(n)):
+            if r.get("TargetMode") == "External": continue
+            if norm_target(base, r.get("Target")) not in names: probs.append("relationship to a missing part")
+    return sorted(set(probs))
 
 def norm_f(f): return re.sub(r"\s+", "", (f or "")).upper().lstrip("=")
 
@@ -387,7 +430,7 @@ def main():
         if phase in ("edit", "all"):
             ep = os.path.join(folder, "expected", f[:-5] + ".edits.json")
             json.dump(exp["edit_pairs"], open(ep, "w"), indent=1)
-            row["edit"] = ("%d input->dependent sets recorded; " % len(exp["edit_pairs"])) + ("engine run" if engine("edit", src, tmp, ep) else "STUB(stage 2) UNPROVEN")
+            row["edit"] = run_edits(exp["edit_pairs"], src, tmp, ep)
         if phase in ("save", "all"):
             out = os.path.join(saved, f)
             if os.environ.get("BLOOD_SHEET_ENGINE"): engine("save", src, out)
@@ -400,7 +443,8 @@ def main():
                                  "formula_roundtrip": pct(d["formula_roundtrip"], d["formulas_total"]),
                                  "format_match": pct(d["format_match"], d["format_total"]),
                                  "merges_all_equal": all(d["merges_equal"]), "widths_all_equal": all(d["widths_equal"]),
-                                 "lost": d["lost"], "parts_lost": d["parts_lost"], "parts_added": d["parts_added"]}
+                                 "lost": d["lost"], "parts_lost": d["parts_lost"], "parts_added": d["parts_added"],
+                                 "structure_problems": structure_problems(out)}
             else: row["reopen"] = "no saved file (needs stage 3)"
         card.append(row)
     print("\nFIDELITY SCORECARD")

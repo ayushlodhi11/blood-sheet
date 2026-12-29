@@ -15,7 +15,7 @@ priv fn window_spec() -> ui.app.WindowSpec {
 }
 
 /// One update, plus the clipboard work the pure update asked for.
-pub fn step(mut s: sheet.input.State, move msg: sheet.input.Msg, mut cmds: ui.Cmds<sheet.input.Msg>, host: u64) needs { ui.WindowHost } {
+pub fn step(mut s: sheet.input.State, move msg: sheet.input.Msg, mut cmds: ui.Cmds<sheet.input.Msg>, host: u64) needs { ui.WindowHost, std.sys.Fs, std.sys.Process } {
     let init = msg is .Init
     if msg is .Shot { path } {
         if host != 0 {
@@ -29,7 +29,7 @@ pub fn step(mut s: sheet.input.State, move msg: sheet.input.Msg, mut cmds: ui.Cm
     if init {
         cmds.focus(sheet.view.grid_id())
         if !s.demo_shot.is_empty() {
-            demo(mut s)
+            if s.file.is_empty() { demo(mut s) } else { file_demo(mut s) }
             cmds.after(std.time.millis(800), sheet.input.Msg.Shot { path: s.demo_shot.clone() })
         }
     }
@@ -42,6 +42,110 @@ pub fn step(mut s: sheet.input.State, move msg: sheet.input.Msg, mut cmds: ui.Cm
         let text = if host != 0 { ui.engine.host_clipboard_read(host) ?? "" } else { "" }
         sheet.input.update(mut s, sheet.input.Msg.Paste { text })
     }
+    let want = std.mem.replace(mut s.want_file, "")
+    if want == "open" {
+        let path = ask_path("POSIX path of (choose file with prompt \"Open a spreadsheet\" of type {\"org.openxmlformats.spreadsheetml.sheet\", \"xlsx\"})")
+        if !path.is_empty() { open_file(mut s, path) }
+    } else if want == "save" || want == "save_as" {
+        save_file(mut s, want == "save_as")
+    }
+    show_title(mut s, host)
+}
+
+/// Window title: file name, with a dot while there are unsaved edits.
+priv fn show_title(mut s: sheet.input.State, host: u64) needs { ui.WindowHost } {
+    let name = if s.file.is_empty() { "Untitled" } else { base_name(s.file) }
+    let t = "${if s.sheet.dirty { "● " } else { "" }}$name — $TITLE"
+    if t == s.title_shown || host == 0 { return }
+    let tb = std.bytes.of_str(t)
+    let _ = ui.WindowHost.set_title(host, tb.view_of())
+    s.title_shown = t
+}
+
+pub fn base_name(path: str) -> str {
+    let parts = path.split("/")
+    parts[parts.len() - 1].clone()
+}
+
+/// Runs an AppleScript file dialog and returns the chosen path, or "" when cancelled.
+priv fn ask_path(script: str) -> str needs { std.sys.Process } {
+    let c = std.sys.command("/usr/bin/osascript")
+    std.sys.arg(mut c, "-e")
+    std.sys.arg(mut c, script)
+    match try std.sys.Process.run_status(c) {
+        .Ok(out) => if out.status is .Code { code: 0 } { out.stdout.trim().clone() } else { "" }
+        .Err(_) => ""
+    }
+}
+
+pub fn open_file(mut s: sheet.input.State, path: str) needs { std.sys.Fs } {
+    let data = std.sys.Fs.read(path) ?? {
+        s.status = "Cannot read ${base_name(path)}"
+        return
+    }
+    let fresh = sheet.model.Sheet.new()
+    fresh.engine.cache.now = s.sheet.engine.cache.now
+    match try sheet.xlsx.open_bytes(mut fresh, data) {
+        .Ok(_) => {}
+        .Err(e) => {
+            s.status = "Cannot open ${base_name(path)}: ${e.what}"
+            return
+        }
+    }
+    s.editing = false
+    s.sheet = move fresh
+    s.file = path.clone()
+    s.overwrite_ok = false
+    sheet.input.select_tab(mut s, 0)
+    let n = s.sheet.tabs.len()
+    s.status = "Opened ${base_name(path)}: $n sheet${if n == 1 { "" } else { "s" }}, ${s.sheet.count()} cells"
+    if !s.sheet.doc.notice.is_empty() { s.status = "${s.status}. ${s.sheet.doc.notice}" }
+}
+
+priv fn save_file(mut s: sheet.input.State, ask: bool) needs { std.sys.Fs, std.sys.Process } {
+    let path = s.file.clone()
+    if ask || path.is_empty() {
+        let suggested = if path.is_empty() { "Untitled.xlsx" } else { base_name(path) }
+        path = ask_path("POSIX path of (choose file name with prompt \"Save as .xlsx\" default name \"$suggested\")")
+        if path.is_empty() { return }
+        if !std.text.lower(path).ends_with(".xlsx") { path.push(".xlsx") }
+    }
+    // Saving over the opened file when it holds parts we only carry along: say so once.
+    if path == s.file && !s.sheet.doc.notice.is_empty() && !s.overwrite_ok {
+        s.overwrite_ok = true
+        s.status = "${s.sheet.doc.notice}. They are written back unchanged. Press Cmd+S again to save over ${base_name(path)}."
+        return
+    }
+    commit_edit(mut s)
+    let tmp = "$path.saving"
+    match try std.sys.Fs.write(tmp, sheet.xlsx.save_bytes(s.sheet)) {
+        .Ok(_) => {}
+        .Err(_) => {
+            s.status = "Cannot write ${base_name(path)}"
+            return
+        }
+    }
+    match try std.sys.Fs.rename(tmp, path) {
+        .Ok(_) => {
+            s.file = path.clone()
+            s.sheet.dirty = false
+            s.status = "Saved ${base_name(path)}"
+        }
+        .Err(_) => s.status = "Cannot save ${base_name(path)}"
+    }
+}
+
+/// Finishes an edit in progress so it is part of the save.
+priv fn commit_edit(mut s: sheet.input.State) {
+    if s.editing {
+        sheet.input.update(mut s, sheet.input.Msg.Key { key: .Enter, mods: ui.Mods {}, w: s.grid_w, h: s.grid_h })
+    }
+}
+
+/// Screenshot mode with a file open: show a formula cell on the first sheet.
+priv fn file_demo(mut s: sheet.input.State) {
+    s.cur = sheet.model.Addr { row: 2, col: 3 }
+    s.ext = s.cur
 }
 
 /// Demo mode: types a few rows through the same messages real keys send.
@@ -89,10 +193,22 @@ priv fn demo_key(mut s: sheet.input.State, k: ui.KeyIn, mods: ui.Mods) {
     sheet.input.update(mut s, sheet.input.Msg.Key { key: k, mods, w: 1180.0, h: 700.0 })
 }
 
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Clock } {
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    // `sheet --headless CMD IN OUT [EDITS]` (whether or not arg 0 is the program).
+    for i in 0..2 {
+        if (std.sys.Env.arg(i) ?? "") == "--headless" {
+            return headless(Job { cmd: std.sys.Env.arg(i + 1) ?? "", src: std.sys.Env.arg(i + 2) ?? "", out: std.sys.Env.arg(i + 3) ?? "", edits: std.sys.Env.arg(i + 4) ?? "" })
+        }
+    }
     let shot = std.sys.Env.var("BLOOD_SHEET_SHOT") ?? ""
     let now = now_serial()
-    provide { ui.WindowHost } { run(shot, now) }
+    // `sheet some.xlsx` opens the file.
+    let file = ""
+    for i in 0..3 {
+        let a = std.sys.Env.arg(i) ?? ""
+        if std.text.lower(a).ends_with(".xlsx") { file = a }
+    }
+    provide { ui.WindowHost } { run(shot, now, file) }
 }
 
 /// The local date and time as a date serial, for TODAY() and NOW().
@@ -104,12 +220,13 @@ priv fn now_serial() -> f64 needs { std.sys.Clock } {
     day.to_f64() + secs.to_f64() / 86400.0
 }
 
-priv fn run(shot: str, now: f64) -> u8 needs { ui.WindowHost } {
+priv fn run(shot: str, now: f64, file: str) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Process } {
     let r = ui.app.Runner.open<ui.app.Main, sheet.input.Msg>()
     defer r.close()
     let s = sheet.input.State.new()
     s.demo_shot = shot.clone()
     s.sheet.engine.set_now(now)
+    if !file.is_empty() { open_file(mut s, file) }
     let started = false
     let host: u64 = 0
     while r.next(

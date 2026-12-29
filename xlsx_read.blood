@@ -1,0 +1,360 @@
+/// Opening .xlsx files: workbook, sheets, shared and inline strings, cell
+/// types, formulas with their cached results (shared formulas expanded),
+/// column widths, row heights, frozen panes, merged ranges, defined names.
+/// Everything else in the file is kept in `Doc` and written back on save.
+namespace sheet.xlsx
+
+/// What a cell carried in the file beyond its value.
+pub struct CellExtra {
+    /// The style index (`s` attribute), kept so formats survive a save.
+    pub style: str = ""
+    /// The cell's original `<f ...>...</f>` element and the raw text it loaded
+    /// as; written back as-is while the formula is unchanged (shared and
+    /// array formulas keep their form).
+    pub f_xml: str = ""
+    pub f_text: str = ""
+    /// The shared-formula group, or "" when none.
+    pub f_si: str = ""
+    pub f_master: bool = false
+    /// The original cell type: "inlineStr" strings are written back inline.
+    pub t: str = ""
+}
+
+/// One worksheet part of the file.
+pub struct SheetPart {
+    pub path: str
+    pub xml: str
+    /// Original attributes of each `<row>`, by row index (0-based).
+    pub rows: Map<u64, str> = Map.new()
+}
+
+/// The open file: every original part, plus what each cell carried.
+pub struct Doc {
+    pub loaded: bool = false
+    pub parts: Vec<sheet.xlsx.ZipEntry> = []
+    pub sheets: Vec<sheet.xlsx.SheetPart> = []
+    /// Cell extras by engine address (sheet k's rows start at k * STRIDE).
+    pub extra: Map<sheet.model.Addr, sheet.xlsx.CellExtra> = Map.new()
+    pub workbook_path: str = "xl/workbook.xml"
+    pub sst_path: str = ""
+    /// Things the file has that the app keeps but does not show or edit.
+    pub notice: str = ""
+}
+
+priv fn part_text(parts: Vec<sheet.xlsx.ZipEntry>, name: str) -> str {
+    for p in parts {
+        if p.name == name { return std.text.from_utf8_lossy(p.data.view_of()) }
+    }
+    ""
+}
+
+/// Resolves a relationship target against the folder of the part that owns it.
+pub fn resolve(base_dir: str, target: str) -> str {
+    if target.starts_with("/") { return target[1..].clone() }
+    let joined = if base_dir.is_empty() { target.clone() } else { "$base_dir/$target" }
+    let out: Vec<str> = []
+    for p in joined.split("/") {
+        if p == ".." {
+            if !out.is_empty() { out = out.slice(0, out.len() - 1) }
+        } else if !p.is_empty() && p != "." {
+            out.push(p.clone())
+        }
+    }
+    std.text.join(out, "/")
+}
+
+priv fn dir_of(path: str) -> str {
+    let n = path.len()
+    let i = n
+    while i > 0 {
+        if path.byte(i - 1) == '/' { return path[0..i - 1].clone() }
+        i -= 1
+    }
+    ""
+}
+
+/// Relationships of a part: (Id, Type, resolved Target).
+pub fn rels_of(parts: Vec<sheet.xlsx.ZipEntry>, part: str) -> Vec<(str, str, str)> {
+    let dir = dir_of(part)
+    let file = if dir.is_empty() { part.clone() } else { part[dir.len() + 1..].clone() }
+    let rels_path = if dir.is_empty() { "_rels/$file.rels" } else { "$dir/_rels/$file.rels" }
+    let out: Vec<(str, str, str)> = []
+    let r = XReader.new(part_text(parts, rels_path))
+    loop {
+        let e = r.next()
+        if e.kind == XKind.End { break }
+        if (e.kind == XKind.Empty || e.kind == XKind.Open) && e.name == "Relationship" {
+            let target = attr(e.attrs, "Target") ?? ""
+            let mode = attr(e.attrs, "TargetMode") ?? ""
+            let resolved = if mode == "External" { target } else { resolve(dir, target) }
+            out.push((attr(e.attrs, "Id") ?? "", attr(e.attrs, "Type") ?? "", resolved))
+        }
+    }
+    out
+}
+
+/// Reads "B3" into (row 2, col 1).
+pub fn cell_pos(r: str) -> Option<sheet.model.Addr> {
+    let c = sheet.formula.parse_ref(r) ?? return .None
+    .Some(sheet.model.Addr { row: c.row, col: c.col })
+}
+
+/// Reads "A1:D7" (or "B2") into a range.
+pub fn range_pos(r: str) -> Option<sheet.model.Range> {
+    let parts = r.split(":")
+    let a = cell_pos(parts[0]) ?? return .None
+    let b = if parts.len() > 1 { cell_pos(parts[1]) ?? return .None } else { a }
+    .Some(sheet.model.Range.span(a, b))
+}
+
+/// The text of every `<t>` inside the element just opened (a shared string
+/// item or an inline string), up to its end tag.
+priv fn text_runs(mut r: sheet.xlsx.XReader) -> str {
+    let out = ""
+    let depth: u64 = 1
+    let in_t = false
+    loop {
+        let e = r.next()
+        match e.kind {
+            .Open => {
+                depth += 1
+                if e.name == "t" { in_t = true }
+            }
+            .Close => {
+                if e.name == "t" { in_t = false }
+                depth -= 1
+                if depth == 0 { return out }
+            }
+            .Text => if in_t { out.push(e.text) }
+            .End => return out
+            _ => {}
+        }
+    }
+}
+
+/// Opens an .xlsx file's bytes into a workbook, replacing what it held.
+pub fn open_bytes(mut s: sheet.model.Sheet, data: Vec<u8>) fails { sheet.xlsx.ZipError } {
+    let parts = unzip(data)?
+    let doc = Doc { loaded: true }
+    // The workbook part, from the package relationships.
+    for rel in rels_of(parts, "") {
+        if rel.1.ends_with("/officeDocument") { doc.workbook_path = rel.2.clone() }
+    }
+    let wb_xml = part_text(parts, doc.workbook_path)
+    if wb_xml.is_empty() { fail ZipError { what: "no workbook inside the file" } }
+    let wb_rels = rels_of(parts, doc.workbook_path)
+    for rel in wb_rels {
+        if rel.1.ends_with("/sharedStrings") { doc.sst_path = rel.2.clone() }
+    }
+    // Sheets and defined names.
+    let tabs: Vec<sheet.model.Tab> = []
+    let sheet_paths: Vec<str> = []
+    let names: Vec<(str, str)> = []
+    let r = XReader.new(wb_xml)
+    loop {
+        let e = r.next()
+        if e.kind == XKind.End { break }
+        if (e.kind == XKind.Empty || e.kind == XKind.Open) && e.name == "sheet" {
+            let id = attr(e.attrs, "id") ?? ""
+            let path = ""
+            for rel in wb_rels {
+                if rel.0 == id { path = rel.2.clone() }
+            }
+            tabs.push(sheet.model.Tab { name: attr(e.attrs, "name") ?? "Sheet" })
+            sheet_paths.push(path)
+        } else if e.kind == XKind.Open && e.name == "definedName" {
+            let name = attr(e.attrs, "name") ?? ""
+            let body = ""
+            loop {
+                let t = r.next()
+                if t.kind == XKind.Text { body.push(t.text) } else { break }
+            }
+            names.push((name, body))
+        }
+    }
+    if tabs.is_empty() { fail ZipError { what: "the workbook has no sheets" } }
+    // Shared strings.
+    let sst: Vec<str> = []
+    if !doc.sst_path.is_empty() {
+        let sr = XReader.new(part_text(parts, doc.sst_path))
+        loop {
+            let e = sr.next()
+            if e.kind == XKind.End { break }
+            if e.kind == XKind.Open && e.name == "si" { sst.push(text_runs(mut sr)) }
+            if e.kind == XKind.Empty && e.name == "si" { sst.push("") }
+        }
+    }
+    s.engine.clear()
+    s.tabs = tabs
+    s.active = 0
+    s.engine.ctx.names = names
+    s.sync_names()
+    let arrays: u64 = 0
+    for k in 0..sheet_paths.len() {
+        let xml = part_text(parts, sheet_paths[k])
+        let part = SheetPart { path: sheet_paths[k].clone(), xml: xml.clone() }
+        arrays += read_sheet(mut s, mut doc, k, xml, sst, mut part)
+        doc.sheets.push(move part)
+    }
+    s.engine.finish_load()
+    // Parts the app keeps but cannot show.
+    let charts: u64 = 0
+    let images: u64 = 0
+    let others: Vec<str> = []
+    for p in parts {
+        if p.name.starts_with("xl/charts/chart") { charts += 1 }
+        if p.name.starts_with("xl/media/") { images += 1 }
+        if p.name.contains("pivot") && !others.contains("pivot tables") { others.push("pivot tables") }
+        if p.name.ends_with("vbaProject.bin") { others.push("macros") }
+        if p.name.contains("externalLink") && !others.contains("external links") { others.push("external links") }
+    }
+    if charts > 0 { others.push("$charts charts") }
+    if images > 0 { others.push("$images images") }
+    if arrays > 0 { others.push("$arrays array formulas (read-only text)") }
+    doc.notice = if others.is_empty() { "" } else { "Kept but not shown: ${std.text.join(others, ", ")}" }
+    doc.parts = parts
+    s.doc = doc
+}
+
+/// Reads one worksheet into the engine at sheet index k. Returns the number
+/// of array formulas.
+priv fn read_sheet(mut s: sheet.model.Sheet, mut doc: sheet.xlsx.Doc, k: u64, xml: str, sst: Vec<str>, mut part: sheet.xlsx.SheetPart) -> u64 {
+    let base = k * sheet.formula.STRIDE
+    let tab = std.mem.replace(mut s.tabs[k], sheet.model.Tab { name: "" })
+    let arrays: u64 = 0
+    // Shared formula masters: si -> (row, col, text); children resolved after.
+    let masters: Map<str, (u64, u64, str)> = Map.new()
+    let children: Vec<(u64, u64, str, Option<sheet.formula.Value>)> = []
+    let r = XReader.new(xml)
+    let row_ix: u64 = 0
+    let next_col: u64 = 0
+    loop {
+        let e = r.next()
+        if e.kind == XKind.End { break }
+        let open = e.kind == XKind.Open || e.kind == XKind.Empty
+        if open && e.name == "pane" {
+            let state = attr(e.attrs, "state") ?? ""
+            if state.starts_with("frozen") {
+                tab.freeze_rows = std.f64.trunc(sheet.formula.parse_number(attr(e.attrs, "ySplit") ?? "0") ?? 0.0).to_u64()
+                tab.freeze_cols = std.f64.trunc(sheet.formula.parse_number(attr(e.attrs, "xSplit") ?? "0") ?? 0.0).to_u64()
+            }
+        } else if open && e.name == "col" {
+            let lo = std.f64.trunc(sheet.formula.parse_number(attr(e.attrs, "min") ?? "1") ?? 1.0).to_u64()
+            let hi = std.f64.trunc(sheet.formula.parse_number(attr(e.attrs, "max") ?? "1") ?? 1.0).to_u64()
+            let w = sheet.formula.parse_number(attr(e.attrs, "width") ?? "")
+            let hide = (attr(e.attrs, "hidden") ?? "") == "1"
+            if lo >= 1 {
+                let top = std.num.min<u64>(hi, lo + 255)
+                for c in lo..top + 1 {
+                    if w is .Some(x) { tab.widths.insert(c - 1, x) }
+                    if hide { tab.hidden.insert(c - 1, true) }
+                }
+            }
+        } else if open && e.name == "row" {
+            let rn = sheet.formula.parse_number(attr(e.attrs, "r") ?? "")
+            row_ix = if rn is .Some(x) { std.f64.trunc(x).to_u64() - 1 } else { row_ix + (if part.rows.len() == 0 { 0 } else { 1 }) }
+            next_col = 0
+            part.rows.insert(row_ix, e.attrs.clone())
+            if (attr(e.attrs, "customHeight") ?? "") == "1" {
+                if sheet.formula.parse_number(attr(e.attrs, "ht") ?? "") is .Some(h) { tab.heights.insert(row_ix, h) }
+            }
+        } else if open && e.name == "mergeCell" {
+            if range_pos(attr(e.attrs, "ref") ?? "") is .Some(m) { tab.merges.push(m) }
+        } else if open && e.name == "c" {
+            let pos = cell_pos(attr(e.attrs, "r") ?? "") ?? sheet.model.Addr { row: row_ix, col: next_col }
+            next_col = pos.col + 1
+            let t = attr(e.attrs, "t") ?? ""
+            let extra = CellExtra { style: attr(e.attrs, "s") ?? "", t: t.clone() }
+            let v_text = ""
+            let has_v = false
+            let f_text = ""
+            let has_f = false
+            let inline = ""
+            if e.kind == XKind.Open {
+                // Read the cell's children: <v>, <f>, <is>.
+                loop {
+                    let x = r.next()
+                    if x.kind == XKind.End { break }
+                    if x.kind == XKind.Close && x.name == "c" { break }
+                    if (x.kind == XKind.Open || x.kind == XKind.Empty) && x.name == "f" {
+                        has_f = true
+                        let f_start = x.start
+                        let ft = attr(x.attrs, "t") ?? ""
+                        extra.f_si = if ft == "shared" { attr(x.attrs, "si") ?? "" } else { "" }
+                        extra.f_master = ft == "shared" && (attr(x.attrs, "ref") ?? "") != ""
+                        if ft == "array" { arrays += 1 }
+                        let f_end = x.end
+                        if x.kind == XKind.Open {
+                            loop {
+                                let y = r.next()
+                                if y.kind == XKind.Text { f_text.push(y.text) }
+                                if y.kind == XKind.Close || y.kind == XKind.End {
+                                    f_end = y.end
+                                    break
+                                }
+                            }
+                        }
+                        extra.f_xml = xml[f_start..f_end].clone()
+                    } else if x.kind == XKind.Open && x.name == "v" {
+                        has_v = true
+                        loop {
+                            let y = r.next()
+                            if y.kind == XKind.Text { v_text.push(y.text) } else { break }
+                        }
+                    } else if x.kind == XKind.Open && x.name == "is" {
+                        inline = text_runs(mut r)
+                    }
+                }
+            }
+            let a = sheet.model.Addr { row: base + pos.row, col: pos.col }
+            // The stored value.
+            let value: sheet.formula.Value = if t == "s" {
+                let ix = std.f64.trunc(sheet.formula.parse_number(v_text) ?? 0.0).to_u64()
+                if has_v && ix < sst.len() { .Str(sst[ix].clone()) } else { .Empty }
+            } else if t == "inlineStr" {
+                .Str(inline)
+            } else if t == "str" {
+                if has_v { .Str(v_text) } else { .Empty }
+            } else if t == "e" {
+                match sheet.formula.err_from_text(v_text) { .Some(x) => .Err(x), .None => .Str(v_text) }
+            } else if t == "b" {
+                if has_v { .Bool(v_text.trim() == "1") } else { .Empty }
+            } else if has_v {
+                match sheet.formula.parse_number(v_text) { .Some(n) => .Num(n), .None => .Str(v_text) }
+            } else { .Empty }
+            if has_f {
+                if f_text.is_empty() && !extra.f_si.is_empty() && !extra.f_master {
+                    children.push((a.row, a.col, extra.f_si.clone(), if has_v { .Some(value) } else { .None }))
+                    doc.extra.insert(a, move extra)
+                    continue
+                }
+                let raw = "=$f_text"
+                if extra.f_master { masters.insert(extra.f_si.clone(), (a.row, a.col, raw.clone())) }
+                extra.f_text = raw.clone()
+                s.engine.load(a.row, a.col, raw, if has_v { .Some(value) } else { .None })
+            } else {
+                let raw = match value {
+                    .Empty => ""
+                    .Num(n) => sheet.formula.num_raw(n)
+                    .Str(x) => sheet.formula.text_raw(x)
+                    .Bool(b) => if b { "TRUE" } else { "FALSE" }
+                    .Err(x) => sheet.formula.err_text(x)
+                }
+                if !raw.is_empty() { s.engine.load(a.row, a.col, raw, .None) }
+            }
+            if !extra.style.is_empty() || !extra.t.is_empty() || !extra.f_xml.is_empty() { doc.extra.insert(a, move extra) }
+        }
+    }
+    // Shared formula children: the master's formula, shifted.
+    for ch in children {
+        let .Some(m) = masters.lookup(ch.2) else { continue }
+        let raw = sheet.formula.shift_formula(m.2, ch.0.to_i64() - m.0.to_i64(), ch.1.to_i64() - m.1.to_i64())
+        if doc.extra.get_view(sheet.model.Addr { row: ch.0, col: ch.1 }) is .Some(x) {
+            let x2 = CellExtra { style: x.style.clone(), f_xml: x.f_xml.clone(), f_text: raw.clone(), f_si: x.f_si.clone(), t: x.t.clone() }
+            doc.extra.insert(sheet.model.Addr { row: ch.0, col: ch.1 }, x2)
+        }
+        s.engine.load(ch.0, ch.1, raw, ch.3)
+    }
+    s.tabs[k] = move tab
+    arrays
+}

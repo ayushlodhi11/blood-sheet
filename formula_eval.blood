@@ -27,6 +27,11 @@ pub enum Val {
 
 // ---------- cells and recalculation ----------
 
+/// Marks a cell's cached value as current (used when loading files).
+pub fn Cache.mark_done(mut c: sheet.formula.Cache, a: sheet.model.Addr) {
+    c.state.insert(a, 2)
+}
+
 /// The value of any cell: a typed literal or a formula result.
 pub fn cell_value(b: sheet.formula.Book, mut c: sheet.formula.Cache, row: u64, col: u64) -> sheet.formula.Value {
     let a = sheet.model.Addr { row, col }
@@ -150,8 +155,8 @@ pub fn eval(b: sheet.formula.Book, mut c: sheet.formula.Cache, f: sheet.formula.
         .Str(s) => .V(.Str(s.clone()))
         .Bool(x) => .V(.Bool(x))
         .Error(e) => .V(.Err(e))
-        .Ref(r) => .V(cell_value(b, mut c, r.row, r.col))
-        .Area { a, b: z } => .A(sheet.model.Range.span(sheet.model.Addr { row: a.row, col: a.col }, sheet.model.Addr { row: z.row, col: z.col }))
+        .Ref(r) => .V(cell_value(b, mut c, grow(r), r.col))
+        .Area { a, b: z } => .A(sheet.model.Range.span(sheet.model.Addr { row: grow(a), col: a.col }, sheet.model.Addr { row: grow(z), col: z.col }))
         .Neg(x) => {
             let v = scalar(b, mut c, f, x)
             .V(match to_num(v) { .Ok(n) => num(0.0 - n), .Err(e) => .Err(e) })
@@ -255,7 +260,7 @@ priv fn opt_num(b: sheet.formula.Book, mut c: sheet.formula.Cache, f: sheet.form
 /// The range an argument names; a single reference counts as a 1x1 range.
 priv fn area_arg(b: sheet.formula.Book, mut c: sheet.formula.Cache, f: sheet.formula.Formula, i: u64) -> Result<sheet.model.Range, sheet.formula.ErrKind> {
     match f.nodes[i] {
-        .Ref(r) => return .Ok(sheet.model.Range { top: r.row, left: r.col, bottom: r.row, right: r.col })
+        .Ref(r) => return .Ok(sheet.model.Range { top: grow(r), left: r.col, bottom: grow(r), right: r.col })
         _ => {}
     }
     match eval(b, mut c, f, i) {
@@ -335,7 +340,7 @@ pub fn known(name: str) -> bool {
         "SUMIF", "COUNTIF", "AVERAGEIF", "SUMIFS", "COUNTIFS", "VLOOKUP", "HLOOKUP", "INDEX", "MATCH", "XLOOKUP",
         "LEN", "LEFT", "RIGHT", "MID", "UPPER", "LOWER", "TRIM", "CONCAT", "CONCATENATE", "TEXTJOIN", "SUBSTITUTE",
         "FIND", "SEARCH", "VALUE", "TEXT", "TODAY", "NOW", "DATE", "YEAR", "MONTH", "DAY", "ISBLANK", "ISNUMBER",
-        "ISTEXT", "ISERROR", "ISERR", "ISNA", "NA", "PI",
+        "ISTEXT", "ISERROR", "ISERR", "ISNA", "NA", "PI", "SUMPRODUCT",
     ]
     for n in all {
         if n == name { return true }
@@ -426,6 +431,31 @@ pub fn call(b: sheet.formula.Book, mut c: sheet.formula.Cache, f: sheet.formula.
         return .Ok(num(std.f64.sqrt(x)))
     }
     if name == "PI" { return .Ok(.Num(3.141592653589793)) }
+    if name == "SUMPRODUCT" {
+        if args.is_empty() { return .Err(.Value) }
+        let first = area_arg(b, mut c, f, args[0])?
+        let h = first.bottom - first.top
+        let w = first.right - first.left
+        let rs: Vec<sheet.model.Range> = []
+        for i in args {
+            let r = area_arg(b, mut c, f, i)?
+            if r.bottom - r.top != h || r.right - r.left != w { return .Err(.Value) }
+            rs.push(r)
+        }
+        let total = 0.0
+        for dr in 0..h + 1 {
+            for dc in 0..w + 1 {
+                let prod = 1.0
+                for r in rs {
+                    let v = cell_value(b, mut c, r.top + dr, r.left + dc)
+                    if v is .Err(e) { return .Err(e) }
+                    prod *= if v is .Num(x) { x } else { 0.0 }
+                }
+                total += prod
+            }
+        }
+        return .Ok(num(total))
+    }
     if name == "IF" {
         need(args, 1, 3)?
         let t = bool_arg(b, mut c, f, args[0])?

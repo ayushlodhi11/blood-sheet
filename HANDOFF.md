@@ -1,27 +1,65 @@
-# Handoff: stage 2 (formula engine)
+# Handoff: stage 3 (open and save .xlsx)
 
 ## Status
 
-Done: a cell that starts with `=` is a formula. The cell shows the result, the
-formula bar shows the formula. Operators with spreadsheet precedence (unary minus
-binds tighter than `^`, so `=-2^2` is 4), `%`, `&`, comparisons, references with `$`
-markers, ranges, about 60 functions, error values, a dependency graph with dirty-only
-recalculation, `#CIRC!` for circular references, formula shifting on copy/paste,
-"General" number display, numbers right-aligned and errors in red.
+Done: Cmd+O / Cmd+S / Cmd+Shift+S with macOS file dialogs (through `osascript`), a window title
+with the file name and a dot while edited, `./sheet file.xlsx` to open at start. Reading: workbook,
+several sheets (tabs at the bottom, click to switch), shared and inline strings, numbers, booleans,
+errors, formulas with Excel's cached values (shown until a dependency changes, or F9), shared
+formulas expanded, array formulas kept as text, column widths, hidden columns, row heights,
+frozen panes (drawn), merged ranges (kept as data), defined names. Cross-sheet references and
+defined names now work in formulas. Writing: values, formulas with cached results, shared strings
+(inline strings stay inline), sheets, and every part we do not model copied through unchanged.
+Headless CLI for the harness: `./sheet --headless open|recalc|edit|save in.xlsx out [edits.json]`.
 
 Checked:
-- `blood test`: 33 tests pass (`formula_tests.blood` 19, `input_tests.blood` 8,
-  `model_tests.blood` 6). Expected function results are the values other spreadsheets
-  give for the same formulas (written from their documented behaviour, not run side by side).
-- `blood check` and `blood lint`: clean (0 findings)
-- `./scripts/make-app.sh` (`blood build -o sheet`): builds
-- `docs/stage2.png`: a real frame of the running window in screenshot mode. D3:D4 were
-  pasted from D2 (`=B2*C2` becomes `=B3*C3`); it shows SUM, IF, VLOOKUP, ROUND and `#DIV/0!`.
+- `blood test`: 43 tests pass (formula 19, input 10, model 6, xlsx 8). `blood check`, `blood lint`
+  (0 findings) and `./scripts/make-app.sh` pass.
+- Harness on `testdata/public/`: OPEN, FORMULA, EDIT, SAVE, REOPEN all 100% on every file;
+  nothing lost; saved packages pass the structure check. Table: `docs/SCORECARD.md`.
+- Harness on the private files (local only): 5/5 open, 1,558/1,558 cells, reopen 100%, nothing
+  lost. Only these aggregates are written anywhere.
+- 100,000-cell file: opens in about 0.07 s, saves in about 0.1 s (headless).
+- `docs/stage3.png`: the running app with the public fixture `layout.xlsx` (two sheet tabs,
+  custom widths, hidden column F, a formula in the bar).
 
-Not yet checked by hand: typing formulas into the live window (the demo and tests
-drive the same `sheet.input.update` messages).
+Not checked:
+- Excel or Numbers opening a saved file (neither was run here). The structure check covers
+  content types, relationships and XML; `calcChain.xml` is dropped so Excel rebuilds it, and
+  `fullCalcOnLoad="1"` is set.
+- The file dialogs and title by hand: `osascript` cannot run inside this agent's sandbox, so the
+  open/save dialog path is untested by a person. The open/save code under it is the same code the
+  headless mode and tests use.
+- 21 EDIT dependents in `functions.xlsx` use functions the harness cannot evaluate itself; they
+  are counted UNPROVEN, not passed.
 
-## How the engine works
+## How saving works
+
+`xlsx_write.blood` keeps the original file's parts. For each worksheet it replaces only
+`<sheetData>` (and the `<dimension>` range) and keeps everything else byte for byte: views and
+frozen panes, `<cols>`, merges, conditional formats, validation, autofilter, drawings. Rows keep
+their original attributes (height, style) minus `spans`. Cells keep their style index `s`. A formula
+whose text has not changed is written with its original `<f>` element, so shared and array
+formulas keep their form; once a shared group's master changes, its children are written in full.
+Shared strings are rebuilt. A new workbook gets a complete package of its own (content types,
+rels, workbook, minimal styles, shared strings, sheets with widths, heights, freeze, merges).
+
+Allowed loss (SPEC S3-10): `calcChain.xml`. Charts, images, pivots and similar parts are not
+shown, but they are kept; on open the status bar lists them, and the first Cmd+S over that same
+file says so and asks for a second Cmd+S.
+
+## Limits (stage 3)
+
+- Merged ranges are not drawn merged (the data is kept and saved).
+- Rich text runs in shared strings lose their per-run formatting on save (the text is kept).
+- No zip64 (files over 4 GB) and no encrypted files.
+- Inserting/deleting sheets or renaming them is not in the app yet.
+- Formats (number formats, fonts, fills) are kept on save but not drawn: stage 4.
+- Excel's `_xHHHH_` escapes in strings are kept as written, not decoded.
+
+## Stage 2 notes (formula engine)
+
+### How the engine works
 
 - `formula_parse.blood`: a lexer, then a precedence parser into a flat node list
   (`Formula.nodes`, children by index). `Formula.deps` lists every cell and range a
@@ -36,7 +74,7 @@ drive the same `sheet.input.update` messages).
   cached value without computing; the view uses this).
 - `model.blood`: `Sheet.set` feeds the engine; `Sheet.shown` is the displayed text.
 
-## Limits (stage 2)
+### Limits (stage 2)
 
 - Finding dependents scans every formula's deps for each changed cell: fine for
   thousands of formulas, slow for very large sheets. A reverse index (cell to formulas)
@@ -81,19 +119,26 @@ no undo, no save or load.
 - `while x.pop() is .Ok(v)` does not bind `v` in the body; use
   `loop { let .Ok(v) = try x.pop() else { break } ... }`.
 - `??` needs an Option: on a `Result` write `r.ok() ?? default`.
+- `blood test` cannot read files unless the test provides the service:
+  `test "x" { provide { std.sys.SystemFs } { helper()? } }` with `helper() needs { std.sys.Fs }`.
+- `std.sys.Env.arg(i)` counts from the first user argument in this build; the code looks for
+  `--headless` at index 0 or 1 to be safe.
+- There is no file dialog in `pkg/ui`; the app runs `osascript` with `choose file` / `choose file name`.
 
 ## How to run
 
 ```sh
 export PATH="$HOME/.blood/bin:$PATH"   # blood 0.0.26, see BLOOD_VERSION
 cd blood-sheet
-blood test                              # 33 tests
-blood build -o sheet && ./sheet         # the app
-./scripts/make-app.sh                   # build/Blood Sheet.app
-BLOOD_SHEET_SHOT="$PWD/docs/stage2.png" ./sheet   # redo the screenshot
+blood test                                        # 43 tests
+blood build -o sheet && ./sheet                   # the app (Cmd+O to open an .xlsx)
+./sheet testdata/public/layout.xlsx               # open a file at start
+./scripts/make-app.sh                             # build/Blood Sheet.app
+BLOOD_SHEET_ENGINE="$PWD/sheet --headless" python3 -I scripts/real_xlsx_check.py testdata/public
+BLOOD_SHEET_SHOT="$PWD/docs/stage3.png" ./sheet testdata/public/layout.xlsx   # redo the screenshot
 ```
 
-## Next (stage 3: formatting)
+## Next (stage 4: formatting)
 
-Number formats per cell (reuse `format_text`), column widths and text overflow into
-empty neighbours, bold/colour, and a reverse dependency index if sheets get large.
+Draw what `styles.xml` says (number formats via `format_text`, bold, fills, borders, wrap,
+alignment), draw merged ranges, and add the stage-4 tests in `docs/SPEC.md`.

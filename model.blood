@@ -2,9 +2,9 @@
 /// for cell names ("B3") and tab-separated clipboard text.
 namespace sheet.model
 
-/// Number of columns (A..CV) and rows in a sheet.
-pub const COLS: u64 = 100
-pub const ROWS: u64 = 10000
+/// Number of columns (A..XFD) and rows in a sheet, the same limits as .xlsx files.
+pub const COLS: u64 = 16384
+pub const ROWS: u64 = 1048576
 
 /// A cell address, zero-based: row 0 col 0 is "A1".
 @derive(Copy, Eq, Hash, Show)
@@ -13,51 +13,81 @@ pub struct Addr {
     pub col: u64
 }
 
-/// Sparse cell store. Only non-empty cells are kept. The formula engine keeps
-/// the computed value of every formula cell up to date.
+/// One sheet of a workbook: its name and layout. Cells live in the engine.
+pub struct Tab {
+    pub name: str
+    /// Column widths in characters (as in .xlsx), by column.
+    pub widths: Map<u64, f64> = Map.new()
+    /// Hidden columns.
+    pub hidden: Map<u64, bool> = Map.new()
+    /// Row heights in points, by row.
+    pub heights: Map<u64, f64> = Map.new()
+    /// Frozen rows at the top and columns on the left.
+    pub freeze_rows: u64 = 0
+    pub freeze_cols: u64 = 0
+    pub merges: Vec<sheet.model.Range> = []
+}
+
+/// A workbook: sheets (tabs), one of them active. Every cell's raw text and
+/// computed value live in one formula engine, sheet k at rows k * STRIDE.
+/// `get`, `set` and friends work on the active sheet.
 pub struct Sheet {
-    pub cells: Map<sheet.model.Addr, str> = Map.new()
     pub engine: sheet.formula.Engine = sheet.formula.Engine.new()
+    pub tabs: Vec<sheet.model.Tab> = []
+    pub active: u64 = 0
+    /// What the open file held that this app does not model, kept for saving.
+    pub doc: sheet.xlsx.Doc = sheet.xlsx.Doc {}
+    /// Edited since the last open or save.
+    pub dirty: bool = false
 }
 
 pub fn Sheet.new() -> sheet.model.Sheet {
-    sheet.model.Sheet {}
+    let s = sheet.model.Sheet {}
+    s.tabs.push(Tab { name: "Sheet1" })
+    s.sync_names()
+    s
 }
+
+/// Tells the engine the sheet names, so `=Sheet2!A1` resolves.
+pub fn Sheet.sync_names(mut s: sheet.model.Sheet) {
+    let names: Vec<str> = []
+    for t in s.tabs { names.push(t.name.clone()) }
+    s.engine.ctx.sheets = names
+}
+
+/// Engine row of the active sheet's row 0.
+pub fn Sheet.base(s: sheet.model.Sheet) -> u64 { s.active * sheet.formula.STRIDE }
 
 /// The raw text of a cell, or "" when empty.
 pub fn Sheet.get(s: sheet.model.Sheet, row: u64, col: u64) -> str {
-    s.cells.lookup(sheet.model.Addr { row, col }) ?? ""
+    s.engine.raw(s.base() + row, col)
 }
 
 /// Sets a cell's raw text. Empty text removes the cell.
 pub fn Sheet.set(mut s: sheet.model.Sheet, row: u64, col: u64, text: str) {
-    let a = sheet.model.Addr { row, col }
-    if text.is_empty() {
-        let _ = s.cells.remove(a)
-    } else {
-        s.cells.insert(a, text.clone())
-    }
-    s.engine.set(row, col, text)
+    let b = s.base()
+    if s.engine.raw(b + row, col) != text { s.dirty = true }
+    s.engine.set(b + row, col, text)
 }
 
 /// The text a cell shows: the formula result for "=..." cells.
 pub fn Sheet.shown(s: sheet.model.Sheet, row: u64, col: u64) -> str {
-    sheet.formula.display(s.engine.peek(row, col))
+    sheet.formula.display(s.engine.peek(s.base() + row, col))
 }
 
 /// Whether the cell shows a number (numbers sit on the right).
 pub fn Sheet.is_number(s: sheet.model.Sheet, row: u64, col: u64) -> bool {
-    s.engine.peek(row, col) is .Num(_)
+    s.engine.peek(s.base() + row, col) is .Num(_)
 }
 
 /// Whether the cell shows an error value such as #DIV/0!.
 pub fn Sheet.is_error(s: sheet.model.Sheet, row: u64, col: u64) -> bool {
-    s.engine.peek(row, col) is .Err(_)
+    s.engine.peek(s.base() + row, col) is .Err(_)
 }
 
-/// Number of non-empty cells.
+/// Number of non-empty cells in the workbook.
 pub fn Sheet.count(s: sheet.model.Sheet) -> u64 {
-    s.cells.len()
+    s.engine.book.cells.len()
 }
 
 /// Clears every cell in the inclusive rectangle.

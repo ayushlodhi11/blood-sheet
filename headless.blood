@@ -1,0 +1,168 @@
+/// Headless mode for the test harness (scripts/real_xlsx_check.py):
+///   sheet --headless open|recalc|edit|save <in.xlsx> <out> [edits.json]
+/// open, recalc and edit write JSON {"<sheet index>": {"A1": value}}; save writes .xlsx.
+namespace sheet
+
+/// One headless run: the command, the input file, the output file, and the
+/// edits file (for `edit`).
+pub struct Job {
+    pub cmd: str
+    pub src: str
+    pub out: str
+    pub edits: str = ""
+}
+
+pub fn headless(job: sheet.Job) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let cmd = job.cmd.clone()
+    let src = job.src.clone()
+    let out = job.out.clone()
+    let edits = job.edits.clone()
+    let data = std.sys.Fs.read(src) ?? {
+        std.sys.Stdio.eprintln("cannot read $src")
+        return 2
+    }
+    let s = sheet.model.Sheet.new()
+    match try sheet.xlsx.open_bytes(mut s, data) {
+        .Ok(_) => {}
+        .Err(e) => {
+            std.sys.Stdio.eprintln("cannot open $src: ${e.what}")
+            return 3
+        }
+    }
+    if cmd == "recalc" { s.engine.recalc_all() }
+    if cmd == "edit" {
+        let text = std.sys.Fs.read_text(edits) ?? ""
+        for e in parse_edits(text) {
+            let pos = sheet.xlsx.cell_pos(e.1) ?? continue
+            s.engine.set(e.0 * sheet.formula.STRIDE + pos.row, pos.col, e.2)
+        }
+    }
+    if cmd == "save" {
+        let bytes = sheet.xlsx.save_bytes(s)
+        match try std.sys.Fs.write(out, bytes) {
+            .Ok(_) => return 0
+            .Err(_) => {
+                std.sys.Stdio.eprintln("cannot write $out")
+                return 4
+            }
+        }
+    }
+    if cmd != "open" && cmd != "recalc" && cmd != "edit" {
+        std.sys.Stdio.eprintln("unknown command $cmd (use open, recalc, edit or save)")
+        return 1
+    }
+    match try std.sys.Fs.write(out, std.bytes.of_str(values_json(s))) {
+        .Ok(_) => 0
+        .Err(_) => {
+            std.sys.Stdio.eprintln("cannot write $out")
+            4
+        }
+    }
+}
+
+/// Every non-empty cell's value, by sheet index and cell name.
+pub fn values_json(s: sheet.model.Sheet) -> str {
+    let out = "{"
+    for k in 0..s.tabs.len() {
+        if k > 0 { out.push(",") }
+        out.push("\"$k\":{")
+        let base = k * sheet.formula.STRIDE
+        let addrs: Vec<sheet.model.Addr> = []
+        for a in s.engine.book.cells.keys_view() {
+            if a.row >= base && a.row < base + sheet.formula.STRIDE { addrs.push(a) }
+        }
+        let first = true
+        for a in addrs {
+            let v = s.engine.peek(a.row, a.col)
+            if v is .Empty { continue }
+            if !first { out.push(",") }
+            first = false
+            out.push("\"${sheet.model.addr_name(a.row - base, a.col)}\":")
+            out.push(match v {
+                .Num(n) => sheet.formula.num_raw(n)
+                .Str(t) => json_str(t)
+                .Bool(b) => if b { "true" } else { "false" }
+                .Err(e) => json_str(sheet.formula.err_text(e))
+                .Empty => "null"
+            })
+        }
+        out.push("}")
+    }
+    out.push("}")
+    out
+}
+
+pub fn json_str(t: str) -> str {
+    let out = "\""
+    for ch in t.chars() {
+        if ch == '"' { out.push("\\\"") } else if ch == '\\' { out.push("\\\\") } else if ch == '\n' { out.push("\\n") } else if ch == '\r' { out.push("\\r") } else if ch == '\t' { out.push("\\t") } else if ch < 32 {
+            out.push("\\u00")
+            out.push(if ch < 16 { "0" } else { "1" })
+            let d = ch % 16
+            let hex = "0123456789abcdef"
+            out.push(hex[d.to_u64()..d.to_u64() + 1].clone())
+        } else {
+            let b: Vec<u8> = []
+            let _ = b.push_scalar(ch)
+            out.push(b.to_str() ?? "")
+        }
+    }
+    out.push("\"")
+    out
+}
+
+/// The (sheet, cell, new value) of each edit in the harness's edits.json.
+pub fn parse_edits(text: str) -> Vec<(u64, str, str)> {
+    let out: Vec<(u64, str, str)> = []
+    let at: u64 = 0
+    loop {
+        let .Ok(p) = try std.text.find_from(text, "\"sheet\":", at) else { break }
+        let sheet_v = json_number(text, p + 8)
+        let .Ok(q) = try std.text.find_from(text, "\"input\":", p) else { break }
+        let input = json_string(text, q + 8)
+        let .Ok(r) = try std.text.find_from(text, "\"new\":", q) else { break }
+        let new_v = json_raw(text, r + 6)
+        out.push((std.f64.trunc(sheet_v).to_u64(), input, new_v))
+        at = r + 6
+    }
+    out
+}
+
+priv fn skip_ws(text: str, at: u64) -> u64 {
+    let i = at
+    while i < text.len() && (text.byte(i) == ' ' || text.byte(i) == '\n' || text.byte(i) == '\t' || text.byte(i) == '\r') { i += 1 }
+    i
+}
+
+priv fn json_raw(text: str, at: u64) -> str {
+    let i = skip_ws(text, at)
+    if i < text.len() && text.byte(i) == '"' { return sheet.formula.text_raw(json_string(text, i)) }
+    let j = i
+    while j < text.len() && text.byte(j) != ',' && text.byte(j) != '}' && text.byte(j) != '\n' { j += 1 }
+    let t = text[i..j].trim().clone()
+    if t == "true" { return "TRUE" }
+    if t == "false" { return "FALSE" }
+    if t == "null" { return "" }
+    t
+}
+
+priv fn json_number(text: str, at: u64) -> f64 {
+    sheet.formula.parse_number(json_raw(text, at)) ?? 0.0
+}
+
+priv fn json_string(text: str, at: u64) -> str {
+    let i = skip_ws(text, at)
+    if i >= text.len() || text.byte(i) != '"' { return "" }
+    let j = i + 1
+    let out = ""
+    while j < text.len() && text.byte(j) != '"' {
+        if text.byte(j) == '\\' && j + 1 < text.len() {
+            out.push(text[j + 1..j + 2].clone())
+            j += 2
+        } else {
+            out.push(text[j..j + 1].clone())
+            j += 1
+        }
+    }
+    out
+}

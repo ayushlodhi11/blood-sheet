@@ -36,12 +36,14 @@ pub fn draw(s: sheet.input.State, mut v: ui.View<sheet.input.Msg>) {
 
     let vp = v.vp()
     let grid_w = vp.w
-    let grid_h = vp.h - BAR_H - STATUS_H
-    let nrows = std.num.min<u64>(sheet.input.full_rows(grid_h) + 1, sheet.model.ROWS - s.top)
-    let ncols = std.num.min<u64>(sheet.input.full_cols(grid_w) + 1, sheet.model.COLS - s.left)
+    let grid_h = vp.h - BAR_H - sheet.input.TABS_H - STATUS_H
+    let rows = sheet.input.vis_rows(s, grid_h)
+    let cols = sheet.input.vis_cols(s, grid_w)
     let sel = s.selection()
-    let cw = sheet.input.COL_W - 1.0
     let rh = sheet.input.ROW_H - 1.0
+    let tab_bg = v.style(ui.Style { bg: .Some(rgb(243, 244, 246)), pad: ui.Insets.xy(6.0, 0.0) })
+    let tab_on = v.style(ui.Style { bg: .Some(rgb(255, 255, 255)), border_w: 1.0, border: .Some(line), pad: ui.Insets.xy(10.0, 0.0), clip_children: true })
+    let tab_off = v.style(ui.Style { bg: .Some(rgb(243, 244, 246)), pad: ui.Insets.xy(10.0, 0.0), clip_children: true })
 
     v.col("root", ui.Box { h: .Fill, style: root }) { mut v =>
         // Name box and formula bar.
@@ -55,26 +57,26 @@ pub fn draw(s: sheet.input.State, mut v: ui.View<sheet.input.Msg>) {
         v.col("grid", ui.Box { h: .Fixed(grid_h), gap: 1.0, style: lines }) { mut v =>
             v.row("head", ui.Box { w: .Hug, gap: 1.0 }) { mut v =>
                 v.rect("corner", ui.Box { w: .Fixed(sheet.input.HDR_W - 1.0), h: .Fixed(rh), style: hdr })
-                for j in 0..ncols {
-                    let c = s.left + j
+                for c in cols {
                     let on = c >= sel.left && c <= sel.right
+                    let cw = sheet.input.col_w(s, c) - 1.0
                     put(mut v, "h${c}", sheet.model.col_name(c), .Fixed(cw), .Fixed(rh), if on { hdr_on } else { hdr }, if on { t_hdr_on } else { t_hdr }, .Center)
                 }
             }
-            for i in 0..nrows {
-                let r = s.top + i
+            for r in rows {
+                let rh_r = sheet.input.row_h(s, r) - 1.0
                 v.row_ix(r, ui.Box { w: .Hug, gap: 1.0 }) { mut v =>
                     let on = r >= sel.top && r <= sel.bottom
-                    put(mut v, "n", "${r + 1}", .Fixed(sheet.input.HDR_W - 1.0), .Fixed(rh), if on { hdr_on } else { hdr }, if on { t_hdr_on } else { t_hdr }, .Center)
-                    for j in 0..ncols {
-                        let c = s.left + j
+                    put(mut v, "n", "${r + 1}", .Fixed(sheet.input.HDR_W - 1.0), .Fixed(rh_r), if on { hdr_on } else { hdr }, if on { t_hdr_on } else { t_hdr }, .Center)
+                    for c in cols {
+                        let cw = sheet.input.col_w(s, c) - 1.0
                         let is_cur = r == s.cur.row && c == s.cur.col
                         let text = if is_cur && s.editing { "${s.buf}|" } else { s.sheet.shown(r, c) }
                         let st = if is_cur { cell_cur } else if sel.contains(r, c) { cell_sel } else { cell }
                         let editing_here = is_cur && s.editing
                         let ink_id = if !editing_here && s.sheet.is_error(r, c) { t_err } else { t_ink }
                         let side: ui.Justify = if !editing_here && (s.sheet.is_number(r, c) || s.sheet.is_error(r, c)) { .End } else { .Start }
-                        put(mut v, "c${c}", text, .Fixed(cw), .Fixed(rh), st, ink_id, side)
+                        put(mut v, "c${c}", text, .Fixed(cw), .Fixed(rh_r), st, ink_id, side)
                     }
                 }
             }
@@ -101,6 +103,19 @@ pub fn draw(s: sheet.input.State, mut v: ui.View<sheet.input.Msg>) {
                     if e.mods.cmd || e.mods.ctrl { .Pass } else { .Send(sheet.input.Msg.Text { text: text.clone(), w, h }) }
                 }
                 .Wheel { dx, dy, .. } => .Send(sheet.input.Msg.Wheel { dx, dy, w, h })
+                _ => .Pass
+            }
+        }
+        // Sheet tabs.
+        v.row("tabs", ui.Box { h: .Fixed(sheet.input.TABS_H), gap: 0.0, align: .Center, style: tab_bg }) { mut v =>
+            for k in 0..s.sheet.tabs.len() {
+                let on = k == s.sheet.active
+                put(mut v, "tab$k", s.sheet.tabs[k].name, .Fixed(sheet.input.TAB_W), .Fixed(sheet.input.TABS_H - 4.0), if on { tab_on } else { tab_off }, if on { t_ink } else { t_hdr }, .Center)
+            }
+        }
+        v.on_input { move e =>
+            match e.kind {
+                .Down { button, .. } => if button is .Left { .Send(sheet.input.Msg.TabClick { x: e.x - 6.0 }) } else { .Take }
                 _ => .Pass
             }
         }

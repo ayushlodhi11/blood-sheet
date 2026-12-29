@@ -1,0 +1,406 @@
+/// Saving .xlsx files. A file that was opened keeps every part it had: each
+/// worksheet's XML is kept as it was, except `<sheetData>` (and `<dimension>`),
+/// which are written fresh from the cells. Shared strings are rebuilt,
+/// `fullCalcOnLoad` is set so other apps recalculate, and the calculation
+/// chain is dropped because it may no longer match. A new workbook gets a
+/// small, complete package of its own.
+namespace sheet.xlsx
+
+pub const NS_MAIN: str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+pub const NS_REL: str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+pub const NS_PKG_REL: str = "http://schemas.openxmlformats.org/package/2006/relationships"
+pub const XML_HEAD: str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n"
+
+/// Shared strings collected while writing cells.
+priv struct Strings {
+    list: Vec<str> = []
+    index: Map<str, u64> = Map.new()
+    refs: u64 = 0
+}
+
+priv fn Strings.add(mut ss: sheet.xlsx.Strings, t: str) -> u64 {
+    ss.refs += 1
+    if ss.index.lookup(t) is .Some(i) { return i }
+    let i = ss.list.len()
+    ss.list.push(t.clone())
+    ss.index.insert(t.clone(), i)
+    i
+}
+
+priv fn Strings.xml(ss: sheet.xlsx.Strings) -> str {
+    let out = XML_HEAD.clone()
+    out.push("<sst xmlns=\"$NS_MAIN\" count=\"${ss.refs}\" uniqueCount=\"${ss.list.len()}\">")
+    for t in ss.list {
+        out.push("<si><t xml:space=\"preserve\">${escape_text(t)}</t></si>")
+    }
+    out.push("</sst>")
+    out
+}
+
+/// The whole workbook as .xlsx bytes.
+pub fn save_bytes(s: sheet.model.Sheet) -> Vec<u8> {
+    let ss = Strings {}
+    let use_sst = !s.doc.loaded || !s.doc.sst_path.is_empty()
+    let sheet_xml: Vec<str> = []
+    for k in 0..s.tabs.len() {
+        let data = sheet_data(s, k, mut ss, use_sst)
+        if s.doc.loaded && k < s.doc.sheets.len() {
+            sheet_xml.push(splice_sheet(s.doc.sheets[k].xml, data.0, data.1))
+        } else {
+            sheet_xml.push(new_sheet_xml(s, k, data.0, data.1))
+        }
+    }
+    let out: Vec<sheet.xlsx.ZipEntry> = []
+    if !s.doc.loaded {
+        return zip(new_package(s, sheet_xml, ss))
+    }
+    for p in s.doc.parts {
+        if p.name.ends_with("calcChain.xml") { continue }
+        let data: Vec<u8> = if p.name == s.doc.workbook_path {
+            std.bytes.of_str(full_calc_on_load(std.text.from_utf8_lossy(p.data.view_of())))
+        } else if p.name == s.doc.sst_path {
+            std.bytes.of_str(ss.xml())
+        } else if p.name == "[Content_Types].xml" {
+            std.bytes.of_str(drop_elements(std.text.from_utf8_lossy(p.data.view_of()), Drop { tag: "Override", key: "PartName", needle: "calcChain" }))
+        } else if p.name.ends_with(".rels") {
+            std.bytes.of_str(drop_elements(std.text.from_utf8_lossy(p.data.view_of()), Drop { tag: "Relationship", key: "Target", needle: "calcChain" }))
+        } else {
+            let found: Option<u64> = .None
+            for k in 0..s.doc.sheets.len() {
+                if s.doc.sheets[k].path == p.name { found = .Some(k) }
+            }
+            match found {
+                .Some(k) => std.bytes.of_str(sheet_xml[k])
+                .None => p.data.clone()
+            }
+        }
+        out.push(ZipEntry { name: p.name.clone(), data })
+    }
+    zip(out)
+}
+
+/// `<sheetData>` for sheet k, and its used range ("A1:D7", or "" when empty).
+priv fn sheet_data(s: sheet.model.Sheet, k: u64, mut ss: sheet.xlsx.Strings, use_sst: bool) -> (str, str) {
+    let base = k * sheet.formula.STRIDE
+    let top = base + sheet.formula.STRIDE
+    // Every cell with a value or a style, by row.
+    let rows: Map<u64, Vec<u64>> = Map.new()
+    for a in s.engine.book.cells.keys_view() {
+        if a.row >= base && a.row < top { add_cell(mut rows, a.row - base, a.col) }
+    }
+    for a in s.doc.extra.keys_view() {
+        if a.row >= base && a.row < top && !s.engine.book.cells.contains(a) {
+            let .Some(x) = s.doc.extra.get_view(a) else { continue }
+            if !x.style.is_empty() { add_cell(mut rows, a.row - base, a.col) }
+        }
+    }
+    let part_rows: Map<u64, str> = if k < s.doc.sheets.len() { s.doc.sheets[k].rows.clone() } else { Map.new() }
+    let row_ids: Vec<u64> = []
+    for r in rows.keys_view() { row_ids.push(r) }
+    for r in part_rows.keys_view() {
+        if !rows.contains(r) { row_ids.push(r) }
+    }
+    row_ids.sort()
+    let out = "<sheetData>"
+    let min_r: u64 = sheet.model.ROWS
+    let max_r: u64 = 0
+    let min_c: u64 = sheet.model.COLS
+    let max_c: u64 = 0
+    for r in row_ids {
+        let attrs = strip_attr(strip_attr(part_rows.lookup(r) ?? "", "r"), "spans")
+        out.push("<row r=\"${r + 1}\"$attrs")
+        let cols = rows.lookup(r) ?? []
+        if cols.is_empty() {
+            out.push("/>")
+            continue
+        }
+        out.push(">")
+        cols.sort()
+        for c in cols {
+            if r < min_r { min_r = r }
+            if r > max_r { max_r = r }
+            if c < min_c { min_c = c }
+            if c > max_c { max_c = c }
+            out.push(cell_xml(s, sheet.model.Addr { row: base + r, col: c }, r, c, mut ss, use_sst))
+        }
+        out.push("</row>")
+    }
+    out.push("</sheetData>")
+    let dim = if max_r < min_r { "" } else if min_r == max_r && min_c == max_c { sheet.model.addr_name(min_r, min_c) } else { "${sheet.model.addr_name(min_r, min_c)}:${sheet.model.addr_name(max_r, max_c)}" }
+    (out, dim)
+}
+
+priv fn add_cell(mut rows: Map<u64, Vec<u64>>, r: u64, c: u64) {
+    let v = rows.remove(r) ?? []
+    if !v.contains(c) { v.push(c) }
+    rows.insert(r, move v)
+}
+
+/// Removes attribute `name` (and its value) from raw attribute text.
+priv fn strip_attr(attrs: str, name: str) -> str {
+    let n = attrs.len()
+    let i: u64 = 0
+    let out = ""
+    while i < n {
+        let ws = i
+        while i < n && (attrs.byte(i) == ' ' || attrs.byte(i) == '\t' || attrs.byte(i) == '\n' || attrs.byte(i) == '\r') { i += 1 }
+        let ks = i
+        while i < n && attrs.byte(i) != '=' { i += 1 }
+        let key = attrs[ks..i].trim().clone()
+        while i < n && attrs.byte(i) != '"' && attrs.byte(i) != '\'' { i += 1 }
+        if i >= n { break }
+        let q = attrs.byte(i)
+        i += 1
+        while i < n && attrs.byte(i) != q { i += 1 }
+        i += 1
+        let end = std.num.min<u64>(i, n)
+        if key != name { out.push(attrs[ws..end].clone()) }
+    }
+    out
+}
+
+/// One `<c>` element.
+priv fn cell_xml(s: sheet.model.Sheet, a: sheet.model.Addr, r: u64, c: u64, mut ss: sheet.xlsx.Strings, use_sst: bool) -> str {
+    let raw = s.engine.raw(a.row, a.col)
+    let x = s.doc.extra.get_view(a)
+    let style = match x { .Some(e) => e.style.clone(), .None => "" }
+    let head = "<c r=\"${sheet.model.addr_name(r, c)}\""
+    if !style.is_empty() { head.push(" s=\"$style\"") }
+    let v = s.engine.peek(a.row, a.col)
+    if raw.starts_with("=") && raw.len() > 1 {
+        let f = ""
+        if x is .Some(e) {
+            if e.f_text == raw && !e.f_xml.is_empty() && shared_ok(s, a, e) { f = e.f_xml.clone() }
+        }
+        if f.is_empty() { f = "<f>${escape_text(raw[1..].clone())}</f>" }
+        return match v {
+            .Num(n) => "$head>$f<v>${sheet.formula.num_raw(n)}</v></c>"
+            .Str(t) => "$head t=\"str\">$f<v>${escape_text(t)}</v></c>"
+            .Bool(b) => "$head t=\"b\">$f<v>${if b { "1" } else { "0" }}</v></c>"
+            .Err(e) => "$head t=\"e\">$f<v>${escape_text(sheet.formula.err_text(e))}</v></c>"
+            .Empty => "$head>$f</c>"
+        }
+    }
+    match v {
+        .Empty => "$head/>"
+        .Num(n) => "$head><v>${sheet.formula.num_raw(n)}</v></c>"
+        .Bool(b) => "$head t=\"b\"><v>${if b { "1" } else { "0" }}</v></c>"
+        .Err(e) => "$head t=\"e\"><v>${escape_text(sheet.formula.err_text(e))}</v></c>"
+        .Str(t) => {
+            let inline = !use_sst || (if x is .Some(e) { e.t == "inlineStr" } else { false })
+            if inline {
+                "$head t=\"inlineStr\"><is><t xml:space=\"preserve\">${escape_text(t)}</t></is></c>"
+            } else {
+                "$head t=\"s\"><v>${ss.add(t)}</v></c>"
+            }
+        }
+    }
+}
+
+/// A shared-formula child may be written in its short form only while its
+/// group's master still holds its original formula.
+priv fn shared_ok(s: sheet.model.Sheet, a: sheet.model.Addr, e: sheet.xlsx.CellExtra) -> bool {
+    if e.f_si.is_empty() || e.f_master { return true }
+    let base = (a.row / sheet.formula.STRIDE) * sheet.formula.STRIDE
+    for k in s.doc.extra.keys_view() {
+        if k.row < base || k.row >= base + sheet.formula.STRIDE { continue }
+        let .Some(m) = s.doc.extra.get_view(k) else { continue }
+        if m.f_master && m.f_si == e.f_si { return s.engine.raw(k.row, k.col) == m.f_text }
+    }
+    false
+}
+
+/// The original worksheet XML with new `<sheetData>` and `<dimension>`.
+pub fn splice_sheet(xml: str, data: str, dim: str) -> str {
+    let r = XReader.new(xml)
+    let d_start: u64 = 0
+    let d_end: u64 = 0
+    let found = false
+    let dim_span: Option<(u64, u64)> = .None
+    loop {
+        let e = r.next()
+        if e.kind == XKind.End { break }
+        if e.name == "dimension" && (e.kind == XKind.Empty || e.kind == XKind.Open) {
+            let end = e.end
+            if e.kind == XKind.Open { r.skip() }
+            dim_span = .Some((e.start, end))
+        }
+        if e.name == "sheetData" && e.kind == XKind.Empty {
+            d_start = e.start
+            d_end = e.end
+            found = true
+            break
+        }
+        if e.name == "sheetData" && e.kind == XKind.Open {
+            d_start = e.start
+            r.skip()
+            d_end = r.pos
+            found = true
+            break
+        }
+    }
+    if !found { return xml.clone() }
+    let out = ""
+    let from: u64 = 0
+    if dim_span is .Some(span) {
+        out.push(xml[0..span.0].clone())
+        out.push(if dim.is_empty() { "<dimension ref=\"A1\"/>" } else { "<dimension ref=\"$dim\"/>" })
+        from = span.1
+    }
+    out.push(xml[from..d_start].clone())
+    out.push(data)
+    out.push(xml[d_end..].clone())
+    out
+}
+
+/// Turns on `fullCalcOnLoad` in workbook.xml so other apps recalculate.
+pub fn full_calc_on_load(xml: str) -> str {
+    if xml.contains("<calcPr") {
+        if xml.contains("fullCalcOnLoad=\"1\"") || xml.contains("fullCalcOnLoad=\"true\"") { return xml.clone() }
+        if xml.contains("fullCalcOnLoad=\"0\"") { return xml.replace("fullCalcOnLoad=\"0\"", "fullCalcOnLoad=\"1\"") }
+        if xml.contains("fullCalcOnLoad=\"false\"") { return xml.replace("fullCalcOnLoad=\"false\"", "fullCalcOnLoad=\"1\"") }
+        return xml.replace("<calcPr", "<calcPr fullCalcOnLoad=\"1\"")
+    }
+    // calcPr goes before these elements, or at the end.
+    let at = xml.len()
+    for tag in ["<oleSize", "<customWorkbookViews", "<pivotCaches", "<smartTagPr", "<smartTagTypes", "<webPublishing", "<fileRecoveryPr", "<webPublishObjects", "<extLst", "</workbook>"] {
+        let p = std.text.find(xml, tag) ?? at
+        if p < at { at = p }
+    }
+    if at == xml.len() { return xml.clone() }
+    "${xml[0..at].clone()}<calcPr fullCalcOnLoad=\"1\"/>${xml[at..].clone()}"
+}
+
+/// Which elements `drop_elements` removes: each `<tag>` whose attribute `key` contains `needle`.
+pub struct Drop {
+    pub tag: str
+    pub key: str
+    pub needle: str
+}
+
+/// Removes the elements a `Drop` names.
+pub fn drop_elements(xml: str, d: sheet.xlsx.Drop) -> str {
+    let tag = d.tag.clone()
+    let key = d.key.clone()
+    let needle = d.needle.clone()
+    if !xml.contains(needle) { return xml.clone() }
+    let r = XReader.new(xml)
+    let out = ""
+    let last: u64 = 0
+    loop {
+        let e = r.next()
+        if e.kind == XKind.End { break }
+        if e.name == tag && (e.kind == XKind.Empty || e.kind == XKind.Open) {
+            if (attr(e.attrs, key) ?? "").contains(needle) {
+                out.push(xml[last..e.start].clone())
+                if e.kind == XKind.Open { r.skip() }
+                last = r.pos
+            }
+        }
+    }
+    out.push(xml[last..].clone())
+    out
+}
+
+/// A worksheet for a sheet that has no original XML.
+priv fn new_sheet_xml(s: sheet.model.Sheet, k: u64, data: str, dim: str) -> str {
+    let t = s.tabs[k]
+    let out = XML_HEAD.clone()
+    out.push("<worksheet xmlns=\"$NS_MAIN\" xmlns:r=\"$NS_REL\">")
+    out.push("<dimension ref=\"${if dim.is_empty() { "A1" } else { dim }}\"/>")
+    out.push("<sheetViews><sheetView workbookViewId=\"0\"${if k == s.active { " tabSelected=\"1\"" } else { "" }}>")
+    if t.freeze_rows > 0 || t.freeze_cols > 0 {
+        let pane = if t.freeze_rows > 0 && t.freeze_cols > 0 { "bottomRight" } else if t.freeze_rows > 0 { "bottomLeft" } else { "topRight" }
+        out.push("<pane")
+        if t.freeze_cols > 0 { out.push(" xSplit=\"${t.freeze_cols}\"") }
+        if t.freeze_rows > 0 { out.push(" ySplit=\"${t.freeze_rows}\"") }
+        out.push(" topLeftCell=\"${sheet.model.addr_name(t.freeze_rows, t.freeze_cols)}\" activePane=\"$pane\" state=\"frozen\"/>")
+    }
+    out.push("</sheetView></sheetViews><sheetFormatPr defaultRowHeight=\"15\"/>")
+    let cols: Vec<u64> = []
+    for c in t.widths.keys_view() { cols.push(c) }
+    cols.sort()
+    if !cols.is_empty() {
+        out.push("<cols>")
+        for c in cols {
+            let w = t.widths.lookup(c) ?? 8.43
+            out.push("<col min=\"${c + 1}\" max=\"${c + 1}\" width=\"${sheet.formula.num_raw(w)}\" customWidth=\"1\"${if t.hidden.contains(c) { " hidden=\"1\"" } else { "" }}/>")
+        }
+        out.push("</cols>")
+    }
+    // Row heights for rows that have no cells are written by sheet_data only
+    // when the file had them; new sheets put heights on rows with cells.
+    let body = data.clone()
+    for r in t.heights.keys_view() {
+        let h = t.heights.lookup(r) ?? 15.0
+        let tag = "<row r=\"${r + 1}\""
+        if body.contains("$tag>") || body.contains("$tag/>") {
+            body = body.replace(tag, "$tag ht=\"${sheet.formula.num_raw(h)}\" customHeight=\"1\"")
+        }
+    }
+    out.push(body)
+    if !t.merges.is_empty() {
+        out.push("<mergeCells count=\"${t.merges.len()}\">")
+        for m in t.merges { out.push("<mergeCell ref=\"${m.name()}\"/>") }
+        out.push("</mergeCells>")
+    }
+    out.push("<pageMargins left=\"0.7\" right=\"0.7\" top=\"0.75\" bottom=\"0.75\" header=\"0.3\" footer=\"0.3\"/>")
+    out.push("</worksheet>")
+    out
+}
+
+/// The parts of a new workbook.
+priv fn new_package(s: sheet.model.Sheet, sheets: Vec<str>, ss: sheet.xlsx.Strings) -> Vec<sheet.xlsx.ZipEntry> {
+    let n = sheets.len()
+    let ct = XML_HEAD.clone()
+    ct.push("<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">")
+    ct.push("<Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>")
+    ct.push("<Default Extension=\"xml\" ContentType=\"application/xml\"/>")
+    ct.push("<Override PartName=\"/xl/workbook.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml\"/>")
+    for k in 0..n {
+        ct.push("<Override PartName=\"/xl/worksheets/sheet${k + 1}.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/>")
+    }
+    ct.push("<Override PartName=\"/xl/styles.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml\"/>")
+    ct.push("<Override PartName=\"/xl/sharedStrings.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml\"/>")
+    ct.push("</Types>")
+    let root = XML_HEAD.clone()
+    root.push("<Relationships xmlns=\"$NS_PKG_REL\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"xl/workbook.xml\"/></Relationships>")
+    let wb = XML_HEAD.clone()
+    wb.push("<workbook xmlns=\"$NS_MAIN\" xmlns:r=\"$NS_REL\"><bookViews><workbookView activeTab=\"${s.active}\"/></bookViews><sheets>")
+    for k in 0..n {
+        wb.push("<sheet name=\"${escape(s.tabs[k].name)}\" sheetId=\"${k + 1}\" r:id=\"rId${k + 1}\"/>")
+    }
+    wb.push("</sheets>")
+    if !s.engine.ctx.names.is_empty() {
+        wb.push("<definedNames>")
+        for d in s.engine.ctx.names { wb.push("<definedName name=\"${escape(d.0)}\">${escape_text(d.1)}</definedName>") }
+        wb.push("</definedNames>")
+    }
+    wb.push("<calcPr fullCalcOnLoad=\"1\"/></workbook>")
+    let rels = XML_HEAD.clone()
+    rels.push("<Relationships xmlns=\"$NS_PKG_REL\">")
+    for k in 0..n {
+        rels.push("<Relationship Id=\"rId${k + 1}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" Target=\"worksheets/sheet${k + 1}.xml\"/>")
+    }
+    rels.push("<Relationship Id=\"rId${n + 1}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles\" Target=\"styles.xml\"/>")
+    rels.push("<Relationship Id=\"rId${n + 2}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings\" Target=\"sharedStrings.xml\"/>")
+    rels.push("</Relationships>")
+    let styles = XML_HEAD.clone()
+    styles.push("<styleSheet xmlns=\"$NS_MAIN\"><fonts count=\"1\"><font><sz val=\"11\"/><name val=\"Calibri\"/></font></fonts>")
+    styles.push("<fills count=\"2\"><fill><patternFill patternType=\"none\"/></fill><fill><patternFill patternType=\"gray125\"/></fill></fills>")
+    styles.push("<borders count=\"1\"><border><left/><right/><top/><bottom/><diagonal/></border></borders>")
+    styles.push("<cellStyleXfs count=\"1\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/></cellStyleXfs>")
+    styles.push("<cellXfs count=\"1\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\"/></cellXfs>")
+    styles.push("<cellStyles count=\"1\"><cellStyle name=\"Normal\" xfId=\"0\" builtinId=\"0\"/></cellStyles></styleSheet>")
+    let out: Vec<sheet.xlsx.ZipEntry> = []
+    out.push(ZipEntry { name: "[Content_Types].xml", data: std.bytes.of_str(ct) })
+    out.push(ZipEntry { name: "_rels/.rels", data: std.bytes.of_str(root) })
+    out.push(ZipEntry { name: "xl/workbook.xml", data: std.bytes.of_str(wb) })
+    out.push(ZipEntry { name: "xl/_rels/workbook.xml.rels", data: std.bytes.of_str(rels) })
+    out.push(ZipEntry { name: "xl/styles.xml", data: std.bytes.of_str(styles) })
+    out.push(ZipEntry { name: "xl/sharedStrings.xml", data: std.bytes.of_str(ss.xml()) })
+    for k in 0..n {
+        out.push(ZipEntry { name: "xl/worksheets/sheet${k + 1}.xml", data: std.bytes.of_str(sheets[k]) })
+    }
+    out
+}

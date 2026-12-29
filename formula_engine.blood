@@ -5,6 +5,8 @@ namespace sheet.formula
 pub struct Engine {
     pub book: sheet.formula.Book = Book {}
     pub cache: sheet.formula.Cache = Cache {}
+    /// Sheet names and defined names, for formulas such as `=Data!A1` or `=TotalValue`.
+    pub ctx: sheet.formula.Ctx = Ctx {}
 }
 
 pub fn Engine.new() -> sheet.formula.Engine { sheet.formula.Engine {} }
@@ -12,11 +14,44 @@ pub fn Engine.new() -> sheet.formula.Engine { sheet.formula.Engine {} }
 /// Stores what the user typed in a cell and recomputes what depends on it.
 pub fn Engine.set(mut e: sheet.formula.Engine, row: u64, col: u64, text: str) {
     let a = sheet.model.Addr { row, col }
-    put(mut e.book, a, text)
+    put(mut e.book, e.ctx, a, text)
     recalc(e.book, mut e.cache, [a])
 }
 
-priv fn put(mut b: sheet.formula.Book, a: sheet.model.Addr, text: str) {
+/// Stores a cell from a file without computing anything. A formula's cached
+/// result (the value the file was saved with) is shown until a recalculation
+/// touches the cell.
+pub fn Engine.load(mut e: sheet.formula.Engine, row: u64, col: u64, text: str, cached: Option<sheet.formula.Value>) {
+    let a = sheet.model.Addr { row, col }
+    put(mut e.book, e.ctx, a, text)
+    if e.book.formulas.contains(a) && cached is .Some(v) {
+        e.cache.values.insert(a, v.clone_val())
+        e.cache.mark_done(a)
+    }
+}
+
+/// After loading: computes the formulas that came without a cached result.
+pub fn Engine.finish_load(mut e: sheet.formula.Engine) {
+    let missing: Vec<sheet.model.Addr> = []
+    for k in e.book.formulas.keys_view() {
+        if !e.cache.values.contains(k) { missing.push(k) }
+    }
+    if !missing.is_empty() { recalc(e.book, mut e.cache, missing) }
+}
+
+/// Recomputes every formula with this engine (cached file results are replaced).
+pub fn Engine.recalc_all(mut e: sheet.formula.Engine) {
+    recalc_all(e.book, mut e.cache)
+}
+
+/// Removes every cell.
+pub fn Engine.clear(mut e: sheet.formula.Engine) {
+    e.book = Book {}
+    let now = e.cache.now
+    e.cache = Cache { now }
+}
+
+priv fn put(mut b: sheet.formula.Book, ctx: sheet.formula.Ctx, a: sheet.model.Addr, text: str) {
     let _ = b.formulas.remove(a)
     if text.is_empty() {
         let _ = b.cells.remove(a)
@@ -24,7 +59,8 @@ priv fn put(mut b: sheet.formula.Book, a: sheet.model.Addr, text: str) {
     }
     b.cells.insert(a, text.clone())
     if text.starts_with("=") && text.len() > 1 {
-        b.formulas.insert(a, parse(text))
+        let c = Ctx { home: a.row / STRIDE, sheets: ctx.sheets.clone(), names: ctx.names.clone() }
+        b.formulas.insert(a, parse_in(text, c))
     }
 }
 

@@ -4,7 +4,25 @@ A small spreadsheet app for macOS, written in [Blood](https://blood-lang.org).
 It opens a native window (GPU-drawn through Blood's `ui` package), with a
 layout you will know from other spreadsheets and its own clean style.
 
-This is a fun project and an early stage. Stage 2 adds a formula engine.
+This is a fun project and an early stage. Stage 3 opens and saves `.xlsx` files.
+
+![Blood Sheet, stage 3: an .xlsx file with two sheets](docs/stage3.png)
+
+## Files (stage 3)
+
+- Cmd+O opens an `.xlsx` file, Cmd+S saves, Cmd+Shift+S saves as (macOS file dialogs);
+  `./sheet file.xlsx` opens one at start. The title shows the file name, with a dot while there are unsaved edits
+- Several sheets, with tabs at the bottom: click one to switch. Formulas reach other sheets (`=Data!A1`,
+  `='My data'!B2`) and defined names (`=TotalValue`)
+- Shared and inline strings, numbers (they round-trip exactly), booleans, errors, text that looks like a
+  number (kept as text, shown with a leading `'` in the formula bar)
+- Formulas keep their text; cells show the result saved in the file until something they depend on
+  changes (or F9 recalculates everything). Shared formulas expand to one formula per cell
+- Column widths, hidden columns, row heights and frozen rows/columns are drawn; merged ranges are kept
+- Saving keeps everything the app does not model (styles, colours, borders, conditional formats, data
+  validation, autofilters, charts, ...) by writing those parts back unchanged; only the cell data is
+  rewritten. Saved formulas carry their results, and the file asks other apps to recalculate on open
+- Fidelity scorecard: [docs/SCORECARD.md](docs/SCORECARD.md); 100% on every measured phase
 
 ![Blood Sheet, stage 2: formulas](docs/stage2.png)
 
@@ -27,7 +45,7 @@ This is a fun project and an early stage. Stage 2 adds a formula engine.
 
 ## Grid (stage 1)
 
-- Native macOS window, columns A to CV, rows 1 to 10,000; only the visible cells are drawn
+- Native macOS window, columns A to XFD, rows 1 to 1,048,576 (the .xlsx limits); only the visible cells are drawn
 - Click a cell to select it; Shift+click or Shift+arrows select a range
 - Name box (`B3`, or `B2:C4` for a range) and a formula bar with the raw cell text
 - Type to edit; Enter moves down, Tab moves right (Shift goes back), Escape cancels
@@ -59,17 +77,27 @@ blood build -o sheet
 
 Screenshot mode: `BLOOD_SHEET_SHOT=out.png ./sheet` types a short demo, saves the
 window as a PNG, and quits. That is how [docs/stage2.png](docs/stage2.png) was made
-([docs/stage1.png](docs/stage1.png) is the stage-1 grid).
+([docs/stage1.png](docs/stage1.png) is the stage-1 grid). With a file,
+`BLOOD_SHEET_SHOT=out.png ./sheet testdata/public/layout.xlsx` made [docs/stage3.png](docs/stage3.png).
+
+Headless mode, for scripts and the test harness:
+`./sheet --headless open|recalc|edit|save in.xlsx out [edits.json]` writes cell values as JSON
+(or an `.xlsx` for `save`). The harness: `BLOOD_SHEET_ENGINE="$PWD/sheet --headless" python3 -I scripts/real_xlsx_check.py testdata/public`.
 
 ## Code
 
 | File | What it holds |
 |---|---|
-| `model.blood` | the sheet: a sparse map of cells keyed by (row, col), cell names, copy/paste text |
+| `model.blood` | the workbook: sheets (tabs) and their layout, cell names, copy/paste text |
 | `formula_parse.blood` | formula lexer and parser, references, shifting references on paste |
 | `formula_value.blood` | values and error values, conversions, comparison, "General" number display |
 | `formula_eval.blood` | evaluation, the dependency graph and recalculation, circular checks, the functions |
 | `formula_engine.blood` | the engine the sheet talks to: set raw text, read shown values |
+| `xlsx_zip.blood` | reading and writing zip archives (inflate/deflate from Blood's standard library) |
+| `xlsx_xml.blood` | a small XML reader with byte offsets, and escaping |
+| `xlsx_read.blood` | opening `.xlsx`: workbook, sheets, strings, cells, formulas, layout, defined names |
+| `xlsx_write.blood` | saving `.xlsx`: new `sheetData` spliced into the original parts, or a fresh package |
+| `headless.blood` | the `--headless` command line used by the test harness |
 | `input.blood` | app state and the pure update function: selection, editing, keys, scrolling |
 | `view.blood` | drawing: name box, formula bar, headers, the visible part of the grid |
 | `main.blood` | the window and event loop, plus the system clipboard |
@@ -78,10 +106,10 @@ window as a PNG, and quits. That is how [docs/stage2.png](docs/stage2.png) was m
 ## Roadmap
 
 1. Grid and editing (done)
-2. Formulas: references, about 60 functions, recalculation (this stage)
-3. Formatting and column widths
-4. Open and save files (CSV, then xlsx)
-5. Charts and polish
+2. Formulas: references, about 60 functions, recalculation (done)
+3. Open and save `.xlsx` (this stage)
+4. Formatting: number formats, fonts, fills, borders
+5. More functions, undo, find, polish
 
 ## License
 

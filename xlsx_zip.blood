@@ -1,0 +1,129 @@
+/// Reading and writing zip archives (the container of an .xlsx file):
+/// stored and deflated entries, no zip64, no encryption.
+namespace sheet.xlsx
+
+pub struct ZipEntry {
+    pub name: str
+    pub data: Vec<u8> = []
+}
+
+pub struct ZipError {
+    pub what: str
+}
+
+priv fn u16_at(d: Vec<u8>, at: u64) -> u64 {
+    d[at].to_u64() | (d[at + 1].to_u64() << 8)
+}
+
+priv fn u32_at(d: Vec<u8>, at: u64) -> u64 {
+    u16_at(d, at) | (u16_at(d, at + 2) << 16)
+}
+
+/// Every file inside a zip archive, in central-directory order.
+pub fn unzip(d: Vec<u8>) -> Vec<sheet.xlsx.ZipEntry> fails { sheet.xlsx.ZipError } {
+    let n = d.len()
+    if n < 22 { fail ZipError { what: "not a zip file (too short)" } }
+    // The end-of-central-directory record sits in the last 64 KiB + 22 bytes.
+    let eocd: u64 = n
+    let lo = if n > 65557 { n - 65557 } else { 0 }
+    let i = n - 22
+    loop {
+        if u32_at(d, i) == 0x06054b50 {
+            eocd = i
+            break
+        }
+        if i == lo { break }
+        i -= 1
+    }
+    if eocd == n { fail ZipError { what: "not a zip file (no directory)" } }
+    let count = u16_at(d, eocd + 10)
+    let at = u32_at(d, eocd + 16)
+    let out: Vec<sheet.xlsx.ZipEntry> = []
+    for _ in 0..count {
+        if at + 46 > n || u32_at(d, at) != 0x02014b50 { fail ZipError { what: "broken zip directory" } }
+        let method = u16_at(d, at + 10)
+        let csize = u32_at(d, at + 20)
+        let usize = u32_at(d, at + 24)
+        let nlen = u16_at(d, at + 28)
+        let elen = u16_at(d, at + 30)
+        let clen = u16_at(d, at + 32)
+        let local = u32_at(d, at + 42)
+        let name = d.to_str_range(at + 46, at + 46 + nlen) ?? ""
+        at += 46 + nlen + elen + clen
+        if local + 30 > n || u32_at(d, local) != 0x04034b50 { fail ZipError { what: "broken zip entry $name" } }
+        let start = local + 30 + u16_at(d, local + 26) + u16_at(d, local + 28)
+        if start + csize > n { fail ZipError { what: "zip entry $name is cut short" } }
+        let raw = d.view_range(start, start + csize)
+        let data: Vec<u8> = if method == 0 {
+            let v: Vec<u8> = []
+            v.push_bytes(raw)
+            v
+        } else if method == 8 {
+            match try std.compress.deflate.inflate_raw(raw, usize + 1024) {
+                .Ok(v) => v
+                .Err(_) => fail ZipError { what: "cannot inflate $name" }
+            }
+        } else {
+            fail ZipError { what: "zip entry $name uses an unsupported method" }
+        }
+        out.push(ZipEntry { name, data })
+    }
+    out
+}
+
+/// A zip archive of the given files, deflated, with UTF-8 names.
+pub fn zip(entries: Vec<sheet.xlsx.ZipEntry>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let dir: Vec<u8> = []
+    for e in entries {
+        let crc = std.hash.crc32(e.data.view_of())
+        let packed = std.compress.deflate.deflate(e.data.view_of())
+        let stored = packed.len() >= e.data.len()
+        let body = if stored { e.data.view_of() } else { packed.view_of() }
+        let method: u16 = if stored { 0 } else { 8 }
+        let offset = out.len()
+        let name = std.bytes.of_str(e.name)
+        out.push_u32_le(0x04034b50)
+        out.push_u16_le(20)
+        out.push_u16_le(0x0800)
+        out.push_u16_le(method)
+        out.push_u16_le(0)
+        out.push_u16_le(0x0021)
+        out.push_u32_le(crc)
+        out.push_u32_le(body.len.to_u32())
+        out.push_u32_le(e.data.len().to_u32())
+        out.push_u16_le(name.len().to_u16())
+        out.push_u16_le(0)
+        out.push_bytes(name.view_of())
+        out.push_bytes(body)
+        dir.push_u32_le(0x02014b50)
+        dir.push_u16_le(20)
+        dir.push_u16_le(20)
+        dir.push_u16_le(0x0800)
+        dir.push_u16_le(method)
+        dir.push_u16_le(0)
+        dir.push_u16_le(0x0021)
+        dir.push_u32_le(crc)
+        dir.push_u32_le(body.len.to_u32())
+        dir.push_u32_le(e.data.len().to_u32())
+        dir.push_u16_le(name.len().to_u16())
+        dir.push_u16_le(0)
+        dir.push_u16_le(0)
+        dir.push_u16_le(0)
+        dir.push_u16_le(0)
+        dir.push_u32_le(0)
+        dir.push_u32_le(offset.to_u32())
+        dir.push_bytes(name.view_of())
+    }
+    let dir_at = out.len()
+    out.push_bytes(dir.view_of())
+    out.push_u32_le(0x06054b50)
+    out.push_u16_le(0)
+    out.push_u16_le(0)
+    out.push_u16_le(entries.len().to_u16())
+    out.push_u16_le(entries.len().to_u16())
+    out.push_u32_le(dir.len().to_u32())
+    out.push_u32_le(dir_at.to_u32())
+    out.push_u16_le(0)
+    out
+}

@@ -119,3 +119,36 @@ test "pasting a copied formula shifts relative refs" {
     update(mut s, Msg.Paste { text: "=A1" })
     assert s.sheet.get(3, 3) == "=A1"
 }
+
+test "tabs switch sheets, widths and frozen rows shape the grid" {
+    let s = State {}
+    s.sheet.tabs.push(sheet.model.Tab { name: "Two" })
+    s.sheet.sync_names()
+    s.sheet.set(0, 0, "on one")
+    update(mut s, Msg.TabClick { x: TAB_W + 5.0 })
+    assert s.sheet.active == 1
+    assert s.sheet.get(0, 0) == ""
+    s.sheet.set(0, 0, "=Sheet1!A1")
+    assert s.sheet.shown(0, 0) == "on one"
+    update(mut s, Msg.TabClick { x: 5.0 })
+    assert s.sheet.active == 0
+    // Column A twice as wide: a click 150pt into the cells still lands in A.
+    s.sheet.tabs[0].widths.insert(0, 17.0)
+    assert hit(s, HDR_W + 150.0, HDR_H + 2.0) == Option<sheet.model.Addr>.Some(sheet.model.Addr { row: 0, col: 0 })
+    // Two frozen rows stay on screen while the rest scrolls.
+    s.sheet.tabs[0].freeze_rows = 2
+    s.top = 50
+    let rows = vis_rows(s, 300.0)
+    assert rows[0] == 0 && rows[1] == 1 && rows[2] == 50
+    assert s.sheet.dirty
+}
+
+test "cmd o and cmd s ask the host for file commands" {
+    let s = State {}
+    cmd(mut s, 'o')
+    assert s.want_file == "open"
+    cmd(mut s, 's')
+    assert s.want_file == "save"
+    update(mut s, Msg.Key { key: .Char { ch: 's' }, mods: ui.Mods { cmd: true, shift: true }, w: 1000.0, h: 600.0 })
+    assert s.want_file == "save_as"
+}

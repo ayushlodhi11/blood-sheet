@@ -9,6 +9,22 @@ pub struct CellRef {
     pub col: u64
     pub abs_row: bool = false
     pub abs_col: bool = false
+    /// Which sheet the reference points into (0-based).
+    pub sheet: u64 = 0
+}
+
+/// Every sheet's rows live in one engine: sheet k's row r is engine row k * STRIDE + r.
+pub const STRIDE: u64 = 1048576
+
+/// The engine row of a reference.
+pub fn grow(r: sheet.formula.CellRef) -> u64 { r.row + r.sheet * STRIDE }
+
+/// What a formula needs to resolve names: the sheet it lives on, the sheet
+/// names (for `Data!A1`), and defined names (`TotalValue` -> `Summary!$B$1`).
+pub struct Ctx {
+    pub home: u64 = 0
+    pub sheets: Vec<str> = []
+    pub names: Vec<(str, str)> = []
 }
 
 @derive(Copy, Eq, Show)
@@ -51,6 +67,11 @@ pub struct Tok {
     /// For operators: '+', '-', '*', '/', '^', '&', '=', '<', '>', '%', or
     /// 'l' (<=), 'g' (>=), 'n' (<>).
     pub op: u8 = 0
+    /// For references written with a sheet, like `Data!A1` or `'My data'!A1`.
+    pub has_sheet: bool = false
+    pub sheet_name: str = ""
+    /// Where the cell part starts (after any `Sheet!` prefix).
+    pub ref_start: u64 = 0
 }
 
 priv fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
@@ -159,11 +180,52 @@ pub fn lex(text: str, from: u64) -> Vec<sheet.formula.Tok> {
             if i < n && (text.byte(i) == '!' || text.byte(i) == '?') { i += 1 }
             let s = text[start..i].clone()
             toks.push(sheet.formula.Tok { kind: if err_from_text(s) is .Some(_) { .ErrLit } else { .Bad }, start, end: i, text: s })
+        } else if c == '\'' {
+            // 'Sheet name'!A1
+            i += 1
+            let name = ""
+            let closed = false
+            while i < n {
+                if text.byte(i) == '\'' {
+                    if i + 1 < n && text.byte(i + 1) == '\'' {
+                        name.push("'")
+                        i += 2
+                        continue
+                    }
+                    i += 1
+                    closed = true
+                    break
+                }
+                let j = i + 1
+                while j < n && !text.is_char_boundary(j) { j += 1 }
+                name.push(text[i..j].clone())
+                i = j
+            }
+            if closed && i < n && text.byte(i) == '!' {
+                i += 1
+                let rs = i
+                while i < n && is_word(text.byte(i)) { i += 1 }
+                let r = text[rs..i].clone()
+                let ok = parse_ref(r) is .Some(_)
+                toks.push(sheet.formula.Tok { kind: if ok { .Ref } else { .Bad }, start, end: i, text: r, has_sheet: true, sheet_name: name, ref_start: rs })
+            } else {
+                toks.push(sheet.formula.Tok { kind: .Bad, start, end: i })
+            }
         } else if is_word(c) {
             while i < n && is_word(text.byte(i)) { i += 1 }
             let s = text[start..i].clone()
-            let k: sheet.formula.Tk = if parse_ref(s) is .Some(_) { .Ref } else { .Ident }
-            toks.push(sheet.formula.Tok { kind: k, start, end: i, text: s })
+            if i < n && text.byte(i) == '!' {
+                // Sheet!A1
+                i += 1
+                let rs = i
+                while i < n && is_word(text.byte(i)) { i += 1 }
+                let r = text[rs..i].clone()
+                let ok = parse_ref(r) is .Some(_)
+                toks.push(sheet.formula.Tok { kind: if ok { .Ref } else { .Bad }, start, end: i, text: r, has_sheet: true, sheet_name: s, ref_start: rs })
+            } else {
+                let k: sheet.formula.Tk = if parse_ref(s) is .Some(_) { .Ref } else { .Ident }
+                toks.push(sheet.formula.Tok { kind: k, start, end: i, text: s, ref_start: start })
+            }
         } else if c == '(' {
             i += 1
             toks.push(sheet.formula.Tok { kind: .LParen, start, end: i })
@@ -205,6 +267,7 @@ priv struct Parser {
     nodes: Vec<sheet.formula.Node> = []
     failed: bool = false
     volatile: bool = false
+    ctx: sheet.formula.Ctx = Ctx {}
 }
 
 priv fn peek_kind(p: sheet.formula.Parser) -> sheet.formula.Tk { p.toks[p.pos].kind }
@@ -222,9 +285,9 @@ priv fn bail(mut p: sheet.formula.Parser) -> u64 {
     add(mut p, Node.Error(.Syntax))
 }
 
-/// Parses formula text that starts with "=".
-pub fn parse(text: str) -> sheet.formula.Formula {
-    let p = sheet.formula.Parser { toks: lex(text, 1) }
+/// Parses formula text that starts with "=", resolving sheet and defined names.
+pub fn parse_in(text: str, ctx: sheet.formula.Ctx) -> sheet.formula.Formula {
+    let p = sheet.formula.Parser { toks: lex(text, 1), ctx: ctx.clone() }
     let root = parse_cmp(mut p)
     if peek_kind(p) != Tk.End { p.failed = true }
     let f = sheet.formula.Formula { root, ok: !p.failed, volatile: p.volatile }
@@ -331,13 +394,19 @@ priv fn parse_primary(mut p: sheet.formula.Parser) -> u64 {
         .Ref => {
             p.pos += 1
             let a = parse_ref(p.toks[i].text) ?? CellRef { row: 0, col: 0 }
+            let sheet_ix = sheet_of(p.ctx, p.toks[i])
             if peek_kind(p) == Tk.Colon {
                 p.pos += 1
                 if peek_kind(p) != Tk.Ref { return bail(mut p) }
                 let b = parse_ref(p.toks[p.pos].text) ?? CellRef { row: 0, col: 0 }
                 p.pos += 1
+                let .Some(k) = sheet_ix else { return add(mut p, Node.Error(.Ref)) }
+                a.sheet = k
+                b.sheet = k
                 return add(mut p, Node.Area { a, b })
             }
+            let .Some(k) = sheet_ix else { return add(mut p, Node.Error(.Ref)) }
+            a.sheet = k
             add(mut p, Node.Ref(a))
         }
         .Ident => {
@@ -373,6 +442,7 @@ priv fn parse_primary(mut p: sheet.formula.Parser) -> u64 {
             }
             if name == "TRUE" { return add(mut p, Node.Bool(true)) }
             if name == "FALSE" { return add(mut p, Node.Bool(false)) }
+            if defined(p.ctx, name) is .Some(n) { return add(mut p, move n) }
             // An unknown bare name, like a misspelled function, is #NAME?.
             add(mut p, Node.Error(.Name))
         }
@@ -387,12 +457,44 @@ priv fn parse_primary(mut p: sheet.formula.Parser) -> u64 {
     }
 }
 
+/// The sheet a reference token points into: its `Sheet!` prefix, or the home sheet.
+priv fn sheet_of(ctx: sheet.formula.Ctx, t: sheet.formula.Tok) -> Option<u64> {
+    if !t.has_sheet { return .Some(ctx.home) }
+    let want = std.text.upper(t.sheet_name)
+    for k in 0..ctx.sheets.len() {
+        if std.text.upper(ctx.sheets[k]) == want { return .Some(k) }
+    }
+    .None
+}
+
+/// A defined name that stands for a cell or a range, as a node.
+priv fn defined(ctx: sheet.formula.Ctx, name: str) -> Option<sheet.formula.Node> {
+    for d in ctx.names {
+        if std.text.upper(d.0) != name { continue }
+        let body = if d.1.starts_with("=") { d.1.clone() } else { "=${d.1}" }
+        let toks = lex(body, 1)
+        if toks.len() < 2 || toks[0].kind != Tk.Ref { return .None }
+        let home = Ctx { home: ctx.home, sheets: ctx.sheets.clone() }
+        let .Some(k) = sheet_of(home, toks[0]) else { return .Some(Node.Error(.Ref)) }
+        let a = parse_ref(toks[0].text) ?? CellRef { row: 0, col: 0 }
+        a.sheet = k
+        if toks.len() == 2 { return .Some(Node.Ref(a)) }
+        if toks.len() == 4 && toks[1].kind == Tk.Colon && toks[2].kind == Tk.Ref {
+            let b = parse_ref(toks[2].text) ?? CellRef { row: 0, col: 0 }
+            b.sheet = k
+            return .Some(Node.Area { a, b })
+        }
+        return .None
+    }
+    .None
+}
+
 priv fn collect_deps(f: sheet.formula.Formula) -> Vec<sheet.model.Range> {
     let out: Vec<sheet.model.Range> = []
     for n in f.nodes {
         match n {
-            .Ref(r) => out.push(sheet.model.Range { top: r.row, left: r.col, bottom: r.row, right: r.col })
-            .Area { a, b } => out.push(sheet.model.Range.span(sheet.model.Addr { row: a.row, col: a.col }, sheet.model.Addr { row: b.row, col: b.col }))
+            .Ref(r) => out.push(sheet.model.Range { top: grow(r), left: r.col, bottom: grow(r), right: r.col })
+            .Area { a, b } => out.push(sheet.model.Range.span(sheet.model.Addr { row: grow(a), col: a.col }, sheet.model.Addr { row: grow(b), col: b.col }))
             _ => {}
         }
     }
@@ -408,7 +510,7 @@ pub fn shift_formula(text: str, dr: i64, dc: i64) -> str {
     let last: u64 = 1
     for t in toks {
         if t.kind == Tk.Ref {
-            out.push(text[last..t.start].clone())
+            out.push(text[last..t.ref_start].clone())
             let r = parse_ref(t.text) ?? CellRef { row: 0, col: 0 }
             let row = r.row.to_i64() + if r.abs_row { 0 } else { dr }
             let col = r.col.to_i64() + if r.abs_col { 0 } else { dc }

@@ -1,5 +1,8 @@
 namespace sheet.formula
 
+/// Parses on sheet 0 of a one-sheet book.
+priv fn parse(text: str) -> sheet.formula.Formula { parse_in(text, Ctx {}) }
+
 /// What a cell shows.
 priv fn Engine.shown(mut e: sheet.formula.Engine, row: u64, col: u64) -> str {
     display(cell_value(e.book, mut e.cache, row, col))
