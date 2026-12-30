@@ -79,7 +79,8 @@ codesign --verify --deep --strict "$app"
 
 zip="dist/BloodSheet-$VERSION-macos-arm64.zip"
 rm -f dist/Blood-Sheet-macOS.zip dist/BloodSheet-*-macos-arm64.zip dist/BloodSheet-*-macos-arm64.zip.sha256
-ditto -c -k --keepParent "$app" "$zip"
+xattr -cr "$app"
+ditto -c -k --norsrc --noextattr --keepParent "$app" "$zip"
 (cd dist && shasum -a 256 "$(basename "$zip")" > "$(basename "$zip").sha256")
 size=$(du -h "$zip" | cut -f1 | tr -d ' ')
 bytes=$(stat -f %z "$zip")
