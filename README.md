@@ -11,7 +11,7 @@
 ![Tests: 118 passing](https://img.shields.io/badge/tests-118%20passing-brightgreen)
 ![Functions: 301](https://img.shields.io/badge/functions-301-informational)
 [![Contributors](https://img.shields.io/github/contributors/ayushlodhi11/blood-sheet)](https://github.com/ayushlodhi11/blood-sheet/graphs/contributors)
-[![Release](https://img.shields.io/github/v/release/ayushlodhi11/blood-sheet?include_prereleases)](https://github.com/ayushlodhi11/blood-sheet/releases/latest)
+[![Release](https://img.shields.io/github/v/release/ayushlodhi11/blood-sheet?include_prereleases)](https://github.com/ayushlodhi11/blood-sheet/releases)
 
 <img src="docs/images/stage10-charts-1400.png" alt="Blood Sheet with column, bar, line and pie charts drawn over the grid" width="900">
 
@@ -21,7 +21,7 @@
 
 <div align="center">
 
-[![Download Blood Sheet](https://img.shields.io/badge/%E2%AC%87%20Download-Blood%20Sheet%201.0.0--beta.1-2ea44f?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/ayushlodhi11/blood-sheet/releases/latest)
+[![Download Blood Sheet](https://img.shields.io/badge/%E2%AC%87%20Download-Blood%20Sheet%201.0.0--beta.1-2ea44f?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/ayushlodhi11/blood-sheet/releases)
 
 **Blood Sheet 1.0.0-beta.1** · macOS 15+ on Apple Silicon · about 2 MB download (1.9 MB zip), 3.8 MB app
 
