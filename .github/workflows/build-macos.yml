@@ -13,7 +13,7 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-14 # Apple silicon; osacompile/sips/iconutil/ditto ship with it
+    runs-on: macos-15 # Apple silicon; osacompile/sips/iconutil/ditto ship with it
     steps:
       - uses: actions/checkout@v4
 
