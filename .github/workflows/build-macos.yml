@@ -1,0 +1,45 @@
+name: Build macOS app
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-latest # Apple silicon; osacompile/sips/iconutil/ditto ship with it
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Blood (pinned to BLOOD_VERSION)
+        run: |
+          set -euo pipefail
+          version=$(head -n1 BLOOD_VERSION | awk '{print $2}') # "blood 0.0.26 (#...)" -> 0.0.26
+          test -n "$version"
+          curl -fsSL https://blood-lang.org/install.sh -o install.sh
+          sh install.sh --version "$version"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+      - name: Test
+        run: blood test
+
+      - name: Build app bundle and zip
+        run: ./scripts/make-app.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Blood-Sheet-macOS
+          path: dist/Blood-Sheet-macOS.zip
+          if-no-files-found: error
+
+      - name: Attach zip to release (tags only)
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/Blood-Sheet-macOS.zip
