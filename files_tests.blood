@@ -1,0 +1,222 @@
+namespace sheet
+
+/// A fresh folder for one test under build/ (ignored by git).
+priv fn t11_dir(name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let d = "build/t11/$name"
+    if std.sys.Fs.exists(d)? { std.sys.Fs.remove_tree(d)? }
+    std.sys.Fs.make_dir_all(d)?
+    d
+}
+
+priv fn t11_text(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.text.from_utf8_lossy(std.sys.Fs.read(path)?.view_of())
+}
+
+test "S11-3 atomic write replaces the file and leaves no temporary file" {
+    provide { std.sys.SystemFs } { t11_atomic()? }
+}
+
+priv fn t11_atomic() needs { std.sys.Fs } fails { std.sys.IoError } {
+    let d = t11_dir("atomic")?
+    write_atomic("$d/book.csv", std.bytes.of_str("a,b\n"))?
+    write_atomic("$d/book.csv", std.bytes.of_str("c,d\n"))?
+    assert t11_text("$d/book.csv")? == "c,d\n"
+    let names: Vec<str> = []
+    for e in std.sys.Fs.list(d)? { names.push(e.name.clone()) }
+    assert names.len() == 1 && names[0] == "book.csv"
+    // Writing into a folder that does not exist fails and leaves the old file alone.
+    assert (try write_atomic("$d/missing/book.csv", std.bytes.of_str("x"))) is .Err(_)
+}
+
+test "S11-4 versions: kept per file, newest first, equal copies skipped, labels and sizes" {
+    provide { std.sys.SystemFs } { t11_versions()? }
+}
+
+priv fn t11_versions() needs { std.sys.Fs } fails { std.sys.IoError } {
+    let d = t11_dir("versions")?
+    let root = "$d/app/versions"
+    let file = "$d/Budget.csv"
+    // No file yet: nothing to keep.
+    assert !snapshot(root, file, "2026-12-30_09-00-00-000")
+    std.sys.Fs.write(file, std.bytes.of_str("one\n"))?
+    assert snapshot(root, file, "2026-12-30_09-00-00-000")
+    // The same bytes again are not kept twice.
+    assert !snapshot(root, file, "2026-12-30_09-01-00-000")
+    std.sys.Fs.write(file, std.bytes.of_str("two two\n"))?
+    assert snapshot(root, file, "2026-12-30_09-02-00-000")
+    let vs = version_files(root, file)
+    assert vs.len() == 2 && vs[0].1 == "2026-12-30_09-02-00-000" && vs[1].1 == "2026-12-30_09-00-00-000"
+    assert vs[0].0.ends_with(".csv") && vs[0].2 == 8 && t11_text(vs[1].0)? == "one\n"
+    assert versions_dir(root, file) == "$root/${path_key(file)}" && path_key(file).len() == 16 && path_key(file) != path_key("$d/Other.csv")
+    assert t11_text("${versions_dir(root, file)}/source.txt")? == "$file\n"
+    assert stamp_label("2026-12-30_09-02-05-120") == "30 Dec 2026, 09:02:05"
+    assert size_label(800) == "800 bytes" && size_label(12800) == "13 KB" && size_label(1572864) == "1.5 MB"
+    // Two versions in the same millisecond are both kept.
+    std.sys.Fs.write(file, std.bytes.of_str("three\n"))?
+    assert snapshot(root, file, "2026-12-30_09-02-00-000")
+    assert version_files(root, file).len() == 3
+}
+
+test "S11-4 pruning keeps 50 a file by default, then the newest that fit the total size" {
+    provide { std.sys.SystemFs } { t11_prune()? }
+}
+
+priv fn t11_prune() needs { std.sys.Fs } fails { std.sys.IoError } {
+    let d = t11_dir("prune")?
+    let root = "$d/versions"
+    let a = "$d/a.csv"
+    let b = "$d/b.csv"
+    for i in 0..6 {
+        std.sys.Fs.write(a, std.bytes.of_str("a$i-0123456789\n"))?
+        let _ka = snapshot(root, a, "2026-12-30_10-00-0$i-000")
+        std.sys.Fs.write(b, std.bytes.of_str("b$i-0123456789\n"))?
+        let _kb = snapshot(root, b, "2026-12-30_10-00-0$i-500")
+    }
+    assert version_files(root, a).len() == 6 && version_files(root, b).len() == 6
+    assert VERSIONS_PER_FILE == 50 && VERSIONS_TOTAL_BYTES == 200 * 1024 * 1024
+    // Per file: the newest 4 stay.
+    prune_to(root, versions_dir(root, a), 4, 1000000)
+    let left = version_files(root, a)
+    assert left.len() == 4 && left[0].1 == "2026-12-30_10-00-05-000" && left[3].1 == "2026-12-30_10-00-02-000"
+    // In all: 10 versions of 14 bytes (140); a 100-byte cap removes the oldest of either file
+    // first (b0, b1, a2) and keeps the newest 7.
+    prune_to(root, versions_dir(root, a), 50, 100)
+    let ka = version_files(root, a)
+    let kb = version_files(root, b)
+    assert ka.len() == 3 && kb.len() == 4
+    assert kb[kb.len() - 1].1 == "2026-12-30_10-00-02-500" && ka[ka.len() - 1].1 == "2026-12-30_10-00-03-000"
+}
+
+/// A state with a CSV file on disk and the app folder in the test folder.
+priv fn t11_state(d: str) -> sheet.input.State needs { std.sys.Fs } fails { std.sys.IoError } {
+    let s = sheet.input.State.new()
+    s.app_dir = "$d/app"
+    std.sys.Fs.write("$d/Sales.csv", std.bytes.of_str("Item,Qty\nPens,4\n"))?
+    open_file(mut s, "$d/Sales.csv")
+    s.csv_ok = true
+    s
+}
+
+test "S11-3 S11-4 saves keep versions; autosaves keep one at most every 2 minutes" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live } { t11_saves()? }
+}
+
+priv fn t11_saves() needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let d = t11_dir("saves")?
+    let s = t11_state(d)?
+    assert s.file.ends_with("Sales.csv") && s.sheet.count() == 4
+    s.sheet.set(1, 1, "5")
+    assert write_book(mut s, s.file.clone(), true)
+    assert !s.sheet.dirty && s.save_state == "saved" && t11_text("$d/Sales.csv")?.contains("Pens,5")
+    assert version_files("$d/app/versions", s.file).len() == 1
+    // Another autosave right away: saved, but no new version.
+    s.sheet.set(1, 1, "6")
+    assert write_book(mut s, s.file.clone(), true)
+    assert version_files("$d/app/versions", s.file).len() == 1 && t11_text("$d/Sales.csv")?.contains("Pens,6")
+    // A save by hand always keeps one.
+    s.sheet.set(1, 1, "7")
+    assert write_book(mut s, s.file.clone(), false)
+    let vs = version_files("$d/app/versions", s.file)
+    assert vs.len() == 2 && t11_text(vs[0].0)?.contains("Pens,6") && t11_text(vs[1].0)?.contains("Pens,4")
+    // A file that cannot be written: the state says so and the workbook stays dirty.
+    s.sheet.set(1, 1, "8")
+    assert !write_book(mut s, "$d/no/such/folder/x.csv", false)
+    assert s.sheet.dirty && s.save_state == "failed"
+}
+
+test "S11-4 browse, preview read-only, restore (itself kept as a version)" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live } { t11_restore()? }
+}
+
+priv fn t11_restore() needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let d = t11_dir("restore")?
+    let s = t11_state(d)?
+    s.sheet.set(1, 1, "50")
+    assert write_book(mut s, s.file.clone(), false)
+    s.sheet.set(1, 1, "60")
+    assert write_book(mut s, s.file.clone(), false)
+    list_versions(mut s)
+    assert s.dlg == "versions" && s.ver_list.len() == 2 && s.ver_list[0].label.contains(", ")
+    // The older version (Qty 4) read-only.
+    sheet.input.update(mut s, sheet.input.Msg.Tool { op: "ver_sel", arg: "1" })
+    sheet.input.update(mut s, sheet.input.Msg.Tool { op: "ver_preview", arg: "" })
+    assert s.want_file == "ver_preview"
+    s.want_file = ""
+    preview_version(mut s)
+    assert s.preview is .Some(_) && s.sheet.shown(1, 1) == "4" && s.dlg.is_empty()
+    // Typing, pasting and toolbar edits are refused; moving around works.
+    sheet.input.update(mut s, sheet.input.Msg.Text { text: "99", w: 1000.0, h: 600.0 })
+    sheet.input.update(mut s, sheet.input.Msg.Paste { text: "x" })
+    sheet.input.update(mut s, sheet.input.Msg.Tool { op: "bold", arg: "" })
+    sheet.input.update(mut s, sheet.input.Msg.Key { key: .Delete, mods: ui.Mods {}, w: 1000.0, h: 600.0 })
+    sheet.input.update(mut s, sheet.input.Msg.Key { key: .Down, mods: ui.Mods {}, w: 1000.0, h: 600.0 })
+    assert s.sheet.shown(0, 0) == "Item" && s.sheet.shown(1, 1) == "4" && s.cur.row == 1 && s.status == sheet.input.READ_ONLY
+    assert title_text(s).contains("read-only")
+    // Restore: the file becomes the old version; the workbook as it was is a version too.
+    restore_version(mut s)
+    assert s.preview is .None && s.sheet.shown(1, 1) == "4" && !s.sheet.dirty
+    assert t11_text("$d/Sales.csv")?.contains("Pens,4")
+    let vs = version_files("$d/app/versions", s.file)
+    assert vs.len() == 3 && t11_text(vs[0].0)?.contains("Pens,60")
+    // Escape leaves a preview without changing anything.
+    list_versions(mut s)
+    preview_version(mut s)
+    sheet.input.update(mut s, sheet.input.Msg.Key { key: .Escape, mods: ui.Mods {}, w: 1000.0, h: 600.0 })
+    assert s.preview is .None && s.sheet.shown(1, 1) == "4"
+}
+
+test "S11-1 legacy .xls files are explained, not opened; drops hand over paths" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live } { t11_xls()? }
+}
+
+priv fn t11_xls() needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+    let d = t11_dir("xls")?
+    let s = sheet.input.State.new()
+    std.sys.Fs.write("$d/old.xls", std.bytes.of_str("not really biff"))?
+    open_file(mut s, "$d/old.xls")
+    assert s.dlg == "ask" && s.ask_kind == "info" && s.ask_text == XLS_MESSAGE && s.file.is_empty()
+    assert openable("a/B.XLSX") && openable("b.csv") && openable("c.tsv") && openable("d.xls") && !openable("e.pdf")
+    // The drop helper writes one path a line; the app takes the file and opens the first.
+    s.dlg = ""
+    std.sys.Fs.write("$d/Sales.csv", std.bytes.of_str("Item,Qty\nPens,4\n"))?
+    s.drop_file = "$d/drop-1"
+    std.sys.Fs.write(s.drop_file, std.bytes.of_str("$d/Sales.csv\n"))?
+    poll_drops(mut s)
+    assert s.file == "$d/Sales.csv" && s.sheet.shown(1, 1) == "4"
+    assert !std.sys.Fs.exists(s.drop_file)? && !std.sys.Fs.exists("${s.drop_file}.taken")?
+    // A dropped file that is not a spreadsheet is explained.
+    std.sys.Fs.write(s.drop_file, std.bytes.of_str("$d/notes.pdf\n"))?
+    poll_drops(mut s)
+    assert s.dlg == "ask" && s.ask_text.contains("notes.pdf") && s.file == "$d/Sales.csv"
+}
+
+test "S11-3 settings file keeps the autosave choice" {
+    provide { std.sys.SystemFs } { t11_settings()? }
+}
+
+priv fn t11_settings() needs { std.sys.Fs } fails { std.sys.IoError } {
+    let d = t11_dir("settings")?
+    let s = sheet.input.State.new()
+    s.app_dir = "$d/app"
+    assert s.autosave
+    sheet.input.update(mut s, sheet.input.Msg.Tool { op: "autosave_toggle", arg: "" })
+    assert !s.autosave && s.want_file == "settings"
+    save_settings(s)
+    let t = sheet.input.State.new()
+    t.app_dir = "$d/app"
+    load_settings(mut t)
+    assert !t.autosave
+}
+
+test "S11-3 title shows Edited, Saving… and Saved" {
+    let s = sheet.input.State.new()
+    assert title_text(s) == "Untitled — Blood Sheet"
+    s.file = "/x/Book.xlsx"
+    s.sheet.dirty = true
+    assert title_text(s) == "● Book.xlsx — Edited"
+    s.save_state = "saving"
+    assert title_text(s) == "Book.xlsx — Saving…"
+    s.save_state = "saved"
+    s.sheet.dirty = false
+    assert title_text(s) == "Book.xlsx — Saved"
+}

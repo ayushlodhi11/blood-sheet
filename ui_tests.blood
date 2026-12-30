@@ -20,11 +20,11 @@ priv fn at6(mut s: State, row: u64, col: u64) {
     s.ext = s.cur
 }
 
-test "S6-1 five tool tabs hold every earlier toolbar command" {
+test "S6-1 the tool tabs (File added in stage 11) hold every earlier toolbar command" {
     let s = State {}
     assert s.ribbon == "home"
     let tabs = ribbon_tabs()
-    assert tabs.len() == 5
+    assert tabs.len() == 6 && tabs[0].0 == "file"
     let ops: Vec<str> = []
     // Every command is on a tab, directly or in one of the tab's menus.
     for t in tabs {

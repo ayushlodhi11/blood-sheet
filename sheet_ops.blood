@@ -28,6 +28,8 @@ pub struct History {
     pub undo: Vec<sheet.model.Step> = []
     pub redo: Vec<sheet.model.Step> = []
     pub open: Option<sheet.model.Step> = Option.None
+    /// Counts recorded, undone and redone actions: a change marker for autosave.
+    pub rev: u64 = 0
 }
 
 /// Starts recording an action. Layout (widths, merges, panes, filters) is saved too.
@@ -50,6 +52,7 @@ pub fn Sheet.end(mut s: sheet.model.Sheet) {
     let layout_changed = if st.tabs is .Some(t) { !same_tabs(t.0, s.tabs) } else { false }
     if st.cells.is_empty() && st.xfs.is_empty() && !layout_changed && st.whole is .None { return }
     s.history.undo.push(move st)
+    s.history.rev += 1
     if s.history.undo.len() > UNDO_MAX {
         // Drop the oldest step: move it to the end, then cut it off.
         for k in 1..s.history.undo.len() { s.history.undo.swap(k - 1, k) }
@@ -132,6 +135,7 @@ pub fn Sheet.undo(mut s: sheet.model.Sheet) -> str {
     let back = apply_step(mut s, move st, true)
     let label = back.label.clone()
     s.history.redo.push(move back)
+    s.history.rev += 1
     label
 }
 
@@ -142,6 +146,7 @@ pub fn Sheet.redo(mut s: sheet.model.Sheet) -> str {
     let fwd = apply_step(mut s, move st, false)
     let label = fwd.label.clone()
     s.history.undo.push(move fwd)
+    s.history.rev += 1
     label
 }
 

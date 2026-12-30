@@ -97,7 +97,7 @@ pub fn draw(s: sheet.input.State, mut v: ui.View<sheet.input.Msg>) {
 
     let vp = v.vp()
     let grid_w = vp.w
-    let grid_h = vp.h - sheet.input.TOOL_H - BAR_H - sheet.input.TABS_H - STATUS_H - (if s.find { FIND_H } else { 0.0 })
+    let grid_h = vp.h - sheet.input.TOOL_H - BAR_H - sheet.input.TABS_H - STATUS_H - (if s.find || s.preview is .Some(_) { FIND_H } else { 0.0 })
     let rows = sheet.input.vis_rows(s, grid_h)
     let cols = sheet.input.vis_cols(s, grid_w)
     // Where each visible row and column starts, in grid coordinates.
@@ -142,7 +142,7 @@ pub fn draw(s: sheet.input.State, mut v: ui.View<sheet.input.Msg>) {
                 put(mut v, "formula", shown, .Fill, .Fixed(24.0), boxed, t_ink, .Start)
             }
         }
-        if s.find { find_bar(mut v, s, pal) }
+        if s.preview is .Some(_) { preview_bar(mut v, s, pal) } else if s.find { find_bar(mut v, s, pal) }
         // Conditional formats of the visible cells, worked out once per frame.
         let seen: Vec<sheet.model.Addr> = []
         if !tab.cf.is_empty() {
@@ -251,7 +251,7 @@ pub fn draw(s: sheet.input.State, mut v: ui.View<sheet.input.Msg>) {
             if menu_rect is .Some(mr) { menu(mut v, s, pal, mr) }
             if dlg_rect is .Some(dr) {
                 v.rect("shade", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.srgb(20u8, 24u8, 32u8, 0.18)) }) })
-                if s.dlg == "cf" { cf_dialog(mut v, s, pal, dr) } else if s.dlg == "cfm" { cfm_dialog(mut v, s, pal, dr) } else if s.dlg == "note" || s.dlg == "link" || s.dlg == "dedup" || s.dlg == "t2c" || s.dlg == "chart" { s9_dialog(mut v, s, pal, dr) } else { format_dialog(mut v, s, pal, dr) }
+                if s.dlg == "ask" { ask_dialog(mut v, s, pal, dr) } else if s.dlg == "versions" { versions_dialog(mut v, s, pal, dr) } else if s.dlg == "cf" { cf_dialog(mut v, s, pal, dr) } else if s.dlg == "cfm" { cfm_dialog(mut v, s, pal, dr) } else if s.dlg == "note" || s.dlg == "link" || s.dlg == "dedup" || s.dlg == "t2c" || s.dlg == "chart" { s9_dialog(mut v, s, pal, dr) } else { format_dialog(mut v, s, pal, dr) }
             }
         }
         v.on_input { move e =>
@@ -522,7 +522,7 @@ priv fn toolbar(mut v: ui.View<sheet.input.Msg>, s: sheet.input.State, pal: shee
                 let arg = if op_arg.len() > 1 { op_arg[1].clone() } else { "" }
                 let tab = s.sheet.tabs[s.sheet.active]
                 let frozen = tab.freeze_rows > 0 || tab.freeze_cols > 0
-                let on = (op == "bold" && lk.bold) || (op == "italic" && lk.italic) || (op == "underline" && lk.underline) || (op == "strike" && lk.strike) || (op == "wrap" && lk.wrap) || (op == "align" && lk.h == arg) || (op == "menu" && s.menu == arg) || (op == "merge" && s.sheet.merge_at(s.cur.row, s.cur.col) is .Some(_)) || (op == "freeze" && frozen) || (op == "freeze_top" && tab.freeze_rows == 1 && tab.freeze_cols == 0) || (op == "freeze_col" && tab.freeze_cols == 1 && tab.freeze_rows == 0) || (op == "filter_toggle" && tab.filter is .Some(_)) || (op == "find_bar" && s.find) || (op == "show_formulas" && s.show_formulas) || (op == "gridlines" && s.gridlines)
+                let on = (op == "bold" && lk.bold) || (op == "italic" && lk.italic) || (op == "underline" && lk.underline) || (op == "strike" && lk.strike) || (op == "wrap" && lk.wrap) || (op == "align" && lk.h == arg) || (op == "menu" && s.menu == arg) || (op == "merge" && s.sheet.merge_at(s.cur.row, s.cur.col) is .Some(_)) || (op == "freeze" && frozen) || (op == "freeze_top" && tab.freeze_rows == 1 && tab.freeze_cols == 0) || (op == "freeze_col" && tab.freeze_cols == 1 && tab.freeze_rows == 0) || (op == "filter_toggle" && tab.filter is .Some(_)) || (op == "find_bar" && s.find) || (op == "show_formulas" && s.show_formulas) || (op == "gridlines" && s.gridlines) || (op == "autosave_toggle" && s.autosave)
                 let label = if b.0 == "format" { "${short(format_name(lk.fmt), 10)} ▾" } else if b.0 == "size" { "${sheet.formula.num_raw(lk.size)} ▾" } else { b.1.clone() }
                 put(mut v, b.0, label, .Fixed(b.3), .Fixed(26.0), if on { btn_on } else { btn }, if op == "bold" { tb } else if op == "italic" { ti } else { t }, .Center)
                 v.on_click(sheet.input.Msg.Tool { op, arg })
@@ -649,8 +649,8 @@ pub const DLG_H: f32 = 372.0
 /// The open dialog's rectangle in grid coordinates.
 priv fn dlg_box(s: sheet.input.State, grid_w: f32, grid_h: f32) -> Option<(f32, f32, f32, f32)> {
     if s.dlg.is_empty() { return .None }
-    let w = if s.dlg == "format" { DLG_W } else { CF_W }
-    let h = if s.dlg == "format" { DLG_H } else { CF_H }
+    let w = if s.dlg == "format" { DLG_W } else if s.dlg == "ask" { ASK_W } else { CF_W }
+    let h = if s.dlg == "format" { DLG_H } else if s.dlg == "ask" { ASK_H } else { CF_H }
     .Some((std.f32.max(8.0, (grid_w - w) / 2.0), std.f32.max(8.0, (grid_h - h) / 2.0 - 20.0), w, h))
 }
 
@@ -1812,5 +1812,97 @@ priv fn chart_dlg_body(mut v: ui.View<sheet.input.Msg>, s: sheet.input.State, lk
     v.on_click(sheet.input.Msg.Tool { op: "chart_legend", arg: "" })
     if s.chart_edit is .None {
         put(mut v, "tip", "Series come from columns; a text first row names them, a text first column gives the categories.", .Fill, .Fixed(18.0), ui.StyleId.none(), lk.tm, .Start)
+    }
+}
+
+pub const ASK_W: f32 = 480.0
+pub const ASK_H: f32 = 176.0
+
+/// Save / Don't save / Cancel, Keep CSV / Save as .xlsx / Cancel, or a message with OK.
+priv fn ask_dialog(mut v: ui.View<sheet.input.Msg>, s: sheet.input.State, pal: sheet.view.Pal, dr: (f32, f32, f32, f32)) {
+    let lk = dlg_look(mut v, pal)
+    let title = if s.ask_kind == "save" { "Unsaved changes" } else if s.ask_kind == "csv" { "Save as CSV?" } else { "Blood Sheet" }
+    let note = if s.ask_kind == "save" { "If you don't save, your changes are lost." } else if s.ask_kind == "csv" { "Save As… writes an .xlsx file that keeps everything." } else { "" }
+    let buttons: Vec<(str, str, f32, bool)> = if s.ask_kind == "save" {
+        [("ask_dont", "Don't save", 96.0, false), ("ask_cancel", "Cancel", 84.0, false), ("ask_save", if s.file.is_empty() { "Save…" } else { "Save" }, 84.0, true)]
+    } else if s.ask_kind == "csv" {
+        [("ask_xlsx", "Save as .xlsx…", 118.0, false), ("ask_cancel", "Cancel", 84.0, false), ("ask_keep_csv", "Keep CSV", 96.0, true)]
+    } else {
+        [("dlg_ok", "OK", 84.0, true)]
+    }
+    v.col("dlg", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: dr.0, top: dr.1, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
+        v.col("panel", ui.Box { w: .Fixed(dr.2), h: .Fixed(dr.3), gap: 8.0, style: lk.panel }) { mut v =>
+            put(mut v, "title", title, .Fill, .Fixed(22.0), ui.StyleId.none(), lk.title, .Start)
+            v.col("text", ui.Box { w: .Fill, h: .Fixed(70.0), gap: 4.0 }) { mut v =>
+                v.text_box("t", s.ask_text, .Fill, .Hug, lk.t)
+                if !note.is_empty() { v.text_box("n", note, .Fill, .Hug, lk.tm) }
+            }
+            v.row("foot", ui.Box { w: .Fill, h: .Fixed(30.0), gap: 8.0, justify: .End }) { mut v =>
+                for b in buttons {
+                    put(mut v, b.0, b.1, .Fixed(b.2), .Fixed(28.0), if b.3 { lk.ok } else { lk.btn }, if b.3 { lk.t_ok } else { lk.t }, .Center)
+                    v.on_click(sheet.input.Msg.Tool { op: b.0.clone(), arg: "" })
+                }
+            }
+        }
+    }
+}
+
+/// Browse versions: the kept versions of the open file, newest first.
+priv fn versions_dialog(mut v: ui.View<sheet.input.Msg>, s: sheet.input.State, pal: sheet.view.Pal, dr: (f32, f32, f32, f32)) {
+    let lk = dlg_look(mut v, pal)
+    let row_on = v.style(ui.Style { bg: .Some(rgb(219, 230, 254)), radius: 4.0, pad: ui.Insets.xy(6.0, 0.0) })
+    let row_off = v.style(ui.Style { hover_bg: .Some(rgb(236, 240, 247)), radius: 4.0, pad: ui.Insets.xy(6.0, 0.0) })
+    let n = s.ver_list.len()
+    v.col("dlg", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: dr.0, top: dr.1, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
+        v.col("panel", ui.Box { w: .Fixed(dr.2), h: .Fixed(dr.3), gap: 10.0, style: lk.panel }) { mut v =>
+            put(mut v, "title", "Versions of ${sheet.base_name(s.file)}", .Fill, .Fixed(22.0), ui.StyleId.none(), lk.title, .Start)
+            put(mut v, "tip", "A version is kept each time a save writes over the file (autosaves: at most one every 2 minutes).", .Fill, .Fixed(16.0), ui.StyleId.none(), lk.tm, .Start)
+            v.col("list", ui.Box { w: .Fill, h: .Fixed(CF_H - 160.0), gap: 2.0, style: lk.well }) { mut v =>
+                v.row("head", ui.Box { w: .Fill, h: .Fixed(18.0), gap: 8.0 }) { mut v =>
+                    put(mut v, "a", "Saved over at", .Fixed(260.0), .Fill, ui.StyleId.none(), lk.tm, .Start)
+                    put(mut v, "b", "Size", .Fixed(90.0), .Fill, ui.StyleId.none(), lk.tm, .Start)
+                    put(mut v, "c", "", .Fill, .Fill, ui.StyleId.none(), lk.tm, .Start)
+                }
+                // Ten rows at a time, following the pick (Up and Down move it).
+                let first = if s.ver_pick >= 10 { s.ver_pick - 9 } else { 0 }
+                for i in first..std.num.min<u64>(n, first + 10) {
+                    let ver = s.ver_list[i]
+                    v.row("r$i", ui.Box { w: .Fill, h: .Fixed(22.0), gap: 8.0, align: .Center, style: if i == s.ver_pick { row_on } else { row_off } }) { mut v =>
+                        put(mut v, "a", ver.label, .Fixed(260.0), .Fill, ui.StyleId.none(), lk.t, .Start)
+                        put(mut v, "b", sheet.size_label(ver.size), .Fixed(90.0), .Fill, ui.StyleId.none(), lk.t, .Start)
+                        put(mut v, "c", if i == 0 { "newest" } else { "" }, .Fill, .Fill, ui.StyleId.none(), lk.tm, .Start)
+                    }
+                    v.on_click(sheet.input.Msg.Tool { op: "ver_sel", arg: "$i" })
+                }
+                if n > 10 { put(mut v, "more", "Versions ${first + 1} to ${std.num.min<u64>(n, first + 10)} of $n (Up and Down keys scroll)", .Fill, .Fixed(18.0), ui.StyleId.none(), lk.tm, .Start) }
+            }
+            v.row("foot", ui.Box { w: .Fill, h: .Fixed(30.0), gap: 8.0 }) { mut v =>
+                for b in [("ver_preview", "Preview", 84.0f32), ("ver_restore", "Restore", 84.0), ("ver_copy", "Save a copy…", 110.0)] {
+                    put(mut v, b.0, b.1, .Fixed(b.2), .Fixed(28.0), lk.btn, lk.t, .Center)
+                    v.on_click(sheet.input.Msg.Tool { op: b.0.clone(), arg: "" })
+                }
+                v.rect("gap", ui.Box { w: .Fill, h: .Fixed(4.0) })
+                put(mut v, "close", "Close", .Fixed(84.0), .Fixed(28.0), lk.ok, lk.t_ok, .Center)
+                v.on_click(sheet.input.Msg.Tool { op: "dlg_cancel", arg: "" })
+            }
+        }
+    }
+}
+
+/// The bar over a version shown read-only.
+priv fn preview_bar(mut v: ui.View<sheet.input.Msg>, s: sheet.input.State, pal: sheet.view.Pal) {
+    let bar = v.style(ui.Style { bg: .Some(rgb(255, 246, 219)), pad: ui.Insets.xy(10.0, 5.0) })
+    let btn = v.style(ui.Style { bg: .Some(rgb(255, 255, 255)), border_w: 1.0, border: .Some(rgb(218, 220, 224)), radius: 5.0, hover_bg: .Some(rgb(236, 240, 247)) })
+    let ok = v.style(ui.Style { bg: .Some(pal.accent), radius: 5.0 })
+    let t = v.style(ui.Style { color: .Some(pal.ink), font: ui.Font { size_pt: 12.0 } })
+    let t_ok = v.style(ui.Style { color: .Some(rgb(255, 255, 255)), font: ui.Font { size_pt: 12.0, face: ui.FACE_BOLD, explicit_face: true } })
+    v.row("pv", ui.Box { h: .Fixed(FIND_H), gap: 8.0, align: .Center, style: bar }) { mut v =>
+        put(mut v, "l", "Version of ${s.preview_label} (read-only)", .Fill, .Fixed(24.0), ui.StyleId.none(), t, .Start)
+        put(mut v, "copy", "Save a copy…", .Fixed(110.0), .Fixed(24.0), btn, t, .Center)
+        v.on_click(sheet.input.Msg.Tool { op: "ver_copy", arg: "" })
+        put(mut v, "back", "Back to current", .Fixed(120.0), .Fixed(24.0), btn, t, .Center)
+        v.on_click(sheet.input.Msg.Tool { op: "ver_back", arg: "" })
+        put(mut v, "restore", "Restore this version", .Fixed(150.0), .Fixed(24.0), ok, t_ok, .Center)
+        v.on_click(sheet.input.Msg.Tool { op: "ver_restore", arg: "" })
     }
 }

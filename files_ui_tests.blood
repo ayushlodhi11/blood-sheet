@@ -1,0 +1,134 @@
+namespace sheet.input
+
+priv fn op11(mut s: State, op: str) {
+    update(mut s, Msg.Tool { op: op.clone(), arg: "" })
+}
+
+priv fn cmd11(mut s: State, ch: u32) {
+    update(mut s, Msg.Key { key: .Char { ch }, mods: ui.Mods { cmd: true }, w: 1000.0, h: 600.0 })
+}
+
+priv fn edit11(mut s: State, text: str) {
+    update(mut s, Msg.Text { text: text.clone(), w: 1000.0, h: 600.0 })
+    update(mut s, Msg.Key { key: .Enter, mods: ui.Mods {}, w: 1000.0, h: 600.0 })
+}
+
+test "S11-3 autosave debounce: only the newest change's timer saves; it waits for dialogs and edits" {
+    let s = State {}
+    s.file = "/x/Book.xlsx"
+    edit11(mut s, "1")
+    assert s.sheet.dirty
+    // The host loop calls note_change after each change and starts a timer with the counter.
+    assert note_change(mut s)
+    let g1 = s.save_gen
+    edit11(mut s, "2")
+    assert note_change(mut s)
+    let g2 = s.save_gen
+    assert g2 == g1 + 1 && s.save_state == "edited"
+    assert autosave_ready(s, g1) == "stale" && autosave_ready(s, g2) == "go"
+    // Busy: a dialog, a cell being typed.
+    s.dlg = "format"
+    assert autosave_ready(s, g2) == "wait"
+    s.dlg = ""
+    update(mut s, Msg.Text { text: "3", w: 1000.0, h: 600.0 })
+    assert s.editing && autosave_ready(s, g2) == "wait"
+    update(mut s, Msg.Key { key: .Escape, mods: ui.Mods {}, w: 1000.0, h: 600.0 })
+    // Nothing to save, autosave off, no file, or an unconfirmed CSV: no save.
+    s.sheet.dirty = false
+    assert autosave_ready(s, g2) == "stale"
+    s.sheet.dirty = true
+    s.autosave = false
+    assert autosave_ready(s, g2) == "off" && !note_change(mut s)
+    s.autosave = true
+    s.file = ""
+    assert !note_change(mut s)
+    s.file = "/x/Book.csv"
+    assert !note_change(mut s)
+    s.csv_ok = true
+    assert note_change(mut s)
+}
+
+test "S11-2 leaving with changes asks Save / Don't save / Cancel; nothing to lose goes straight on" {
+    let s = State {}
+    // Clean: quit goes straight to the host.
+    leave(mut s, "quit")
+    assert s.dlg.is_empty() && s.want_file == "then" && s.ask_then == "quit"
+    s.want_file = ""
+    // An untitled workbook with changes asks; Cancel keeps everything.
+    edit11(mut s, "1")
+    leave(mut s, "quit")
+    assert s.dlg == "ask" && s.ask_kind == "save" && s.ask_text.contains("Untitled")
+    op11(mut s, "ask_cancel")
+    assert s.dlg.is_empty() && s.ask_then.is_empty() && s.want_file.is_empty() && s.sheet.dirty
+    // Save: the host saves (Save As for an untitled workbook) and then quits.
+    cmd11(mut s, 'n')
+    assert s.dlg == "ask" && s.ask_then == "new"
+    update(mut s, Msg.Key { key: .Enter, mods: ui.Mods {}, w: 1000.0, h: 600.0 })
+    assert s.dlg.is_empty() && s.want_file == "save_then"
+    s.want_file = ""
+    // Don't save.
+    cmd11(mut s, 'o')
+    op11(mut s, "ask_dont")
+    assert s.want_file == "then" && s.ask_then == "open"
+    s.want_file = ""
+    // Escape is Cancel.
+    leave(mut s, "quit")
+    update(mut s, Msg.Key { key: .Escape, mods: ui.Mods {}, w: 1000.0, h: 600.0 })
+    assert s.dlg.is_empty() && s.ask_then.is_empty()
+    // A saved file with autosave on: no question (the host saves first).
+    s.file = "/x/Book.xlsx"
+    leave(mut s, "quit")
+    assert s.dlg.is_empty() && s.want_file == "then"
+    // Autosave off: asks.
+    s.want_file = ""
+    s.autosave = false
+    leave(mut s, "quit")
+    assert s.dlg == "ask" && s.ask_text.contains("Book.xlsx")
+}
+
+test "S11-2 Cmd+S on a CSV file asks once: keep CSV or Save As .xlsx" {
+    let s = State {}
+    s.file = "/x/People.csv"
+    edit11(mut s, "1")
+    cmd11(mut s, 's')
+    assert s.dlg == "ask" && s.ask_kind == "csv" && s.want_file.is_empty()
+    op11(mut s, "ask_xlsx")
+    assert s.want_file == "save_as" && !s.csv_ok
+    s.want_file = ""
+    cmd11(mut s, 's')
+    op11(mut s, "ask_keep_csv")
+    assert s.csv_ok && s.want_file == "save"
+    s.want_file = ""
+    // Asked once.
+    cmd11(mut s, 's')
+    assert s.dlg.is_empty() && s.want_file == "save"
+}
+
+test "S11-4 File tab: versions need a saved file; the dialog picks with clicks and arrows" {
+    let s = State {}
+    let ops: Vec<str> = []
+    for b in ribbon_tools("file") { ops.push(b.2.clone()) }
+    assert ops.contains("file_new") && ops.contains("file_open") && ops.contains("file_save") && ops.contains("file_save_as") && ops.contains("versions_open") && ops.contains("autosave_toggle")
+    op11(mut s, "versions_open")
+    assert s.dlg == "ask" && s.ask_kind == "info" && s.want_file.is_empty()
+    op11(mut s, "dlg_ok")
+    assert s.dlg.is_empty()
+    s.file = "/x/Book.xlsx"
+    op11(mut s, "versions_open")
+    assert s.want_file == "versions"
+    s.want_file = ""
+    // As the host fills it:
+    s.ver_list = [Version { file: "a", label: "30 Dec 2026, 10:00:00", size: 10 }, Version { file: "b", label: "30 Dec 2026, 09:00:00", size: 9 }, Version { file: "c", label: "29 Dec 2026, 18:00:00", size: 8 }]
+    s.dlg = "versions"
+    update(mut s, Msg.Key { key: .Down, mods: ui.Mods {}, w: 1000.0, h: 600.0 })
+    update(mut s, Msg.Key { key: .Down, mods: ui.Mods {}, w: 1000.0, h: 600.0 })
+    update(mut s, Msg.Key { key: .Down, mods: ui.Mods {}, w: 1000.0, h: 600.0 })
+    assert s.ver_pick == 2
+    update(mut s, Msg.Tool { op: "ver_sel", arg: "1" })
+    assert s.ver_pick == 1
+    op11(mut s, "ver_restore")
+    assert s.want_file == "ver_restore"
+    s.want_file = ""
+    op11(mut s, "dlg_cancel")
+    assert s.dlg.is_empty()
+}

@@ -1,0 +1,254 @@
+/// Stage 11, the parts of saving that need no disk: the File tab, the question dialog
+/// (Save / Don't save / Cancel), autosave timing, the versions dialog and the read-only
+/// preview of a version. The host loop (`files.blood`, `main.blood`) does the disk work that
+/// `want_file` asks for.
+namespace sheet.input
+
+/// A kept version of the open file.
+pub struct Version {
+    pub file: str = ""
+    pub label: str = ""
+    pub size: u64 = 0
+}
+
+pub const READ_ONLY: str = "This version is read-only: Restore it, save a copy, or go back"
+
+pub fn file_tools() -> Vec<(str, str, str, f32)> {
+    [
+        ("new", "New", "file_new", 50.0), ("open", "Open…", "file_open", 62.0), ("save", "Save", "file_save", 52.0), ("saveas", "Save As…", "file_save_as", 80.0), ("|1", "", "", 9.0),
+        ("ver", "Browse versions…", "versions_open", 132.0), ("|2", "", "", 9.0),
+        ("auto", "Autosave", "autosave_toggle", 82.0),
+    ]
+}
+
+/// Whether a path is a CSV or TSV file (saved as text, one sheet, no formatting).
+pub fn is_text_file(path: str) -> bool {
+    let l = std.text.lower(path)
+    l.ends_with(".csv") || l.ends_with(".tsv") || l.ends_with(".txt")
+}
+
+/// Whether changes are saved over the open file by themselves.
+pub fn autosave_on(s: sheet.input.State) -> bool {
+    s.autosave && !s.file.is_empty() && (!is_text_file(s.file) || s.csv_ok) && s.preview is .None
+}
+
+/// Notes a change to the workbook: bumps the counter the autosave timer checks. Returns
+/// whether an autosave timer should start (the newest timer is the only one that saves).
+pub fn note_change(mut s: sheet.input.State) -> bool {
+    s.save_gen += 1
+    s.save_state = "edited"
+    autosave_on(s)
+}
+
+/// What an autosave timer for change `gen` should do: "stale" (a newer change has its own
+/// timer, or there is nothing to save), "off", "wait" (a dialog, an edit or a drag is under
+/// way: try again later), or "go".
+pub fn autosave_ready(s: sheet.input.State, gen: u64) -> str {
+    if gen != s.save_gen || !s.sheet.dirty { return "stale" }
+    if !autosave_on(s) { return "off" }
+    if !s.dlg.is_empty() || s.editing || s.renaming is .Some(_) || s.chart_drag is .Some(_) || s.fill_drag is .Some(_) || s.resizing is .Some(_) { return "wait" }
+    "go"
+}
+
+/// Whether leaving this workbook (close, quit, New, Open) must ask first.
+pub fn must_ask(s: sheet.input.State) -> bool {
+    s.sheet.dirty && !autosave_on(s)
+}
+
+/// Close, quit, New or Open: asks Save / Don't save / Cancel when changes would be lost,
+/// else hands `then` to the host loop (which saves first when autosave is on).
+pub fn leave(mut s: sheet.input.State, then: str) {
+    if must_ask(s) {
+        s.dlg = "ask"
+        s.ask_kind = "save"
+        s.ask_then = then.clone()
+        let name = if s.file.is_empty() { "Untitled" } else { sheet.base_name(s.file) }
+        s.ask_text = "Save the changes to $name?"
+        return
+    }
+    s.ask_then = then.clone()
+    s.want_file = "then"
+}
+
+/// A message with one OK button.
+pub fn info(mut s: sheet.input.State, text: str) {
+    s.dlg = "ask"
+    s.ask_kind = "info"
+    s.ask_text = text.clone()
+    s.ask_then = ""
+}
+
+/// File commands and the stage 11 dialogs; returns whether `op` was one of them.
+pub fn file_tool(mut s: sheet.input.State, op: str, arg: str) -> bool {
+    if op == "file_new" {
+        leave(mut s, "new")
+        return true
+    }
+    if op == "file_open" {
+        leave(mut s, "open")
+        return true
+    }
+    if op == "file_save" {
+        save_cmd(mut s)
+        return true
+    }
+    if op == "file_save_as" {
+        s.want_file = "save_as"
+        return true
+    }
+    if op == "autosave_toggle" {
+        s.autosave = !s.autosave
+        s.want_file = "settings"
+        s.status = if s.autosave { "Autosave is on: changes to a saved file are saved a few seconds after you stop" } else { "Autosave is off: save with Cmd+S" }
+        return true
+    }
+    if op == "versions_open" {
+        if s.file.is_empty() {
+            info(mut s, "Versions are kept for workbooks saved on disk. Save this workbook first.")
+        } else {
+            s.want_file = "versions"
+        }
+        return true
+    }
+    if op == "ver_sel" {
+        let i = std.f64.trunc(sheet.formula.parse_number(arg) ?? 0.0).to_u64()
+        if i < s.ver_list.len() { s.ver_pick = i }
+        return true
+    }
+    if op == "ver_preview" || op == "ver_restore" || op == "ver_copy" {
+        if s.preview is .None && s.ver_pick >= s.ver_list.len() { return true }
+        s.want_file = op.clone()
+        return true
+    }
+    if op == "ver_back" {
+        end_preview(mut s)
+        s.status = "Back to the current workbook"
+        return true
+    }
+    if op == "ask_save" || op == "ask_dont" || op == "ask_cancel" || op == "ask_keep_csv" || op == "ask_xlsx" {
+        ask_answer(mut s, op)
+        return true
+    }
+    let ours = s.dlg == "ask" || s.dlg == "versions"
+    if ours && op == "dlg_cancel" {
+        if s.dlg == "ask" { ask_answer(mut s, "ask_cancel") } else { s.dlg = "" }
+        return true
+    }
+    if ours && op == "dlg_ok" {
+        if s.dlg == "versions" { s.dlg = "" }
+        else if s.ask_kind == "save" { ask_answer(mut s, "ask_save") }
+        else if s.ask_kind == "csv" { ask_answer(mut s, "ask_keep_csv") }
+        else { s.dlg = "" }
+        return true
+    }
+    false
+}
+
+/// Cmd+S: Save As for a new workbook; for a CSV file, asks once whether to keep CSV.
+pub fn save_cmd(mut s: sheet.input.State) {
+    if s.file.is_empty() {
+        s.want_file = "save_as"
+        return
+    }
+    if is_text_file(s.file) && !s.csv_ok {
+        s.dlg = "ask"
+        s.ask_kind = "csv"
+        s.ask_then = ""
+        s.ask_text = "${sheet.base_name(s.file)} is a CSV file: it keeps only the values of the active sheet. Formatting and other sheets are not saved in it."
+        return
+    }
+    s.want_file = "save"
+}
+
+priv fn ask_answer(mut s: sheet.input.State, op: str) {
+    s.dlg = ""
+    if op == "ask_cancel" {
+        s.ask_then = ""
+        s.status = "Cancelled"
+    } else if op == "ask_save" {
+        s.want_file = "save_then"
+    } else if op == "ask_dont" {
+        s.want_file = "then"
+    } else if op == "ask_keep_csv" {
+        s.csv_ok = true
+        s.want_file = "save"
+    } else if op == "ask_xlsx" {
+        s.want_file = "save_as"
+    }
+}
+
+/// Shows a version read-only in place of the workbook, which is kept to go back to.
+pub fn begin_preview(mut s: sheet.input.State, move version: sheet.model.Sheet, label: str, file: str) {
+    s.editing = false
+    s.dlg = ""
+    s.menu = ""
+    if s.preview is .None {
+        let current = std.mem.replace(mut s.sheet, move version)
+        s.preview = .Some(move current)
+    } else {
+        s.sheet = move version
+    }
+    s.preview_label = label.clone()
+    s.preview_file = file.clone()
+    s.cur = sheet.model.Addr { row: 0, col: 0 }
+    s.ext = s.cur
+    s.top = 0
+    s.left = 0
+    s.chart_sel = .None
+    s.status = "Showing the version of $label, read-only"
+}
+
+pub fn end_preview(mut s: sheet.input.State) {
+    let back = std.mem.replace(mut s.preview, Option<sheet.model.Sheet>.None)
+    if back is .Some(sh) {
+        s.sheet = move sh
+        s.editing = false
+        s.cur = sheet.model.Addr { row: 0, col: 0 }
+        s.ext = s.cur
+        s.top = 0
+        s.left = 0
+        s.chart_sel = .None
+        if s.sheet.active >= s.sheet.tabs.len() { s.sheet.active = 0 }
+    }
+    s.preview_label = ""
+    s.preview_file = ""
+}
+
+/// Tools that only look: allowed on a read-only version.
+priv fn looking_tool(op: str) -> bool {
+    op == "ribbon" || op == "menu" || op == "copy" || op == "find_bar" || op == "find_next" || op == "find_prev" || op == "find_field" || op == "find_case" || op == "find_whole" || op == "find_in" || op == "gridlines" || op == "show_formulas" || op == "select_all" || op == "dlg_cancel" || op == "dlg_ok" || op == "sheet_left" || op == "sheet_right"
+}
+
+/// Messages while a version is shown: moving around, copying and finding work; anything
+/// that would change it is refused (and undone, should a press or drag change something).
+pub fn preview_update(mut s: sheet.input.State, move msg: sheet.input.Msg) {
+    if msg is .Key { key, .. } {
+        if key is .Escape && s.dlg.is_empty() && s.menu.is_empty() && !s.find {
+            end_preview(mut s)
+            s.status = "Back to the current workbook"
+            return
+        }
+    }
+    let typing = msg is .Text { .. } || msg is .Paste { .. } || msg is .Context { .. } || msg is .TabContext { .. }
+    let key_ok = if msg is .Key { key, mods, .. } {
+        if mods.cmd { key is .Char { ch } && (ch == 'c' || ch == 'a' || ch == 'f') }
+        else { key is .Up || key is .Down || key is .Left || key is .Right || key is .PageUp || key is .PageDown || key is .Home || key is .End || key is .Tab || key is .Enter || key is .Escape }
+    } else { true }
+    let tool_ok = if msg is .Tool { op, .. } { looking_tool(op) } else { true }
+    let find_typing = s.find && (msg is .Text { .. } || msg is .Key { .. })
+    if !find_typing && (typing || !key_ok || !tool_ok) {
+        s.status = READ_ONLY
+        return
+    }
+    let rev = s.sheet.history.rev
+    let was_dirty = s.sheet.dirty
+    s.sheet.begin("Preview")
+    step(mut s, move msg)
+    s.sheet.end()
+    if s.editing { cancel(mut s) }
+    if s.sheet.history.rev != rev {
+        let _undone = s.sheet.undo()
+        s.status = READ_ONLY
+    }
+    s.sheet.dirty = was_dirty
+}

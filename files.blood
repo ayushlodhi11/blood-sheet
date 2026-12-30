@@ -1,0 +1,573 @@
+/// Safe saving, version history and settings (stage 11).
+///
+/// Versions live in `<app dir>/versions/<key of the file's path>/<stamp>.<ext>`, where the
+/// app dir is `~/Library/Application Support/blood-sheet`. Before a save writes over a file,
+/// the file on disk is copied there; old versions are pruned (50 per file, 200 MB in all).
+namespace sheet
+
+pub const VERSIONS_PER_FILE: u64 = 50
+pub const VERSIONS_TOTAL_BYTES: u64 = 209715200
+/// Autosaves keep a version at most this often (manual saves always keep one).
+pub const AUTOSAVE_SNAPSHOT_NS: u64 = 120000000000
+/// Quiet time after the last change before an autosave.
+pub const AUTOSAVE_DELAY_MS: u64 = 3000
+
+/// A short, stable folder name for a file path (FNV-1a, 16 hex digits).
+pub fn path_key(path: str) -> str {
+    let h = std.hash.fnv1a(std.bytes.of_str(path).view_of())
+    let digits = "0123456789abcdef"
+    let out = ""
+    let k: u64 = 16
+    while k > 0 {
+        k -= 1
+        let d = (h >> (k * 4)) & 15
+        out.push(digits[d..d + 1].clone())
+    }
+    out
+}
+
+pub fn versions_dir(root: str, path: str) -> str { "$root/${path_key(path)}" }
+
+priv fn pad(n: i64, width: u64) -> str {
+    let t = "$n"
+    while t.len() < width { t = "0$t" }
+    t
+}
+
+/// A version's file name stem from a local date and time: "2026-12-30_09-48-25-123".
+pub fn stamp_name(dt: std.time.DateTime) -> str {
+    let ms = dt.time.nano.to_i64() / 1000000
+    "${pad(dt.date.year.to_i64(), 4)}-${pad(dt.date.month.to_i64(), 2)}-${pad(dt.date.day.to_i64(), 2)}_${pad(dt.time.hour.to_i64(), 2)}-${pad(dt.time.minute.to_i64(), 2)}-${pad(dt.time.second.to_i64(), 2)}-${pad(ms, 3)}"
+}
+
+/// "30 Dec 2026, 09:48:25" from a stamp name ("" stays as it is when it does not parse).
+pub fn stamp_label(name: str) -> str {
+    let p = name.split("_")
+    if p.len() < 2 { return name.clone() }
+    let d = p[0].split("-")
+    let t = p[1].split("-")
+    if d.len() < 3 || t.len() < 3 { return name.clone() }
+    let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+    let m = std.f64.trunc(sheet.formula.parse_number(d[1]) ?? 1.0).to_u64()
+    let mon = if m >= 1 && m <= 12 { months[m - 1].clone() } else { d[1].clone() }
+    let day = std.f64.trunc(sheet.formula.parse_number(d[2]) ?? 1.0).to_u64()
+    "$day $mon ${d[0]}, ${t[0]}:${t[1]}:${t[2]}"
+}
+
+/// A size as "12 KB" or "1.4 MB".
+pub fn size_label(n: u64) -> str {
+    if n < 1024 { return "$n bytes" }
+    if n < 1048576 { return "${(n + 512) / 1024} KB" }
+    let tenths = (n * 10 + 524288) / 1048576
+    "${tenths / 10}.${tenths % 10} MB"
+}
+
+/// Writes bytes next to `path` under a hidden temporary name, then renames it over `path`,
+/// so the file is never half written.
+pub fn write_atomic(path: str, bytes: Vec<u8>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let parts = path.split("/")
+    let base = parts[parts.len() - 1].clone()
+    let dir = if parts.len() > 1 { path[0..path.len() - base.len()].clone() } else { "" }
+    let tmp = "$dir.$base.saving"
+    std.sys.Fs.write(tmp, bytes)?
+    match try std.sys.Fs.rename(tmp, path) {
+        .Ok(_) => {}
+        .Err(e) => {
+            let _gone = try std.sys.Fs.remove(tmp)
+            fail e
+        }
+    }
+}
+
+/// The extension of a path, with its dot (".xlsx"), or "".
+pub fn ext_of(path: str) -> str {
+    let b = base_name(path)
+    let i = b.len()
+    while i > 0 {
+        i -= 1
+        if b.byte(i) == '.' { return std.text.lower(b[i..].clone()) }
+    }
+    ""
+}
+
+/// Version files of a path, newest first: (full path, stem, size).
+pub fn version_files(root: str, path: str) -> Vec<(str, str, u64)> needs { std.sys.Fs } {
+    dir_versions(versions_dir(root, path))
+}
+
+priv fn dir_versions(dir: str) -> Vec<(str, str, u64)> needs { std.sys.Fs } {
+    let out: Vec<(str, str, u64)> = []
+    let .Ok(entries) = try std.sys.Fs.list(dir) else { return out }
+    let names: Vec<str> = []
+    for e in entries {
+        if e.name.starts_with(".") || e.name == "source.txt" { continue }
+        names.push(e.name.clone())
+    }
+    names.sort()
+    let k = names.len()
+    while k > 0 {
+        k -= 1
+        let full = "$dir/${names[k]}"
+        let size = if (try std.sys.Fs.stat(full)) is .Ok(st) { st.len } else { 0 }
+        let n = names[k]
+        let stem = if ext_of(n).is_empty() { n.clone() } else { n[0..n.len() - ext_of(n).len()].clone() }
+        out.push((full, stem, size))
+    }
+    out
+}
+
+/// Copies the file now at `path` into its versions folder as `<stamp><ext>`, unless it is the
+/// same as the newest version. Returns whether a version was kept. Prunes afterwards.
+pub fn snapshot(root: str, path: str, stamp: str) -> bool needs { std.sys.Fs } {
+    if root.is_empty() { return false }
+    let .Ok(data) = try std.sys.Fs.read(path) else { return false }
+    let dir = versions_dir(root, path)
+    if (try std.sys.Fs.make_dir_all(dir)) is .Err(_) { return false }
+    let have = dir_versions(dir)
+    if have.len() > 0 {
+        if (try std.sys.Fs.read(have[0].0)) is .Ok(last) {
+            if last == data { return false }
+        }
+    }
+    // Two saves in the same millisecond keep both.
+    let name = "$stamp${ext_of(path)}"
+    let n: u64 = 1
+    while (try std.sys.Fs.exists("$dir/$name")) is .Ok(true) {
+        n += 1
+        name = "$stamp-$n${ext_of(path)}"
+    }
+    if (try write_atomic("$dir/$name", data)) is .Err(_) { return false }
+    if (try std.sys.Fs.exists("$dir/source.txt")) is .Ok(false) {
+        let _src = try std.sys.Fs.write("$dir/source.txt", std.bytes.of_str("$path\n"))
+    }
+    prune(root, dir)
+    true
+}
+
+/// Keeps the newest VERSIONS_PER_FILE versions in `dir`, then removes the oldest versions of
+/// any file until all of them fit in VERSIONS_TOTAL_BYTES.
+pub fn prune(root: str, dir: str) needs { std.sys.Fs } {
+    prune_to(root, dir, VERSIONS_PER_FILE, VERSIONS_TOTAL_BYTES)
+}
+
+pub fn prune_to(root: str, dir: str, per_file: u64, total: u64) needs { std.sys.Fs } {
+    let mine = dir_versions(dir)
+    for i in per_file..mine.len() { let _gone = try std.sys.Fs.remove(mine[i].0) }
+    // Every version of every file: (stem, full path, size); stems sort by time.
+    let all: Vec<(str, str, u64)> = []
+    let sum: u64 = 0
+    let .Ok(dirs) = try std.sys.Fs.list(root) else { return }
+    for d in dirs {
+        if d.name.starts_with(".") { continue }
+        for v in dir_versions("$root/${d.name}") {
+            sum += v.2
+            all.push((v.1.clone(), v.0.clone(), v.2))
+        }
+    }
+    if sum <= total { return }
+    all.sort_by { a, b => a.0.cmp(b.0) }
+    for v in all {
+        if sum <= total { break }
+        if (try std.sys.Fs.remove(v.1)) is .Ok(_) { sum -= v.2 }
+    }
+}
+
+/// Reads the settings file ("autosave=off" turns autosave off).
+pub fn load_settings(mut s: sheet.input.State) needs { std.sys.Fs } {
+    if s.app_dir.is_empty() { return }
+    let got: Option<str> = try std.sys.Fs.read_text("${s.app_dir}/settings.txt")
+    let text = got ?? { return }
+    for line in text.split("\n") {
+        if line.trim() == "autosave=off" { s.autosave = false }
+        if line.trim() == "autosave=on" { s.autosave = true }
+    }
+}
+
+pub fn save_settings(s: sheet.input.State) needs { std.sys.Fs } {
+    if s.app_dir.is_empty() { return }
+    let _made = try std.sys.Fs.make_dir_all(s.app_dir)
+    let _w = try write_atomic("${s.app_dir}/settings.txt", std.bytes.of_str("autosave=${if s.autosave { "on" } else { "off" }}\n"))
+}
+
+pub const XLS_MESSAGE: str = "Old .xls files aren't supported yet — save as .xlsx in your spreadsheet app"
+
+/// Whether a path names a file the app opens (or explains): .xlsx, .xlsm, .csv, .tsv, .txt, .xls.
+pub fn openable(path: str) -> bool {
+    let e = ext_of(path)
+    e == ".xlsx" || e == ".xlsm" || e == ".csv" || e == ".tsv" || e == ".txt" || e == ".xls"
+}
+
+/// Window title: "book.xlsx — Saved", "book.xlsx — Saving…", "● book.xlsx — Edited".
+pub fn title_text(s: sheet.input.State) -> str {
+    let name = if s.preview is .Some(_) { "Version of ${s.preview_label}" } else if s.file.is_empty() { "Untitled" } else { base_name(s.file) }
+    if s.preview is .Some(_) { return "$name (read-only) — $TITLE" }
+    if s.save_state == "saving" { return "$name — Saving…" }
+    if s.save_state == "failed" { return "● $name — Not saved" }
+    if s.sheet.dirty { return "● $name — Edited" }
+    if s.save_state == "saved" { return "$name — Saved" }
+    "$name — $TITLE"
+}
+
+/// Opens a workbook into the window, replacing the one shown.
+pub fn open_file(mut s: sheet.input.State, path: str) needs { std.sys.Fs } {
+    if ext_of(path) == ".xls" {
+        sheet.input.info(mut s, XLS_MESSAGE)
+        s.status = XLS_MESSAGE
+        return
+    }
+    let data = std.sys.Fs.read(path) ?? {
+        s.status = "Cannot read ${base_name(path)}"
+        return
+    }
+    let same = path == s.file
+    if is_csv(path) {
+        let made = sheet.model.csv_sheet(std.text.from_utf8_lossy(data.view_of()), stem(path), s.sheet.engine.cache.now)
+        opened(mut s, move made.0, path, same)
+        let d = made.1
+        let dn = if d == ';' { "semicolons" } else if d == '\t' { "tabs" } else if d == '|' { "bars" } else { "commas" }
+        s.status = "Opened ${base_name(path)}: ${s.sheet.count()} cells, split at $dn"
+        return
+    }
+    let fresh = sheet.model.Sheet.new()
+    fresh.engine.cache.now = s.sheet.engine.cache.now
+    match try sheet.xlsx.open_bytes(mut fresh, data) {
+        .Ok(_) => {}
+        .Err(e) => {
+            s.status = "Cannot open ${base_name(path)}: ${e.what}"
+            return
+        }
+    }
+    opened(mut s, move fresh, path, same)
+    let n = s.sheet.tabs.len()
+    s.status = "Opened ${base_name(path)}: $n sheet${if n == 1 { "" } else { "s" }}, ${s.sheet.count()} cells"
+    if !s.sheet.doc.notice.is_empty() { s.status = "${s.status}. ${s.sheet.doc.notice}" }
+}
+
+priv fn opened(mut s: sheet.input.State, move book: sheet.model.Sheet, path: str, same: bool) {
+    sheet.input.end_preview(mut s)
+    s.editing = false
+    s.sheet = move book
+    s.file = path.clone()
+    s.overwrite_ok = false
+    if !same { s.csv_ok = false }
+    s.save_state = ""
+    s.dlg = ""
+    sheet.input.select_tab(mut s, 0)
+}
+
+/// A new, empty workbook in the window.
+pub fn new_book(mut s: sheet.input.State) {
+    let now = s.sheet.engine.cache.now
+    sheet.input.end_preview(mut s)
+    s.sheet = sheet.model.Sheet.new()
+    s.sheet.engine.set_now(now)
+    s.file = ""
+    s.editing = false
+    s.save_state = ""
+    s.csv_ok = false
+    s.overwrite_ok = false
+    sheet.input.select_tab(mut s, 0)
+    s.status = "New workbook"
+}
+
+/// The local time as a version stamp.
+priv fn now_stamp() -> (str, u64) needs { std.sys.Clock } {
+    let ns = std.time.wall_ns()
+    let t = std.time.Timestamp { ns }
+    let .Ok(dt) = try std.time.local(t) else { return ("$ns", ns.to_u64()) }
+    (stamp_name(dt), ns.to_u64())
+}
+
+/// Writes the workbook to `path` (CSV for .csv/.tsv names), keeping a version of what was
+/// there first. Autosaves keep a version at most every two minutes. Returns whether it worked.
+pub fn write_book(mut s: sheet.input.State, path: str, auto: bool) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    let text = is_csv(path)
+    let bytes = if text {
+        let delim: u8 = if std.text.lower(path).ends_with(".tsv") { '\t' } else { ',' }
+        std.bytes.of_str(s.sheet.csv_text(delim))
+    } else {
+        sheet.xlsx.save_bytes(s.sheet)
+    }
+    if !s.app_dir.is_empty() && (try std.sys.Fs.exists(path)) is .Ok(true) {
+        let (stamp, now) = now_stamp()
+        if !auto || s.last_snap_ns == 0 || now - s.last_snap_ns >= AUTOSAVE_SNAPSHOT_NS {
+            if snapshot("${s.app_dir}/versions", path, stamp) { s.last_snap_ns = now }
+        }
+    }
+    match try write_atomic(path, bytes) {
+        .Ok(_) => {
+            s.file = path.clone()
+            s.sheet.dirty = false
+            s.save_state = "saved"
+            true
+        }
+        .Err(_) => {
+            s.save_state = "failed"
+            s.status = "Cannot save ${base_name(path)}"
+            false
+        }
+    }
+}
+
+/// Cmd+S (ask = false) and Save As (ask = true).
+pub fn save_file(mut s: sheet.input.State, ask: bool) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let path = s.file.clone()
+    if ask || path.is_empty() {
+        // A CSV file is offered as .xlsx, which keeps formatting and every sheet.
+        let suggested = if path.is_empty() { "Untitled.xlsx" } else if is_csv(path) { "${stem(path)}.xlsx" } else { base_name(path) }
+        path = pick_path(s, "POSIX path of (choose file name with prompt \"Save as .xlsx (or end the name with .csv for CSV)\" default name \"$suggested\")")
+        if path.is_empty() { return }
+        if !std.text.lower(path).ends_with(".xlsx") && !is_csv(path) { path.push(".xlsx") }
+        if is_csv(path) { s.csv_ok = true }
+    }
+    commit_edit(mut s)
+    if is_csv(path) {
+        if write_book(mut s, path, false) {
+            let n = s.sheet.tabs.len()
+            s.status = "Saved ${base_name(path)} as CSV: only the active sheet's values${if n > 1 { " (other sheets not saved)" } else { "" }}; formatting is not kept"
+        }
+        return
+    }
+    // Saving over the opened file when it holds parts we only carry along: say so once.
+    if path == s.file && !s.sheet.doc.notice.is_empty() && !s.overwrite_ok {
+        s.overwrite_ok = true
+        s.status = "${s.sheet.doc.notice}. They are written back unchanged. Press Cmd+S again to save over ${base_name(path)}."
+        return
+    }
+    if write_book(mut s, path, false) { s.status = "Saved ${base_name(path)}" }
+}
+
+/// Starts another window of the app on `path` (used when this window has unsaved changes).
+priv fn spawn_window(mut s: sheet.input.State, path: str) needs { std.sys.Process } {
+    // Screenshots and tests never start windows.
+    if !s.demo_shot.is_empty() {
+        s.status = "Would open ${base_name(path)} in a new window"
+        return
+    }
+    let .Ok(bin) = try std.sys.Process.self_path() else {
+        s.status = "Cannot open ${base_name(path)} in a new window"
+        return
+    }
+    let c = std.sys.command("/bin/sh")
+    std.sys.arg(mut c, "-c")
+    std.sys.arg(mut c, "\"$$0\" \"$$1\" > /dev/null 2>&1 &")
+    std.sys.arg(mut c, bin)
+    std.sys.arg(mut c, path)
+    match try std.sys.Process.run_status(c) {
+        .Ok(_) => s.status = "Opened ${base_name(path)} in a new window"
+        .Err(_) => s.status = "Cannot open ${base_name(path)} in a new window"
+    }
+}
+
+/// A dropped (or handed over) file: opens here, saving first when autosave is on; with
+/// changes that would be lost, it opens in a new window instead.
+pub fn open_dropped(mut s: sheet.input.State, path: str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    if !openable(path) {
+        sheet.input.info(mut s, "${base_name(path)} is not a spreadsheet the app opens: drop .xlsx, .csv or .tsv files.")
+        return
+    }
+    if ext_of(path) == ".xls" {
+        open_file(mut s, path)
+        return
+    }
+    if s.sheet.dirty {
+        if sheet.input.autosave_on(s) {
+            let here = s.file.clone()
+            if !write_book(mut s, here, true) { return }
+        } else {
+            spawn_window(mut s, path)
+            return
+        }
+    }
+    open_file(mut s, path)
+}
+
+/// Takes the files the drop helper handed over since the last look.
+pub fn poll_drops(mut s: sheet.input.State) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    if s.drop_file.is_empty() { return }
+    if (try std.sys.Fs.exists(s.drop_file)) is .Ok(false) { return }
+    let taken = "${s.drop_file}.taken"
+    if (try std.sys.Fs.rename(s.drop_file, taken)) is .Err(_) { return }
+    let data = std.sys.Fs.read(taken) ?? { return }
+    let text = std.text.from_utf8_lossy(data.view_of())
+    let _gone = try std.sys.Fs.remove(taken)
+    let paths: Vec<str> = []
+    for line in text.split("\n") {
+        if !line.trim().is_empty() { paths.push(line.trim().clone()) }
+    }
+    if paths.is_empty() { return }
+    // While a dialog is open the first file opens in a new window too.
+    if !s.dlg.is_empty() { spawn_window(mut s, paths[0]) } else { open_dropped(mut s, paths[0]) }
+    for k in 1..paths.len() { spawn_window(mut s, paths[k]) }
+}
+
+/// Tool messages the host loop answers itself; returns whether `op` was one.
+pub fn host_tool(mut s: sheet.input.State, op: str, arg: str, mut cmds: ui.Cmds<sheet.input.Msg>) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let gen = std.f64.trunc(sheet.formula.parse_number(arg) ?? 0.0).to_u64()
+    if op == "autosave" || op == "autosave_do" {
+        let r = sheet.input.autosave_ready(s, gen)
+        if r == "wait" {
+            cmds.after(std.time.millis(1000), sheet.input.Msg.Tool { op: "autosave", arg: "$gen" })
+        } else if r == "go" && op == "autosave" {
+            // Show "Saving…" for a frame, then write.
+            s.save_state = "saving"
+            cmds.after(std.time.millis(30), sheet.input.Msg.Tool { op: "autosave_do", arg: "$gen" })
+        } else if r == "go" {
+            let here = s.file.clone()
+            let _ok = write_book(mut s, here, true)
+        } else if s.save_state == "saving" {
+            s.save_state = if s.sheet.dirty { "edited" } else { "saved" }
+        }
+        return true
+    }
+    if op == "drop_poll" {
+        poll_drops(mut s)
+        file_requests(mut s, mut cmds)
+        return true
+    }
+    if op == "close_req" || op == "quit_req" {
+        if s.dlg == "ask" && s.ask_then == "quit" { return true }
+        if s.preview is .Some(_) { sheet.input.end_preview(mut s) }
+        sheet.input.leave(mut s, "quit")
+        file_requests(mut s, mut cmds)
+        return true
+    }
+    false
+}
+
+/// What `leave` decided, after Save or Don't save.
+priv fn then(mut s: sheet.input.State, mut cmds: ui.Cmds<sheet.input.Msg>) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let next = std.mem.replace(mut s.ask_then, "")
+    // Autosave on: changes are saved, not dropped.
+    if s.sheet.dirty && sheet.input.autosave_on(s) {
+        let here = s.file.clone()
+        if !write_book(mut s, here, true) { return }
+    }
+    if next == "quit" {
+        cmds.quit()
+    } else if next == "new" {
+        new_book(mut s)
+    } else if next == "open" {
+        let path = pick_path(s, "POSIX path of (choose file with prompt \"Open a spreadsheet\" of type {\"org.openxmlformats.spreadsheetml.sheet\", \"xlsx\", \"public.comma-separated-values-text\", \"csv\", \"public.tab-separated-values-text\", \"tsv\", \"com.microsoft.excel.xls\", \"xls\"})")
+        if !path.is_empty() { open_file(mut s, path) }
+    } else if next.starts_with("open:") {
+        open_file(mut s, next[5..].clone())
+    }
+}
+
+/// Disk work the last update asked for in `want_file`.
+pub fn file_requests(mut s: sheet.input.State, mut cmds: ui.Cmds<sheet.input.Msg>) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let want = std.mem.replace(mut s.want_file, "")
+    if want.is_empty() { return }
+    if want == "save" || want == "save_as" {
+        save_file(mut s, want == "save_as")
+    } else if want == "save_then" {
+        save_file(mut s, s.file.is_empty())
+        if !s.sheet.dirty { then(mut s, mut cmds) } else { s.ask_then = "" }
+    } else if want == "then" {
+        then(mut s, mut cmds)
+    } else if want == "settings" {
+        save_settings(s)
+    } else if want == "versions" {
+        list_versions(mut s)
+    } else if want == "ver_preview" {
+        preview_version(mut s)
+    } else if want == "ver_restore" {
+        restore_version(mut s)
+    } else if want == "ver_copy" {
+        copy_version(mut s)
+    }
+}
+
+/// Fills the versions dialog.
+pub fn list_versions(mut s: sheet.input.State) needs { std.sys.Fs } {
+    s.ver_list = []
+    for v in version_files("${s.app_dir}/versions", s.file) {
+        s.ver_list.push(sheet.input.Version { file: v.0.clone(), label: stamp_label(v.1), size: v.2 })
+    }
+    s.ver_pick = 0
+    if s.ver_list.is_empty() {
+        sheet.input.info(mut s, "No versions of ${base_name(s.file)} yet. A version is kept each time a save writes over the file.")
+        return
+    }
+    s.dlg = "versions"
+}
+
+/// Reads a version file into a workbook (xlsx, or CSV by its extension).
+priv fn read_version(s: sheet.input.State, file: str) -> Option<sheet.model.Sheet> needs { std.sys.Fs } {
+    let .Ok(data) = try std.sys.Fs.read(file) else { return .None }
+    if is_csv(file) {
+        let made = sheet.model.csv_sheet(std.text.from_utf8_lossy(data.view_of()), stem(s.file), s.sheet.engine.cache.now)
+        return .Some(move made.0)
+    }
+    let fresh = sheet.model.Sheet.new()
+    fresh.engine.cache.now = s.sheet.engine.cache.now
+    if (try sheet.xlsx.open_bytes(mut fresh, data)) is .Err(_) { return .None }
+    .Some(move fresh)
+}
+
+/// The version the versions commands act on: the one shown, else the one picked.
+priv fn chosen_version(s: sheet.input.State) -> (str, str) {
+    if s.preview is .Some(_) { return (s.preview_file.clone(), s.preview_label.clone()) }
+    if s.ver_pick < s.ver_list.len() { return (s.ver_list[s.ver_pick].file.clone(), s.ver_list[s.ver_pick].label.clone()) }
+    ("", "")
+}
+
+pub fn preview_version(mut s: sheet.input.State) needs { std.sys.Fs } {
+    let (file, label) = chosen_version(s)
+    if file.is_empty() { return }
+    let book = read_version(s, file) ?? {
+        s.status = "Cannot read the version of $label"
+        return
+    }
+    sheet.input.begin_preview(mut s, move book, label, file)
+}
+
+/// Puts a version back as the file: the workbook as it is now is saved and kept as a
+/// version first, so a restore can itself be undone from the list.
+pub fn restore_version(mut s: sheet.input.State) needs { std.sys.Fs, std.sys.Clock } {
+    let (file, label) = chosen_version(s)
+    if file.is_empty() || s.file.is_empty() { return }
+    let .Ok(data) = try std.sys.Fs.read(file) else {
+        s.status = "Cannot read the version of $label"
+        return
+    }
+    sheet.input.end_preview(mut s)
+    s.dlg = ""
+    let path = s.file.clone()
+    if s.sheet.dirty {
+        if !write_book(mut s, path, false) { return }
+    }
+    let (stamp, now) = now_stamp()
+    if snapshot("${s.app_dir}/versions", path, stamp) { s.last_snap_ns = now }
+    if (try write_atomic(path, data)) is .Err(_) {
+        s.status = "Cannot write ${base_name(path)}"
+        return
+    }
+    open_file(mut s, path)
+    s.save_state = "saved"
+    s.status = "Restored the version of $label. The workbook as it was is kept in Browse versions."
+}
+
+pub fn copy_version(mut s: sheet.input.State) needs { std.sys.Fs, std.sys.Process } {
+    let (file, label) = chosen_version(s)
+    if file.is_empty() { return }
+    let tag = label.replace(":", ".").replace(",", "")
+    let path = pick_path(s, "POSIX path of (choose file name with prompt \"Save a copy of this version\" default name \"${stem(s.file)} ($tag)${ext_of(file)}\")")
+    if path.is_empty() { return }
+    let .Ok(data) = try std.sys.Fs.read(file) else {
+        s.status = "Cannot read the version of $label"
+        return
+    }
+    match try write_atomic(path, data) {
+        .Ok(_) => s.status = "Saved a copy of the version of $label as ${base_name(path)}"
+        .Err(_) => s.status = "Cannot write ${base_name(path)}"
+    }
+}
+
+/// The file dialog (an AppleScript chooser), or "" in screenshot mode, where no dialog may
+/// appear (tests and screenshots run in the background).
+pub fn pick_path(s: sheet.input.State, script: str) -> str needs { std.sys.Process } {
+    if !s.demo_shot.is_empty() { return "" }
+    ask_path(script)
+}

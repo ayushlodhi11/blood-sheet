@@ -56,6 +56,23 @@ The new functions are checked by `formula_more_tests.blood` against documented e
 - openpyxl style check: 1,558 of 1,558 cell styles equal (100%); layout equal in 5 of 5; edits 5 of 5
 - none of these files contains formulas, so FORMULA and EDIT are n/a for them
 
+## Stage 11 checks (`blood test`, 118 tests)
+
+| SPEC | What | How it is checked | Result |
+|---|---|---|---|
+| S11-1 | drop .xlsx / .csv / .tsv on the window, the Finder or Dock icon; .xls explained, not opened; a window with unsaved changes opens the drop in a new window | `files_tests.blood` (hand-over file, .xls message, non-spreadsheet refused); the helper's log shows it loaded, registered the window and installed the open-documents handler | pass; a drag by hand from Finder UNPROVEN (no windows during tests) |
+| S11-2 | untitled Cmd+S asks Save As; close, quit, New and Open with changes ask Save / Don't save / Cancel; CSV asks once (keep CSV or .xlsx) | `files_ui_tests.blood`; screenshot of Cmd+Q through the window host's quit event | pass |
+| S11-3 | autosave 3 s after the last change, newest timer only, waits for dialogs and edits, atomic write, title states, toggle kept in settings | `files_ui_tests.blood` (debounce), `files_tests.blood` (atomic write, settings, titles) | pass |
+| S11-4 | versions before each save (autosave: one per 2 min), 50 a file and 200 MB in all, browse, read-only preview, restore kept as a version, save a copy | `files_tests.blood` (dedupe, order, pruning per file and in all, restore); `docs/stage11.png` | pass |
+| S11-5 | CONTRIBUTING.md, CODE_OF_CONDUCT.md, issue and PR templates | files present | pass |
+| S11-6 | 1.0.0-beta.1 zip (ad-hoc signed), SHA-256 file, release notes | `scripts/make-app.sh`; `codesign --verify --deep --strict` | pass |
+| S11-7 | no regressions | 118 tests; harness 610/610 public (11 files), 1558/1558 private (5 files), 0 reopen problems; style check 624/624 and 11/11 public, 1558/1558 and 5/5 private | pass |
+| S11-8 | tests run in the background | `scripts/test-all.sh`; a window count of the process during a screenshot run found 0 windows | pass |
+
+Release build: app 3.8 MB on disk, `BloodSheet-1.0.0-beta.1-macos-arm64.zip` 1.9 MB
+(1,980,281 bytes). The SHA-256 changes with every rebuild (zip timestamps); the release's
+`.sha256` file is the one to check against.
+
 ## Stage 10 checks (`blood test`, 106 tests)
 
 | SPEC | What | How it is checked | Result |

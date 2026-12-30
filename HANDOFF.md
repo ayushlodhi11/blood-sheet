@@ -1,4 +1,32 @@
-# Handoff: stage 10 (basic charts)
+# Handoff: stage 11 (drops, save flow, autosave, versions, release 1.0.0-beta.1)
+
+## Status (stage 11)
+
+Done:
+- Drops: Blood 0.0.26 has no file-drop or open-document event (its FileDrop capability is
+  reserved). Our helper `scripts/drop_shim.m` is built into the bundle as
+  `Contents/MacOS/libbloodsheet-drop.dylib` and loaded by the launcher (`DYLD_INSERT_LIBRARIES`,
+  `BLOOD_SHEET_SHIM=1`). It registers the window for file URLs and installs an open-documents
+  handler, then writes paths to `<app dir>/drops/<pid>`; the app polls it every 400 ms
+  (`drop_poll`). Finder/Dock icon drops go through the launcher's `on open` (a window per file).
+  Document types: .xlsx, .csv, .tsv, .xls (the last only to say it is not supported).
+- Save flow (`input_files.blood`): File tab; Cmd+N/O/S, Shift+Cmd+S; close and quit ask through
+  `ClosePolicy.Ask` / `QuitPolicy.Ask` and `on_close` / `on_quit`; CSV keep-or-xlsx question.
+- Autosave and versions (`files.blood`): 3 s debounce by generation (`History.rev` marks
+  changes), atomic writes, versions under `~/Library/Application Support/blood-sheet/versions`,
+  pruning, browse / preview / restore / save a copy, settings file.
+- Background testing: `BLOOD_SHEET_SHOT` renders with `Runner.open_headless` (no window); file
+  dialogs, links and new windows are stubbed in that mode; `scripts/test-all.sh`.
+- CONTRIBUTING.md, CODE_OF_CONDUCT.md, `.github` templates; release notes template
+  `docs/RELEASE_NOTES.md` filled into `dist/` by `scripts/make-app.sh` (version 1.0.0-beta.1).
+
+Checked: 118 tests, 0 lint findings, harness and style check 100% public and private
+(aggregates in `docs/SCORECARD.md`), `codesign --verify --deep --strict`.
+
+Open: a drag from Finder onto the window by hand was not run (tests may not show windows);
+autosaves keep at most one version every 2 minutes (manual saves always keep one).
+
+## Earlier: stage 10 (basic charts)
 
 ## Status (stage 10)
 

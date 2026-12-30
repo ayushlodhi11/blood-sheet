@@ -163,6 +163,31 @@ pub struct State {
     pub pick_anchor: sheet.model.Addr = sheet.model.Addr { row: 0, col: 0 }
     pub pick_cur: sheet.model.Addr = sheet.model.Addr { row: 0, col: 0 }
     pub picking: bool = false
+    /// Stage 11 files: autosave (a setting), the change counter its timer checks, and what the
+    /// title says ("", "edited", "saving", "saved", "failed").
+    pub autosave: bool = true
+    pub save_gen: u64 = 0
+    pub save_state: str = ""
+    /// When an autosave last kept a version (ns), so autosaves keep one at most every 2 minutes.
+    pub last_snap_ns: u64 = 0
+    /// The app's folder for settings and versions ("" in tests that do not use one).
+    pub app_dir: str = ""
+    /// Files dropped on the window are handed over through this file ("" = drops off).
+    pub drop_file: str = ""
+    /// The versions dialog's list and pick; a version shown read-only, with the workbook to go
+    /// back to.
+    pub ver_list: Vec<sheet.input.Version> = []
+    pub ver_pick: u64 = 0
+    pub preview: Option<sheet.model.Sheet> = .None
+    pub preview_label: str = ""
+    pub preview_file: str = ""
+    /// The question dialog: its kind ("save", "csv" or "info"), its text, and what to do after
+    /// Save or Don't save ("quit", "new", "open", "open:<path>").
+    pub ask_kind: str = ""
+    pub ask_text: str = ""
+    pub ask_then: str = ""
+    /// Cmd+S on a CSV file keeps CSV once this is set (asked once per file).
+    pub csv_ok: bool = false
 }
 
 /// Number formats in the toolbar menu: (label, code).
@@ -325,7 +350,7 @@ pub fn full_cols(w: f32) -> u64 {
 pub fn handles_key(key: ui.KeyIn, mods: ui.Mods) -> bool {
     if mods.cmd {
         match key {
-            .Char { ch } => ch == 'c' || ch == 'v' || ch == 'x' || ch == 'o' || ch == 's' || ch == 'S' || ch == 'b' || ch == 'i' || ch == 'u' || ch == 'z' || ch == 'Z' || ch == 'y' || ch == 'f' || ch == 'F' || ch == 'h' || ch == 'H' || ch == 'g' || ch == 'G' || ch == '1' || ch == 'a' || ch == 'd' || ch == 'r' || ch == 'k'
+            .Char { ch } => ch == 'c' || ch == 'v' || ch == 'x' || ch == 'o' || ch == 'n' || ch == 's' || ch == 'S' || ch == 'b' || ch == 'i' || ch == 'u' || ch == 'z' || ch == 'Z' || ch == 'y' || ch == 'f' || ch == 'F' || ch == 'h' || ch == 'H' || ch == 'g' || ch == 'G' || ch == '1' || ch == 'a' || ch == 'd' || ch == 'r' || ch == 'k'
             .Up | .Down | .Left | .Right | .Home | .End => true
             _ => false
         }
@@ -366,6 +391,13 @@ pub fn hit(s: sheet.input.State, x: f32, y: f32) -> Option<sheet.model.Addr> {
 }
 
 pub fn update(mut s: sheet.input.State, move msg: sheet.input.Msg) {
+    if msg is .Tool { op, arg } {
+        if file_tool(mut s, op, arg) { return }
+    }
+    if s.preview is .Some(_) {
+        preview_update(mut s, move msg)
+        return
+    }
     // Each key, paste or toolbar command is one undoable action (undo and
     // redo themselves, and drags that record their own action, are not).
     let is_undo = if msg is .Key { key, mods, .. } { mods.cmd && key is .Char { ch } && (ch == 'z' || ch == 'Z' || ch == 'y') } else { false }
@@ -728,6 +760,8 @@ priv fn on_key(mut s: sheet.input.State, key: ui.KeyIn, mods: ui.Mods) {
             .Tab if typing_dialog(s.dlg) && s.dlg != "note" => s.ffield = 1 - s.ffield
             .Enter if s.dlg == "note" && mods.shift => s.fv1.push("\n")
             .Up if s.dlg == "cfm" => s.cf_pick = if s.cf_pick > 0 { s.cf_pick - 1 } else { 0 }
+            .Up if s.dlg == "versions" => s.ver_pick = if s.ver_pick > 0 { s.ver_pick - 1 } else { 0 }
+            .Down if s.dlg == "versions" => s.ver_pick = std.num.min<u64>(s.ver_pick + 1, if s.ver_list.is_empty() { 0 } else { s.ver_list.len() - 1 })
             .Down if s.dlg == "cfm" => s.cf_pick = std.num.min<u64>(s.cf_pick + 1, if s.cf_work.is_empty() { 0 } else { s.cf_work.len() - 1 })
             .Space if typing_dialog(s.dlg) => type_text(mut s, " ")
             .Enter => tool(mut s, "dlg_ok", "")
@@ -809,8 +843,9 @@ priv fn on_key(mut s: sheet.input.State, key: ui.KeyIn, mods: ui.Mods) {
             .Char { ch } if ch == 'b' => tool(mut s, "bold", "")
             .Char { ch } if ch == 'i' => tool(mut s, "italic", "")
             .Char { ch } if ch == 'u' => tool(mut s, "underline", "")
-            .Char { ch } if ch == 'o' => s.want_file = "open"
-            .Char { ch } if ch == 's' || ch == 'S' => s.want_file = if mods.shift || ch == 'S' { "save_as" } else { "save" }
+            .Char { ch } if ch == 'o' => leave(mut s, "open")
+            .Char { ch } if ch == 'n' => leave(mut s, "new")
+            .Char { ch } if ch == 's' || ch == 'S' => if mods.shift || ch == 'S' { s.want_file = "save_as" } else { save_cmd(mut s) }
             .Char { ch } if ch == 'x' => copy(mut s, true)
             .Char { ch } if ch == 'v' => {
                 commit(mut s)
@@ -1240,12 +1275,13 @@ pub fn cell_origin(s: sheet.input.State, a: sheet.model.Addr) -> (f32, f32) {
 
 /// The tool tabs, in order: (id, label).
 pub fn ribbon_tabs() -> Vec<(str, str)> {
-    [("home", "Home"), ("insert", "Insert"), ("formulas", "Formulas"), ("data", "Data"), ("view", "View")]
+    [("file", "File"), ("home", "Home"), ("insert", "Insert"), ("formulas", "Formulas"), ("data", "Data"), ("view", "View")]
 }
 
 /// The tools on a tool tab: (key, label, op, width); op "menu:x" opens menu x,
 /// and a key starting with "|" is a divider.
 pub fn ribbon_tools(tab: str) -> Vec<(str, str, str, f32)> {
+    if tab == "file" { return file_tools() }
     if tab == "insert" {
         return [
             ("ir", "Insert rows above", "insert_rows", 128.0), ("ic", "Insert columns left", "insert_cols", 140.0), ("|1", "", "", 9.0),
@@ -1666,6 +1702,7 @@ priv fn dialog_tool(mut s: sheet.input.State, op: str, arg: str) -> bool {
         s.draft_border = ""
         return true
     }
+    if file_tool(mut s, op, arg) { return true }
     if s9_tool(mut s, op, arg) { return true }
     if chart_tool(mut s, op, arg) { return true }
     if cf_tool(mut s, op, arg) { return true }

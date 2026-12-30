@@ -145,8 +145,14 @@ test "tabs switch sheets, widths and frozen rows shape the grid" {
 
 test "cmd o and cmd s ask the host for file commands" {
     let s = State {}
+    // Nothing to lose: Open goes straight to the host (stage 11 routes it through `leave`).
     cmd(mut s, 'o')
-    assert s.want_file == "open"
+    assert s.want_file == "then" && s.ask_then == "open"
+    s.want_file = ""
+    // A new workbook has no file yet: Cmd+S is Save As; with a file it is Save.
+    cmd(mut s, 's')
+    assert s.want_file == "save_as"
+    s.file = "book.xlsx"
     cmd(mut s, 's')
     assert s.want_file == "save"
     update(mut s, Msg.Key { key: .Char { ch: 's' }, mods: ui.Mods { cmd: true, shift: true }, w: 1000.0, h: 600.0 })

@@ -7,7 +7,8 @@ pub const TITLE: str = "Blood Sheet"
 
 priv fn window_spec() -> ui.app.WindowSpec {
     ui.app.WindowSpec {
-        kind: .Standard { initial_size: ui.Size { w: 1180.0, h: 760.0 } }
+        // Close asks first (Save / Don't save / Cancel) when changes would be lost.
+        kind: .Standard { initial_size: ui.Size { w: 1180.0, h: 760.0 }, close: .Ask }
         theme: .Light
         // Room for every visible cell node on a large screen.
         capacity: 16384
@@ -15,8 +16,17 @@ priv fn window_spec() -> ui.app.WindowSpec {
 }
 
 /// One update, plus the clipboard work the pure update asked for.
-pub fn step(mut s: sheet.input.State, move msg: sheet.input.Msg, mut cmds: ui.Cmds<sheet.input.Msg>, host: u64) needs { ui.WindowHost, std.sys.Fs, std.sys.Process } {
+pub fn step(mut s: sheet.input.State, move msg: sheet.input.Msg, mut cmds: ui.Cmds<sheet.input.Msg>, host: u64) needs { ui.WindowHost, std.sys.Fs, std.sys.Process, std.sys.Clock } {
     let init = msg is .Init
+    // Timers, drops, close and quit: work for the host loop, not the sheet.
+    if msg is .Tool { op, arg } {
+        if host_tool(mut s, op, arg, mut cmds) {
+            show_title(mut s, host)
+            return
+        }
+    }
+    let rev0 = s.sheet.history.rev
+    let dirty0 = s.sheet.dirty
     if msg is .Shot { path } {
         if host != 0 {
             let pb = std.bytes.of_str(path)
@@ -26,10 +36,17 @@ pub fn step(mut s: sheet.input.State, move msg: sheet.input.Msg, mut cmds: ui.Cm
         return
     }
     sheet.input.update(mut s, move msg)
+    // A change starts (restarts) the autosave timer; only the newest timer saves.
+    if s.sheet.dirty && s.preview is .None && (s.sheet.history.rev != rev0 || !dirty0) {
+        if sheet.input.note_change(mut s) {
+            cmds.after(std.time.millis(AUTOSAVE_DELAY_MS.to_i64()), sheet.input.Msg.Tool { op: "autosave", arg: "${s.save_gen}" })
+        }
+    }
     if init {
         cmds.focus(sheet.view.grid_id())
         if !s.demo_shot.is_empty() {
             if s.file.is_empty() { demo(mut s) } else { file_demo(mut s) }
+            stage11_demo(mut s, mut cmds, host)
             cmds.after(std.time.millis(800), sheet.input.Msg.Shot { path: s.demo_shot.clone() })
         }
     }
@@ -42,15 +59,9 @@ pub fn step(mut s: sheet.input.State, move msg: sheet.input.Msg, mut cmds: ui.Cm
         let text = if host != 0 { ui.engine.host_clipboard_read(host) ?? "" } else { "" }
         sheet.input.update(mut s, sheet.input.Msg.Paste { text })
     }
-    let want = std.mem.replace(mut s.want_file, "")
-    if want == "open" {
-        let path = ask_path("POSIX path of (choose file with prompt \"Open a spreadsheet\" of type {\"org.openxmlformats.spreadsheetml.sheet\", \"xlsx\", \"public.comma-separated-values-text\", \"csv\", \"public.tab-separated-values-text\", \"tsv\"})")
-        if !path.is_empty() { open_file(mut s, path) }
-    } else if want == "save" || want == "save_as" {
-        save_file(mut s, want == "save_as")
-    }
+    file_requests(mut s, mut cmds)
     let url = std.mem.replace(mut s.want_url, "")
-    if !url.is_empty() && sheet.model.safe_url(url) {
+    if !url.is_empty() && sheet.model.safe_url(url) && s.demo_shot.is_empty() {
         let c = std.sys.command("/usr/bin/open")
         std.sys.arg(mut c, url)
         match try std.sys.Process.run_status(c) {
@@ -78,10 +89,9 @@ pub fn stem(path: str) -> str {
     b
 }
 
-/// Window title: file name, with a dot while there are unsaved edits.
+/// Window title: file name and save state ("Edited", "Saving…", "Saved").
 priv fn show_title(mut s: sheet.input.State, host: u64) needs { ui.WindowHost } {
-    let name = if s.file.is_empty() { "Untitled" } else { base_name(s.file) }
-    let t = "${if s.sheet.dirty { "● " } else { "" }}$name — $TITLE"
+    let t = title_text(s)
     if t == s.title_shown || host == 0 { return }
     let tb = std.bytes.of_str(t)
     let _ = ui.WindowHost.set_title(host, tb.view_of())
@@ -94,7 +104,7 @@ pub fn base_name(path: str) -> str {
 }
 
 /// Runs an AppleScript file dialog and returns the chosen path, or "" when cancelled.
-priv fn ask_path(script: str) -> str needs { std.sys.Process } {
+pub fn ask_path(script: str) -> str needs { std.sys.Process } {
     let c = std.sys.command("/usr/bin/osascript")
     std.sys.arg(mut c, "-e")
     std.sys.arg(mut c, script)
@@ -104,92 +114,8 @@ priv fn ask_path(script: str) -> str needs { std.sys.Process } {
     }
 }
 
-pub fn open_file(mut s: sheet.input.State, path: str) needs { std.sys.Fs } {
-    let data = std.sys.Fs.read(path) ?? {
-        s.status = "Cannot read ${base_name(path)}"
-        return
-    }
-    if is_csv(path) {
-        let made = sheet.model.csv_sheet(std.text.from_utf8_lossy(data.view_of()), stem(path), s.sheet.engine.cache.now)
-        s.editing = false
-        s.sheet = made.0
-        s.file = path.clone()
-        s.overwrite_ok = false
-        sheet.input.select_tab(mut s, 0)
-        let d = made.1
-        let dn = if d == ';' { "semicolons" } else if d == '\t' { "tabs" } else if d == '|' { "bars" } else { "commas" }
-        s.status = "Opened ${base_name(path)}: ${s.sheet.count()} cells, split at $dn"
-        return
-    }
-    let fresh = sheet.model.Sheet.new()
-    fresh.engine.cache.now = s.sheet.engine.cache.now
-    match try sheet.xlsx.open_bytes(mut fresh, data) {
-        .Ok(_) => {}
-        .Err(e) => {
-            s.status = "Cannot open ${base_name(path)}: ${e.what}"
-            return
-        }
-    }
-    s.editing = false
-    s.sheet = move fresh
-    s.file = path.clone()
-    s.overwrite_ok = false
-    sheet.input.select_tab(mut s, 0)
-    let n = s.sheet.tabs.len()
-    s.status = "Opened ${base_name(path)}: $n sheet${if n == 1 { "" } else { "s" }}, ${s.sheet.count()} cells"
-    if !s.sheet.doc.notice.is_empty() { s.status = "${s.status}. ${s.sheet.doc.notice}" }
-}
-
-priv fn save_file(mut s: sheet.input.State, ask: bool) needs { std.sys.Fs, std.sys.Process } {
-    let path = s.file.clone()
-    if ask || path.is_empty() {
-        let suggested = if path.is_empty() { "Untitled.xlsx" } else { base_name(path) }
-        path = ask_path("POSIX path of (choose file name with prompt \"Save as .xlsx (or end the name with .csv for CSV)\" default name \"$suggested\")")
-        if path.is_empty() { return }
-        if !std.text.lower(path).ends_with(".xlsx") && !is_csv(path) { path.push(".xlsx") }
-    }
-    if is_csv(path) {
-        commit_edit(mut s)
-        let delim: u8 = if std.text.lower(path).ends_with(".tsv") { '\t' } else { ',' }
-        let text = s.sheet.csv_text(delim)
-        match try std.sys.Fs.write(path, std.bytes.of_str(text)) {
-            .Ok(_) => {
-                s.file = path.clone()
-                s.sheet.dirty = false
-                let n = s.sheet.tabs.len()
-                s.status = "Saved ${base_name(path)} as CSV: only the active sheet's values${if n > 1 { " (other sheets not saved)" } else { "" }}; formatting is not kept"
-            }
-            .Err(_) => s.status = "Cannot write ${base_name(path)}"
-        }
-        return
-    }
-    // Saving over the opened file when it holds parts we only carry along: say so once.
-    if path == s.file && !s.sheet.doc.notice.is_empty() && !s.overwrite_ok {
-        s.overwrite_ok = true
-        s.status = "${s.sheet.doc.notice}. They are written back unchanged. Press Cmd+S again to save over ${base_name(path)}."
-        return
-    }
-    commit_edit(mut s)
-    let tmp = "$path.saving"
-    match try std.sys.Fs.write(tmp, sheet.xlsx.save_bytes(s.sheet)) {
-        .Ok(_) => {}
-        .Err(_) => {
-            s.status = "Cannot write ${base_name(path)}"
-            return
-        }
-    }
-    match try std.sys.Fs.rename(tmp, path) {
-        .Ok(_) => {
-            s.file = path.clone()
-            s.sheet.dirty = false
-            s.status = "Saved ${base_name(path)}"
-        }
-        .Err(_) => s.status = "Cannot save ${base_name(path)}"
-    }
-}
-
 /// Finishes an edit in progress so it is part of the save.
-priv fn commit_edit(mut s: sheet.input.State) {
+pub fn commit_edit(mut s: sheet.input.State) {
     if s.editing {
         sheet.input.update(mut s, sheet.input.Msg.Key { key: .Enter, mods: ui.Mods {}, w: s.grid_w, h: s.grid_h })
     }
@@ -278,6 +204,28 @@ priv fn file_demo(mut s: sheet.input.State) {
     }
 }
 
+/// Stage 11 screenshots: BLOOD_SHEET_UI="file:save" (change D3 and save, keeping a version),
+/// "file:versions" (the versions dialog), "file:preview" (a version shown read-only),
+/// "file:quit" (Cmd+Q with unsaved changes, through the window host's own quit event).
+priv fn stage11_demo(mut s: sheet.input.State, mut cmds: ui.Cmds<sheet.input.Msg>, host: u64) needs { ui.WindowHost } {
+    if s.demo_ui == "file:save" {
+        // D3 (an amount) goes up by 25 each run.
+        let v = sheet.formula.parse_number(s.sheet.get(2, 3)) ?? 0.0
+        s.sheet.begin("Edit")
+        s.sheet.set(2, 3, sheet.formula.num_raw(v + 25.0))
+        s.sheet.end()
+        sheet.input.update(mut s, sheet.input.Msg.Tool { op: "file_save", arg: "" })
+    } else if s.demo_ui == "file:versions" || s.demo_ui == "file:preview" {
+        sheet.input.update(mut s, sheet.input.Msg.Tool { op: "versions_open", arg: "" })
+        if s.demo_ui == "file:preview" {
+            cmds.after(std.time.millis(200), sheet.input.Msg.Tool { op: "ver_sel", arg: "1" })
+            cmds.after(std.time.millis(300), sheet.input.Msg.Tool { op: "ver_preview", arg: "" })
+        }
+    } else if s.demo_ui == "file:quit" && host != 0 {
+        let _posted = ui.WindowHost.post_event(host, ui.engine.EV_QUIT.to_u64(), 0, 0, 0)
+    }
+}
+
 /// Demo mode: types a few rows through the same messages real keys send.
 /// Fills a small sheet that shows formulas, then selects a formula cell so the
 /// formula bar shows it.
@@ -336,11 +284,17 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Proc
     let now = now_serial()
     // `sheet some.xlsx` opens the file.
     let file = ""
-    for i in 0..3 {
+    for i in 0..4 {
         let a = std.sys.Env.arg(i) ?? ""
-        if std.text.lower(a).ends_with(".xlsx") { file = a }
+        if openable(a) { file = a }
     }
-    provide { ui.WindowHost } { run(shot, now, file, find, ui_demo) }
+    // Settings and versions live in ~/Library/Application Support/blood-sheet
+    // (BLOOD_SHEET_APPDIR moves them, for tests and screenshots).
+    let home = std.sys.Env.var("HOME") ?? ""
+    let app_dir = std.sys.Env.var("BLOOD_SHEET_APPDIR") ?? (if home.is_empty() { "" } else { "$home/Library/Application Support/blood-sheet" })
+    // The launcher loads the drop helper (BLOOD_SHEET_SHIM=1); it hands files over in drops/<pid>.
+    let drops = if (std.sys.Env.var("BLOOD_SHEET_SHIM") ?? "") == "1" && !app_dir.is_empty() { "$app_dir/drops/${std.sys.Process.pid()}" } else { "" }
+    provide { ui.WindowHost } { run(Start { shot, now, file, find, ui_demo, app_dir, drops }) }
 }
 
 /// The local date and time as a date serial, for TODAY() and NOW().
@@ -352,20 +306,47 @@ priv fn now_serial() -> f64 needs { std.sys.Clock } {
     day.to_f64() + secs.to_f64() / 86400.0
 }
 
-priv fn run(shot: str, now: f64, file: str, find: str, ui_demo: str) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Process } {
-    let r = ui.app.Runner.open<ui.app.Main, sheet.input.Msg>()
+/// What the app starts with.
+priv struct Start {
+    shot: str
+    now: f64
+    file: str
+    find: str
+    ui_demo: str
+    app_dir: str
+    drops: str
+}
+
+priv fn run(st: Start) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    // Screenshots render offscreen (a headless surface): no window is shown and focus is not
+    // taken, so tests can run in the background.
+    let r = if st.shot.is_empty() { ui.app.Runner.open<ui.app.Main, sheet.input.Msg>() } else { ui.app.Runner.open_headless<ui.app.Main, sheet.input.Msg>() }
     defer r.close()
+    // Cmd+Q asks the app first (on_quit below), like the close button.
+    r.set_quit_policy(.Ask)
     let s = sheet.input.State.new()
-    s.demo_shot = shot.clone()
-    s.demo_find = find.clone()
-    s.demo_ui = ui_demo.clone()
-    s.sheet.engine.set_now(now)
-    if !file.is_empty() { open_file(mut s, file) }
+    s.demo_shot = st.shot.clone()
+    s.demo_find = st.find.clone()
+    s.demo_ui = st.ui_demo.clone()
+    s.sheet.engine.set_now(st.now)
+    s.app_dir = st.app_dir.clone()
+    load_settings(mut s)
+    if !st.drops.is_empty() {
+        let parts = st.drops.split("/")
+        let dir = st.drops[0..st.drops.len() - parts[parts.len() - 1].len()].clone()
+        if (try std.sys.Fs.make_dir_all(dir)) is .Ok(_) { s.drop_file = st.drops.clone() }
+    }
+    if !st.file.is_empty() { open_file(mut s, st.file) }
     let started = false
     let host: u64 = 0
     while r.next(
         mut s,
-        { _st, mut sh => sh.window_with(ui.app.MAIN, TITLE, window_spec()) },
+        { state, mut sh =>
+            sh.window_with(ui.app.MAIN, TITLE, window_spec())
+            sh.on_close(sheet.input.Msg.Tool { op: "close_req", arg: "" })
+            sh.on_quit(sheet.input.Msg.Tool { op: "quit_req", arg: "" })
+            if !state.drop_file.is_empty() { sh.every("drops", std.time.millis(400), sheet.input.Msg.Tool { op: "drop_poll", arg: "" }) }
+        },
         { _id, st, mut v => sheet.view.draw(st, mut v) },
         { mut st, move msg, mut cmds => step(mut st, move msg, mut cmds, host) },
     ) {
